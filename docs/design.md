@@ -1,0 +1,69 @@
+# Design
+
+This records what has been decided and what has not. Paths starting with
+`../mcuboot` are relative to the root of this repository.
+
+## Decided
+
+- **Metadata is SUIT.** Manifests replace MCUboot's image header semantics
+  and TLVs. The starting point is `../mcuboot/suit`.
+- **Two implementations.** One is in constrained C (see
+  [constrained-c.md](constrained-c.md)). The other is in Rust, usable both
+  bare metal and within Rust on Zephyr.
+- **Tests are in Rust**, along the lines of MCUboot's `sim`, but with a
+  cleaner design.
+- **Swap-offset is the only swap algorithm taken from MCUboot.** The others
+  survive there because swap-offset lacks some of their capabilities.
+  suitboot fixes those gaps instead of carrying the alternatives.
+- **The MCUboot trailer is dropped.** Its layout is ignored completely, and
+  a new format for boot state will be designed.
+- **No compatibility with MCUboot images**, since the metadata format
+  changes entirely.
+
+## Open
+
+### Boot state
+
+This is what replaces the trailer. One idea is to store most of it as CBOR,
+possibly with updatable state at a fixed location. To work out:
+
+- which state is needed (swap progress, test/confirm/revert, and so on)
+- where it lives, and how it is found after a reset
+- how it is updated safely given the flash's write size, erase size and
+  erased value, with a reset possible at any point
+
+`../mcuboot/suit/design-embedded-suit.md` assumes that the trailer is
+unchanged. That part of the note does not apply here.
+
+### Swap-offset gaps
+
+List what the other algorithms can do that swap-offset cannot, and decide
+how to handle each. Known so far:
+
+- All sectors in both slots must be the same size (`../mcuboot`,
+  `docs/design.md`).
+- `../mcuboot/plan-refactor.md` section 1.4 lists gaps relative to
+  swap-scratch. Some concern the trailer, so may no longer matter. Check
+  the rest against the current code.
+
+### SUIT
+
+`../mcuboot/suit/design-embedded-suit.md` ends with its own open questions.
+The ones that most affect the structure here are:
+
+- a general command-sequence interpreter, or only a fixed set of manifest
+  templates
+- one envelope per image, or one manifest covering several images
+- which signature and encryption algorithms to support
+
+That note's slot layout is a proposal, not yet a decision for suitboot.
+
+### Upgrade modes
+
+Which of MCUboot's non-swap modes to support: overwrite-only, direct-XIP,
+RAM load and firmware loader.
+
+### Test framework
+
+- how one test suite drives both the C and the Rust implementation
+- which parts of MCUboot's `sim` are worth keeping

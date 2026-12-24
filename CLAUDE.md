@@ -1,0 +1,46 @@
+# CLAUDE.md
+
+suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
+manifests. It is at the design stage: there is no code or build yet.
+
+## Read first
+
+- `docs/design.md`: scope, decisions made and open questions. Read before
+  any design work.
+- `docs/constrained-c.md`: the rules for all C here. Read before writing or
+  reviewing C, or designing a type that will exist in both languages.
+
+## References
+
+These are sibling checkouts, for reading only. Do not modify them from this
+project.
+
+- `../mcuboot`: the MCUboot codebase. `docs/design.md` there describes the
+  swap algorithms and boot state, and `plan-refactor.md` surveys the code's
+  structural problems.
+- `../mcuboot/suit`: mapping of MCUboot features onto SUIT manifests.
+  `README.md` indexes it, `design-embedded-suit.md` proposes a slot layout,
+  and `samples/` has a worked manifest per feature. The SUIT drafts and
+  related RFCs are there as text; check them rather than relying on memory
+  for encodings and codepoints.
+
+## Guidelines
+
+- The C and Rust implementations are parallel. Give modules, types and
+  operations the same names and boundaries in both, and note any deliberate
+  difference in `docs/design.md`.
+- The Rust implementation must work bare metal as well as under Rust on
+  Zephyr, so its core is `no_std` and independent of Zephyr.
+- Tests are written in Rust, and simulate flash as MCUboot's `sim` does.
+- Treat MCUboot as a source of requirements and lessons, not of structure.
+  Do not port its code file by file.
+- Compatibility with MCUboot images, trailers or on-flash state is not a
+  goal. Do not add code for it.
+- When a design question is settled, move it from open to decided in
+  `docs/design.md` in the same commit. Do not settle one silently in code.
+
+## Conventions
+
+- Wrap Markdown prose at 75 columns. Tables and code blocks are exempt.
+- Commit as David Brown `<david.brown@linaro.org>`. This is set in the
+  repository's local Git config, so check it in a fresh clone.
