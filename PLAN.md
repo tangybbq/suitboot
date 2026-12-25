@@ -75,6 +75,13 @@ in `docs/design.md` in the same commit.
     returns an error, and the harness panics once C has returned.
   - A caller that retries forever never returns, so abort after some
     number of further calls.
+- [ ] **Other kinds of memory.**
+  - The erased value is not always `0xff`. Some devices erase to `0x00`.
+  - MRAM and similar devices are written without an erase. Their erase does
+    nothing, and they have no erased value. They still have a page size, for
+    the layout.
+- [ ] **Consider** making it a violation to write a page that is all blank
+      on a part without ECC, which `docs/swap.md` does not allow.
 - [ ] **ECC behavior** is also poorly documented, but can be tested on
       hardware. Start with generic devices, and refine them from results.
 - [x] **Unit tests** for each constraint, each interruption point, both
@@ -127,6 +134,7 @@ in `docs/design.md` in the same commit.
     require whole-page writes.
   - each write size, erased value and rewrite limit, and with and without
     ECC
+  - devices that need no erase
   - the smallest case: three 128 KB sectors
 - [ ] **Stubs** in Rust and C that just fail, to prove that both build and
       are called. Mark their tests as expected to fail.

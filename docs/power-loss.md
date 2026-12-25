@@ -173,4 +173,6 @@ separate from the code that performs the flash operations.
   redone without losing the previous state. See [swap.md](swap.md).
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
-- What applies to memory that needs no erase, such as RRAM and MRAM.
+- How the rules apply to memory that needs no erase, such as RRAM and MRAM.
+  Its erase does nothing, so it cannot make an interrupted write stable.
+  Only another write can, and that may be of any data.

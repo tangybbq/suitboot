@@ -46,6 +46,9 @@ This records what has been decided and what has not. Paths starting with
   same data to be written again. It is stable once the repeat completes.
   Exceeding the device's limit through repeated losses cannot be detected,
   and is an accepted limitation. See [power-loss.md](power-loss.md).
+- **Memory that needs no erase is supported**, such as MRAM. Its erase does
+  nothing, and it has no erased value. For other devices the erased value
+  may be `0x00` as well as `0xff`, so code always has to query it.
 - **A single power loss at any point is recoverable.** Recovering from
   further losses during recovery is highly desired, but not required.
 - **Swap-offset is the only swap algorithm.** MCUboot is the reference for
