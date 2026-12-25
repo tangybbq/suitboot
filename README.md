@@ -1,10 +1,12 @@
 # suitboot
 
-A secure bootloader for microcontrollers, derived from MCUboot, with two
-goals:
+A secure bootloader for microcontrollers, with two goals:
 
-- a thorough cleanup of the MCUboot codebase
+- a grand cleanup of MCUboot, as a new design that uses the existing code
+  only as a reference for algorithms
 - SUIT manifests in place of MCUboot's own image metadata
+
+It will have closely matched implementations in C and Rust.
 
 There is no code yet. See [docs/design.md](docs/design.md) for scope and
 open questions, and [docs/constrained-c.md](docs/constrained-c.md) for the

@@ -9,12 +9,17 @@ This records what has been decided and what has not. Paths starting with
   and TLVs. The starting point is `../mcuboot/suit`.
 - **Two implementations.** One is in constrained C (see
   [constrained-c.md](constrained-c.md)). The other is in Rust, usable both
-  bare metal and within Rust on Zephyr.
+  bare metal and within Rust on Zephyr. The two are kept as close as is
+  reasonable.
+- **The design is independent of the MCUboot code.** That code is a
+  reference for how algorithms should be done, and has no influence on
+  suitboot's structure, types or interfaces.
 - **Tests are in Rust**, along the lines of MCUboot's `sim`, but with a
   cleaner design.
-- **Swap-offset is the only swap algorithm taken from MCUboot.** The others
-  survive there because swap-offset lacks some of their capabilities.
-  suitboot fixes those gaps instead of carrying the alternatives.
+- **Swap-offset is the only swap algorithm.** MCUboot is the reference for
+  the algorithm, not for its implementation. The others survive there
+  because swap-offset lacks some of their capabilities. suitboot fixes
+  those gaps instead of carrying the alternatives.
 - **The MCUboot trailer is dropped.** Its layout is ignored completely, and
   a new format for boot state will be designed.
 - **No compatibility with MCUboot images**, since the metadata format

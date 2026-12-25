@@ -26,14 +26,16 @@ project.
 
 ## Guidelines
 
-- The C and Rust implementations are parallel. Give modules, types and
-  operations the same names and boundaries in both, and note any deliberate
-  difference in `docs/design.md`.
+- Keep the C and Rust implementations as close as is reasonable: the same
+  modules, types, operations and names. Note any deliberate difference in
+  `docs/design.md`.
 - The Rust implementation must work bare metal as well as under Rust on
   Zephyr, so its core is `no_std` and independent of Zephyr.
 - Tests are written in Rust, and simulate flash as MCUboot's `sim` does.
-- Treat MCUboot as a source of requirements and lessons, not of structure.
-  Do not port its code file by file.
+- Do not let the MCUboot code influence the design in any way, including
+  its structure, types, interfaces and names. Use it only as a reference
+  for how algorithms work, such as swap-offset. Design from the
+  requirements first, then consult it for the algorithm.
 - Compatibility with MCUboot images, trailers or on-flash state is not a
   goal. Do not add code for it.
 - When a design question is settled, move it from open to decided in
