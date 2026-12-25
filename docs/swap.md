@@ -116,15 +116,15 @@ the worse place: both directions write `P[k-1]`, and a revert does so in
 its first real step.
 
 The table starts with a header: the version of its format, the hash
-function, the upgrade ID and the number of pages. A hash covers the header
+function and the number of pages. A hash covers the header
 and every entry, and nothing in the table is used unless it matches. The
 version is there because the application writes the table and the
 bootloader reads it, and they may not be updated together.
 
 A matching hash does not prove that the table was completely written. The
 "requested" mark does, since it is only written afterwards. If the
-application finds a table without that mark, it writes the table again,
-even if its hash matches, and with a new ID.
+application finds a table without that mark, it cleans up and writes the
+table again, even if its hash matches.
 
 The table only guides recovery. It does not authenticate anything: the
 images are still verified through their own metadata, whichever image
@@ -281,31 +281,47 @@ because the mark has to come before the boot.
 
 ### Upgrade ID
 
-Each upgrade has an ID, stored in the table and in every mark. A mark
-counts only if its ID matches the table. This has two effects:
+Each upgrade has an ID, which is the hash of its table. The hash in every
+mark covers the ID as well as the mark, so a mark counts only with its own
+table, and the ID does not have to be stored in it. The application does
+not have to provide anything, and the ID changes whenever either image
+does. "Finished", with the same ID, stops an upgrade from starting again
+after a revert, which leaves the new image and its table where an install
+expects them.
 
-- Old marks do not have to be erased. A new table makes them all stale.
-- A finished revert leaves the new image and its table where an install
-  expects them. "Finished", with the same ID, stops it from starting again.
-
-The ID must differ even when the same image is installed twice, so it
-cannot be only a hash of the image.
+Installing the same image over the same old one, such as after a revert,
+gives the same ID again. Old marks would then count, and the request could
+be ignored, or the image reverted without being tried. So they are erased
+before a new table is written, by cleaning up first. The ID is then only an
+extra safeguard. The version of the image was considered, but versions are
+reused in practice, and it would tie the swap to an image format.
 
 ### Cleaning up
 
-After "finished", the application may clear the upgrade slot. The marks
-must not be lost while the table can still be read, or the upgrade could
-start again, or be reverted.
+The application cleans up before it writes a new image to the upgrade slot,
+and may do so as soon as an upgrade has finished. This is refused while an
+upgrade is under way. It is also how to start again after a request that
+was not completed.
 
-- **Paged flash:** erase the table first. The marks are in other pages.
-- **Memory that needs no erase:** overwrite the table first.
+The marks must not be lost while the table can still be read, or the
+upgrade could start again, or be reverted. The table must be gone before
+"closed" is. So the order matters:
+
+- **Paged flash:** erase the table, then each page of marks.
+- **Memory that needs no erase:** the same, but overwrite them, as an erase
+  does nothing.
 - **Sectored flash:** the table and the marks are in the same sector, and
   an interrupted erase could leave any of them readable. So first replace
   `U[0]` with a "closed" mark that has the upgrade's ID. That page is not
   needed once the upgrade has finished. Then erase the sector with the
-  table. "Closed" means the same as "finished". If the table and the marks
-  take several sectors, these can be erased in any order, since "closed" is
-  complete before the first of them. The model only covers one sector.
+  table, and then `U[0]`. "Closed" means the same as "finished". If the
+  table and the marks take several sectors, these can be erased in any
+  order, since "closed" is complete before the first of them. The model
+  only covers one sector.
+
+If power is lost before the request is complete, the application cannot
+tell whether an erase had finished, so it cleans up again. On sectored
+flash this erases the end of the image, if that shares the sector.
 
 If this is interrupted, "closed" is only written again if every unit of
 "finished" is still valid. If one is not, the erase had started, which
@@ -314,8 +330,8 @@ shows that "closed" is complete.
 ### Paged encoding
 
 Two pages at the end of the upgrade slot hold the marks. Each contains one
-mark at a time, with its state, the ID, and a hash that covers the whole
-page. The hash table has pages of its own, and the primary slot has no
+mark at a time, with its state, and a hash that covers the whole page and
+the ID. The hash table has pages of its own, and the primary slot has no
 trailer.
 
 | Page | Marks |
@@ -402,7 +418,8 @@ The swap alone, with the table and direction taken as given, survives:
 The whole upgrade includes the marks, a confirm or a revert, cleaning up,
 and a second upgrade. A wrong result means that a confirmed image is
 reverted, a reverted one comes back, or a request is ignored, although a
-valid image still boots. The number of losses survived is:
+valid image still boots. Both upgrades have the same images, and so the
+same ID, which is the worst case. The number of losses survived is:
 
 | Encoding | Without: any failure | With: any failure |
 |---|---|---|
@@ -438,7 +455,8 @@ write. Two differences matter:
 
 - A page that looks blank has to be written. Leaving it out fails without
   any power loss.
-- Cleaning up has to overwrite the table, since erasing it does nothing.
+- Cleaning up has to overwrite the table and the marks, since erasing them
+  does nothing.
 
 ## Flash types
 
@@ -476,16 +494,6 @@ An image larger than one sector needs at least five, two and three.
 
 - How sectored marks work on parts with ECC, where repeating a write may
   behave differently.
-- Where the ID comes from. It has to differ from any that can still be
-  read, including one in a table that is being cleaned up. The version of
-  the new image would do if it always changed, but versions do get reused,
-  and a request could then be ignored or reverted without any loss of
-  power. Erasing the old marks before writing a new table would make that
-  harmless: the table, then each page of marks, and on sectored flash
-  `U[0]` after the trailer, since it may hold "closed". In a trial with the
-  model, with no IDs at all, this survived one loss, and with the
-  assumption two, except that sectored images of two pages were only tried
-  with one. Memory with no erase was not tried.
 - Whether any of this is CBOR, as first suggested for boot state.
 
 ### Hash
@@ -495,8 +503,7 @@ An image larger than one sector needs at least five, two and three.
   two pages that match each other takes about 2^32, but only helps someone
   who can choose the contents of the same page in both signed images. The
   operation would then be dropped, and the result would not run and might
-  not be recoverable. Longer entries would prevent that, or hashing the
-  upgrade ID along with each page if the ID cannot be predicted. Anyone who
-  can only write to the upgrade slot gains nothing from a collision, as
-  they can already do the same damage without one. See
+  not be recoverable. Longer entries would prevent that. Anyone who can
+  only write to the upgrade slot gains nothing from a collision, as they
+  can already do the same damage without one. See
   [security.md](security.md).

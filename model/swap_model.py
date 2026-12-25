@@ -356,7 +356,7 @@ class Upgrade:
 
     def value(self, mark, id_):
         # Values are compared as strings so that states can be sorted.
-        return mark if "id" in self.cfg.without else f"{mark}:{id_}"
+        return f"{mark}:{id_}"
 
     def has(self, run, mark):
         want = self.value(mark, self.id(run))
@@ -462,45 +462,58 @@ class Upgrade:
             run.outcome = "confirmed"
             self.mark(run, "finished")
         elif choice == "clean up" and closed:
-            if self.cfg.no_erase:
-                # Erasing would leave the table valid.
-                run.overwrite(self.table, BLANK)
-            elif self.cfg.sectored:
-                # The bootloader wrote every unit of "finished".  If any is
-                # gone, its erase had started, which shows that "closed" is
-                # complete.  Do not put it at risk.
-                if "closed" not in self.cfg.without and all(
-                        run.read(a) == self.value("finished", id_)
-                        for a in self.where["finished"]):
-                    first = self.swap.U[0]
-                    run.replace([first], first, self.value("closed", id_))
-                run.erase([last, self.table] + self.beside_table)
-            else:
-                run.erase([self.table])
+            self.clean_up(run)
         elif choice == "request" and run.outcome in (None, "reverted"):
-            if not table:
-                if run.read(self.count) == UPGRADES:
-                    return
-                id_ = run.read(self.count)
-                run.cells[self.count] = firm(id_ + 1)
-            elif run.outcome == "reverted" or any(
+            if table and not closed and any(
                     self.has(run, m) for m in MARKS):
                 return
-            else:
-                # Without "requested", there is no evidence that the table
-                # is complete, even if it is valid, so write it again.  Do
-                # not take the ID from it, as it may be from an old upgrade
-                # that was being cleaned up.
-                id_ = run.read(self.count) - 1
+            again = run.outcome == "reverted" or not run.read(self.count)
+            if again and run.read(self.count) == UPGRADES:
+                return
+            # This is also needed if an earlier request was interrupted.
+            # Without "requested", there is no evidence that the table is
+            # complete, even if it is valid.
+            self.clean_up(run)
+            if again:
+                run.cells[self.count] = firm(run.read(self.count) + 1)
             run.outcome = None
             if self.cfg.sectored:
-                run.replace([last, self.table] + self.beside_table,
-                            last, self.swap.new[-1])
-                run.write(self.table, ("table", id_))
-            else:
-                run.replace([self.table], self.table, ("table", id_))
+                run.write(last, self.swap.new[-1])
+            # The ID is a hash of the table.  Every upgrade here has the same
+            # images, so it is also the same.
+            run.write(self.table, ("table", 0))
             self.mark(run, "requested")
             run.outcome = "requested"
+
+    def clean_up(self, run):
+        """Erase the table, and then the marks, so that the ID can be used
+        again."""
+        first, last = self.swap.U[0], self.swap.U[-1]
+        marks = list(dict.fromkeys(a for m in MARKS for a in self.where[m]))
+        id_ = self.id(run)
+        if self.cfg.sectored:
+            # The bootloader wrote every unit of "finished".  If any is
+            # gone, its erase had started, which shows that "closed" is
+            # complete.  Do not put it at risk.
+            if id_ is not None and "closed" not in self.cfg.without and all(
+                    run.read(a) == self.value("finished", id_)
+                    for a in self.where["finished"]):
+                run.replace([first], first, self.value("closed", id_))
+            run.erase([last, self.table] + marks)
+            marks = [first]
+        else:
+            self.wipe(run, self.table)
+        if "erase-marks" not in self.cfg.without:
+            for a in marks:
+                self.wipe(run, a)
+
+    def wipe(self, run, address):
+        """Erase a page that has to stop being valid."""
+        if self.cfg.no_erase:
+            # Erasing would leave it as it is.
+            run.overwrite(address, BLANK)
+        else:
+            run.erase([address])
 
 
 def check_upgrade(cfg, old, new, max_losses):
@@ -596,7 +609,11 @@ SECTIONS = {
               1, True),
         Check("swap: blank not written, no erase",
               without("write-blank", no_erase=True), 0, 0, True),
-        Check("no upgrade ID", without("id"), 0, 0),
+        Check("old marks not erased", without("erase-marks"), 0, 0),
+        Check("old marks not erased, no erase",
+              without("erase-marks", no_erase=True), 0, 0),
+        Check('sectored: old "closed" not erased',
+              without("erase-marks", encoding="sectored"), 0, 0),
         Check('no "started"', without("started"), 1, 1),
         Check('sectored: no "closed"', without("closed",
                                                encoding="sectored"), 1, 1),
