@@ -46,6 +46,11 @@ This records what has been decided and what has not. Paths starting with
   is always safe. The hash table has pages of its own, and a header with a
   version and a hash. Memory that needs no erase uses the same layout. See
   [swap.md](swap.md).
+- **On sectored flash, the table and the marks are at the end of the
+  upgrade slot**, and can share a sector with the end of the image. Each
+  mark has two units. Cleaning up first writes a "closed" mark to `U[0]`, which
+  costs one more erase for each upgrade. See [swap.md](swap.md).
+- **The primary slot has no trailer**, on any kind of memory.
 - **An interrupted write can be repeated**, where the device allows the
   same data to be written again. It is stable once the repeat completes.
   Exceeding the device's limit through repeated losses cannot be detected,

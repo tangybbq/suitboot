@@ -105,8 +105,8 @@ in `docs/design.md` in the same commit.
 - [x] **Paged marks**: two pages, grouped as in `docs/swap.md`, with the
       hash table in pages of its own. MRAM and similar devices are the
       same.
-- [ ] **Decide the sectored marks.** `docs/swap.md` has a proposal, which
-      the model checks.
+- [x] **Sectored marks**: at the end of the upgrade slot with the table,
+      two units for each, and "closed" when cleaning up.
 - [ ] **Replace the placeholders in the layout query.** Neither encoding
       needs a trailer in the primary slot, so it has to be able to return
       no pages.

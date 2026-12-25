@@ -296,9 +296,9 @@ would then be rewritten during the upgrade, so this is left out for now.
 
 ### Sectored encoding
 
-This is a proposal. The table and all the marks are in the last sector of
-the upgrade slot, which neither an install nor a revert erases, or in the
-last few if the table is large. The primary slot has no trailer.
+The table and all the marks are in the last sector of the upgrade slot,
+which neither an install nor a revert erases, or in the last few if the
+table is large. The primary slot has no trailer.
 
 The marks are at the very end, and the table is just before them. The image
 can use the rest of the sector, up to the last write unit before the table.
@@ -351,6 +351,16 @@ pages, two losses were survived and more were not tried. The failure needs
 a third loss after the upgrade has finished, when the assumption no longer
 applies.
 
+That limit does not come from how often the device allows a write to be
+repeated, and a third unit for each mark does not raise it. It comes from
+marks that were interrupted near the end of an upgrade, and go bad after
+it. If they never went bad, five losses were survived with one-page images,
+and more were not tried.
+
+The model never interrupts a repeated write, as in
+[power-loss.md](power-loss.md). A device that allows more repeats would
+survive more losses that all hit the same write.
+
 Two other paged encodings were considered: a page for every mark, which
 takes five, and three pages used in turn. Neither always gives the right
 result after two losses, and the second can fail to boot after three.
@@ -400,8 +410,6 @@ An image larger than one sector needs at least five, two and three.
 
 ### State
 
-- Whether to adopt the sectored encoding above, including the "closed"
-  mark. It costs one more erase of `U[0]` for each upgrade.
 - How sectored marks work on parts with ECC, where repeating a write may
   behave differently.
 - Where the ID comes from. It has to differ from any that can still be
