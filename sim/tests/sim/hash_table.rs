@@ -12,8 +12,8 @@ use suitboot::hash::{HASH_FUNCTION, Hasher};
 use suitboot::swap::Direction;
 
 use crate::hash_swap::{Code, Room, WrongRead};
-use crate::part;
 use crate::swap::tiny;
+use crate::{part, seeds};
 
 on_both! {
     every_corrupt_byte_is_rejected,
@@ -142,7 +142,7 @@ fn writing_the_table_survives_losses(code: Code, index: usize) {
     let work = configs.iter().flat_map(|config| {
         let seeds = searches
             .iter()
-            .flat_map(|search| (0..3).map(move |seed| (search, seed)));
+            .flat_map(|search| (0..seeds(code, 3)).map(move |seed| (search, seed)));
         seeds.map(move |(search, seed)| (config, search, seed))
     });
     for (config, search, seed) in part(work, index) {

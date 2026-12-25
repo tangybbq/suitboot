@@ -2,6 +2,7 @@
 
 #include "table.h"
 
+#include "blank.h"
 #include "buffer.h"
 #include "pages.h"
 #include "trailer.h"
@@ -201,8 +202,10 @@ static enum sb_error read_hash(const struct sb_table *table,
 	const struct sb_slot *slot = sb_pages_upgrade_slot(&table->pages);
 	uint32_t offset = table->offset + ENTRIES +
 			  page * SB_TABLE_ENTRY_SIZE + within_entry;
-	return sb_flash_read(&devices[sb_slot_device(slot)], offset, hash,
-			     SB_PAGE_HASH_SIZE);
+	enum sb_error error =
+		sb_flash_read_unstable(&devices[sb_slot_device(slot)], offset,
+				       hash, SB_PAGE_HASH_SIZE);
+	return error == SB_ERROR_ECC ? SB_ERROR_INVALID_TABLE : error;
 }
 
 enum sb_error sb_table_old_hash(const struct sb_table *table,
@@ -217,36 +220,6 @@ enum sb_error sb_table_new_hash(const struct sb_table *table,
 				uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	return read_hash(table, devices, page, SB_PAGE_HASH_SIZE, hash);
-}
-
-/* Check that flash looks erased. */
-static enum sb_error check_erased(const struct sb_flash *flash,
-				  uint32_t offset, uint32_t size,
-				  const struct sb_buffer *buffer)
-{
-	uint8_t *buf = sb_buffer_data(buffer);
-	uint8_t erased;
-	if (!sb_flash_erased_value(flash, &erased)) {
-		return SB_ERROR_NOT_ERASED;
-	}
-	uint32_t done = 0;
-	while (done < size) {
-		size_t len = sb_piece_size(sb_buffer_len(buffer), size - done);
-		/* The caller may be wrong about this being stable. */
-		enum sb_error error =
-			sb_flash_read_unstable(flash, offset + done, buf, len);
-		if (error == SB_ERROR_ECC) {
-			return SB_ERROR_NOT_ERASED;
-		}
-		if (error != SB_OK) {
-			return error;
-		}
-		if (!sb_all_equal(buf, len, erased)) {
-			return SB_ERROR_NOT_ERASED;
-		}
-		done += (uint32_t)len;
-	}
-	return SB_OK;
 }
 
 /*
@@ -416,7 +389,7 @@ static enum sb_error replace_table(struct sb_flash *devices,
 	if (!own_pages) {
 		uint32_t size = sb_round_up(sb_table_size(count),
 					    sb_flash_write_size(flash));
-		error = check_erased(flash, offset, size, buffer);
+		error = sb_blank_check(flash, offset, size, buffer);
 	}
 
 	uint8_t header[SB_TABLE_HEADER_SIZE];

@@ -147,9 +147,6 @@ mod c {
         pub count: u32,
     }
 
-    /// The type that the entry points have in common.
-    pub type entry_point = unsafe extern "C" fn(*mut sb_flash, usize, *const sb_layout) -> sb_error;
-
     // Repeat any change here in c/check.c, which checks it.
     unsafe extern "C" {
         pub fn sb_flash_size(flash: *const sb_flash) -> u32;
@@ -229,21 +226,26 @@ mod c {
             direction: sb_direction,
             buffer: *mut sb_buffer,
         ) -> sb_error;
-        pub fn sb_boot(devices: *mut sb_flash, count: usize, layout: *const sb_layout) -> sb_error;
-        pub fn sb_request(
+        pub fn sb_boot(
             devices: *mut sb_flash,
-            count: usize,
             layout: *const sb_layout,
-        ) -> sb_error;
-        pub fn sb_confirm(
-            devices: *mut sb_flash,
-            count: usize,
-            layout: *const sb_layout,
+            buffer: *mut sb_buffer,
         ) -> sb_error;
         pub fn sb_clean_up(
             devices: *mut sb_flash,
-            count: usize,
             layout: *const sb_layout,
+            buffer: *mut sb_buffer,
+        ) -> sb_error;
+        pub fn sb_request(
+            devices: *mut sb_flash,
+            layout: *const sb_layout,
+            count: u32,
+            buffer: *mut sb_buffer,
+        ) -> sb_error;
+        pub fn sb_confirm(
+            devices: *mut sb_flash,
+            layout: *const sb_layout,
+            buffer: *mut sb_buffer,
         ) -> sb_error;
     }
 }
@@ -251,11 +253,10 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 16] = [
+const ERRORS: [Error; 15] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
-    Error::NotImplemented,
     Error::UnknownDevice,
     Error::SlotAlignment,
     Error::SlotBounds,
@@ -277,19 +278,18 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::PowerLoss => 1,
         Error::Ecc => 2,
         Error::Device => 3,
-        Error::NotImplemented => 4,
-        Error::UnknownDevice => 5,
-        Error::SlotAlignment => 6,
-        Error::SlotBounds => 7,
-        Error::EraseSizeMismatch => 8,
-        Error::SlotOverlap => 9,
-        Error::SlotTooSmall => 10,
-        Error::BufferTooSmall => 11,
-        Error::PageCount => 12,
-        Error::NotErased => 13,
-        Error::InvalidTable => 14,
-        Error::PageMismatch => 15,
-        Error::UpgradeInProgress => 16,
+        Error::UnknownDevice => 4,
+        Error::SlotAlignment => 5,
+        Error::SlotBounds => 6,
+        Error::EraseSizeMismatch => 7,
+        Error::SlotOverlap => 8,
+        Error::SlotTooSmall => 9,
+        Error::BufferTooSmall => 10,
+        Error::PageCount => 11,
+        Error::NotErased => 12,
+        Error::InvalidTable => 13,
+        Error::PageMismatch => 14,
+        Error::UpgradeInProgress => 15,
     }
 }
 
@@ -518,7 +518,7 @@ impl CCode {
     fn with_layout<R>(
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        call: impl FnOnce(*mut c::sb_flash, usize, *const c::sb_layout) -> R,
+        call: impl FnOnce(*mut c::sb_flash, *const c::sb_layout) -> R,
     ) -> Result<R, Error> {
         let slot = |slot: Slot| {
             let mut value = c::sb_slot::default();
@@ -535,7 +535,7 @@ impl CCode {
             result_from_c(unsafe {
                 c::sb_layout_init(&mut layout, array, count, &primary, &upgrade)
             })?;
-            let result = call(array, count, &layout);
+            let result = call(array, &layout);
             // SAFETY: the layout was initialized, and is not used again.
             unsafe { c::sb_layout_deinit(&mut layout) };
             Ok(result)
@@ -555,7 +555,7 @@ impl CCode {
         data: &mut [u8],
         call: impl FnOnce(*mut c::sb_flash, *const c::sb_layout, *mut c::sb_buffer) -> R,
     ) -> Result<R, Error> {
-        Self::with_layout(devices, slots, |array, _, layout| {
+        Self::with_layout(devices, slots, |array, layout| {
             let mut buffer = c::sb_buffer::default();
             // SAFETY: the layout is initialized, and the data is valid for its
             // own length. If this succeeds, so is the buffer, until it is no
@@ -590,19 +590,6 @@ impl CCode {
             }
         })?
     }
-
-    fn enter(
-        devices: &mut [&mut dyn Flash],
-        slots: &Slots,
-        entry_point: c::entry_point,
-    ) -> Result<(), Error> {
-        // SAFETY: the entry points only need devices, and a layout that was
-        // initialized with them.
-        let value = Self::with_layout(devices, slots, |array, count, layout| unsafe {
-            entry_point(array, count, layout)
-        })?;
-        result_from_c(value)
-    }
 }
 
 impl Implementation for CCode {
@@ -625,7 +612,7 @@ impl Implementation for CCode {
             }
         }
 
-        Self::with_layout(devices, slots, |_, _, layout| {
+        Self::with_layout(devices, slots, |_, layout| {
             let mut trailers = c::sb_trailers::default();
             // SAFETY: the layout is initialized. If this succeeds, so are the
             // trailers, until they are no longer used.
@@ -643,7 +630,7 @@ impl Implementation for CCode {
 
     fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error> {
         // SAFETY: the layout is initialized.
-        Self::with_layout(devices, slots, |_, _, layout| unsafe {
+        Self::with_layout(devices, slots, |_, layout| unsafe {
             c::sb_buffer_minimum_size(layout)
         })
     }
@@ -691,43 +678,57 @@ impl Implementation for CCode {
         result_from_c(value)
     }
 
-    // The rest are stubs, which do not take everything that they will need.
-
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        _buffer: &mut [u8],
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Self::enter(devices, slots, c::sb_boot)
+        // SAFETY: as for `write_table`.
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
+            c::sb_boot(array, layout, buffer)
+        })?;
+        result_from_c(value)
     }
 
     fn request(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        _count: u32,
-        _buffer: &mut [u8],
+        count: u32,
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Self::enter(devices, slots, c::sb_request)
+        // SAFETY: as for `write_table`.
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
+            c::sb_request(array, layout, count, buffer)
+        })?;
+        result_from_c(value)
     }
 
     fn confirm(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        _buffer: &mut [u8],
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Self::enter(devices, slots, c::sb_confirm)
+        // SAFETY: as for `write_table`.
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
+            c::sb_confirm(array, layout, buffer)
+        })?;
+        result_from_c(value)
     }
 
     fn clean_up(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        _buffer: &mut [u8],
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Self::enter(devices, slots, c::sb_clean_up)
+        // SAFETY: as for `write_table`.
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
+            c::sb_clean_up(array, layout, buffer)
+        })?;
+        result_from_c(value)
     }
 }
 
@@ -771,7 +772,7 @@ pub fn page_hashes_equal_in_c(hash: &PageHash, other: &PageHash) -> bool {
 /// Run Rust code on devices that it reaches through C: every operation is a
 /// call to the C interface, which calls back into Rust.
 ///
-/// This tests the interface itself, before there is any C that uses it.
+/// This tests the interface itself, without the rest of the C.
 pub fn through_c<R>(
     devices: &mut [&mut dyn Flash],
     call: impl FnOnce(&mut [&mut dyn Flash]) -> R,

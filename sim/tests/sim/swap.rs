@@ -167,11 +167,14 @@ pub fn tiny() -> Vec<Config> {
 in_parts! {
     two_pages_survive_any_single_loss,
     one_page_survives_further_losses,
+    two_pages_survive_further_losses,
+    every_configuration_survives_a_single_loss,
+    every_configuration_survives_further_losses,
 }
 
 /// Run a search on every case with `count` pages, or on those that are in one
-/// part of the work. No loss may be adjusted, as the test swap never writes a
-/// unit twice.
+/// part of the work. `hash_swap` searches further, with the real swap. No loss
+/// may be adjusted, as the test swap never writes a unit twice.
 fn exhaustive(count: u32, search: Search, seeds: u64, index: Option<usize>) {
     let mut total = Stats::default();
     for config in tiny() {
@@ -199,28 +202,32 @@ fn exhaustive(count: u32, search: Search, seeds: u64, index: Option<usize>) {
 
 #[test]
 fn one_page_survives_any_single_loss() {
-    exhaustive(1, Search::single_loss(3), 3, None);
+    exhaustive(1, Search::single_loss(3), 1, None);
 }
 
 fn two_pages_survive_any_single_loss(index: usize) {
-    exhaustive(2, Search::single_loss(2), 1, Some(index));
+    exhaustive(2, Search::single_loss(1), 1, Some(index));
 }
 
 fn one_page_survives_further_losses(index: usize) {
-    exhaustive(1, Search::further_losses(3, 1), 1, Some(index));
+    exhaustive(1, Search::further_losses(2, 1), 1, Some(index));
 }
 
-#[test]
-fn two_pages_survive_further_losses() {
-    exhaustive(2, Search::further_losses(2, 0), 2, None);
+fn two_pages_survive_further_losses(index: usize) {
+    exhaustive(2, Search::further_losses(2, 0), 1, Some(index));
 }
 
-/// Sample every configuration, with random images up to the largest that
-/// fits.
-fn sample(search: Search, walks: u64, use_c: bool) {
+/// Sample these configurations, with random images up to the largest that fits.
+/// Each has the number that its seeds start from.
+fn sample<'a>(
+    configs: impl Iterator<Item = (usize, &'a Config)>,
+    search: Search,
+    walks: u64,
+    use_c: bool,
+) {
     let mut total = Stats::default();
-    for (index, config) in Config::all().into_iter().enumerate() {
-        let mut machine = sim::Machine::new(&config, 0, simflash::Unstable::Varying);
+    for (index, config) in configs {
+        let mut machine = sim::Machine::new(config, 0, simflash::Unstable::Varying);
         let trailers = RustCode
             .trailers(&mut machine.devices(), config.slots())
             .unwrap();
@@ -242,7 +249,7 @@ fn sample(search: Search, walks: u64, use_c: bool) {
                 case.len = len;
                 case.image_seed = seed;
                 case.through_c = use_c;
-                let scenario = case.scenario(&config);
+                let scenario = case.scenario(config);
                 match search.sample(&scenario, seed..seed + 1) {
                     Ok(stats) => total.add(stats),
                     Err(failure) => panic!("{failure}"),
@@ -254,19 +261,32 @@ fn sample(search: Search, walks: u64, use_c: bool) {
     assert_eq!(total.adjusted, 0);
 }
 
-#[test]
-fn every_configuration_survives_a_single_loss() {
-    sample(Search::single_loss(3), 20, false);
+fn every_configuration_survives_a_single_loss(index: usize) {
+    sample(
+        part(Config::all().iter().enumerate(), index),
+        Search::single_loss(3),
+        20,
+        false,
+    );
 }
 
-#[test]
-fn every_configuration_survives_further_losses() {
-    sample(Search::further_losses(4, 2), 20, false);
+fn every_configuration_survives_further_losses(index: usize) {
+    sample(
+        part(Config::all().iter().enumerate(), index),
+        Search::further_losses(4, 2),
+        20,
+        false,
+    );
 }
 
 #[test]
 fn every_configuration_works_through_c() {
-    sample(Search::single_loss(1), 3, true);
+    sample(
+        Config::all().iter().enumerate(),
+        Search::single_loss(1),
+        3,
+        true,
+    );
 }
 
 /// Without the redo step, one loss has to be enough to fail, on every

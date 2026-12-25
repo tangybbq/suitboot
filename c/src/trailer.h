@@ -20,6 +20,12 @@
 /* What the table has for each page: a hash for each of the two images. */
 #define SB_TABLE_ENTRY_SIZE (2 * (uint32_t)SB_PAGE_HASH_SIZE)
 
+/* A mark: its state, some reserved space, and a hash. */
+#define SB_MARK_SIZE UINT32_C(16)
+
+/* The size of the unit that holds a mark in the sectored encoding. */
+uint32_t sb_sectored_unit_size(const struct sb_layout *layout);
+
 /* The size of the hash table for images of `count` pages. */
 uint32_t sb_table_size(uint32_t count);
 

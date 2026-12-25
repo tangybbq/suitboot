@@ -2,6 +2,10 @@
 
 //! Tests of both implementations, and of the framework that tests them.
 
+use sim::{CCode, Implementation};
+
+use crate::hash_swap::Code;
+
 /// Make a test for each implementation out of functions that take one, so that
 /// the two run in parallel. The compiler warns about a function that is not
 /// listed, as nothing calls it.
@@ -33,6 +37,19 @@ const PARTS: usize = 4;
 /// One part of the work of a test.
 fn part<T>(work: impl IntoIterator<Item = T>, index: usize) -> impl Iterator<Item = T> {
     work.into_iter().skip(index).step_by(PARTS)
+}
+
+/// How many seeds to search, out of the `count` that Rust gets.
+///
+/// Nearly all of the time goes on hashing, which takes several times as long in
+/// C. `compare` shows that both do the same, so C gets fewer seeds. It still
+/// gets every kind of case.
+fn seeds(code: Code, count: u64) -> u64 {
+    if code.name() == CCode.name() {
+        count.div_ceil(4)
+    } else {
+        count
+    }
 }
 
 /// Make a test for each part of functions that take which one to do.
@@ -90,7 +107,7 @@ mod image;
 mod lifetimes;
 mod search;
 mod sha256;
-mod stubs;
+mod slots;
 mod swap;
 mod test_swap;
 mod trailers;

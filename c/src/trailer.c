@@ -3,13 +3,9 @@
 #include "trailer.h"
 
 /*
- * The sizes of the marks are provisional, until they are written.  All of
- * these, and those in trailer.h, have to be the same in
+ * All of these, and those in trailer.h, have to be the same in
  * suitboot/src/trailer.rs.
  */
-
-/* A mark: its state, some reserved space, and a hash. */
-#define MARK_SIZE UINT32_C(16)
 
 /* How many pages hold the marks in the paged encoding. */
 #define MARK_PAGES UINT32_C(2)
@@ -24,6 +20,11 @@ uint32_t sb_table_size(uint32_t count)
 {
 	return SB_TABLE_HEADER_SIZE + SB_TABLE_HASH_SIZE +
 	       count * SB_TABLE_ENTRY_SIZE;
+}
+
+uint32_t sb_sectored_unit_size(const struct sb_layout *layout)
+{
+	return sb_round_up(SB_MARK_SIZE, sb_layout_upgrade_write_size(layout));
 }
 
 uint32_t sb_round_up(uint32_t size, uint32_t unit)
@@ -110,7 +111,7 @@ static enum sb_error trailers_init_paged(struct sb_trailers *trailers,
 					 const struct sb_layout *layout)
 {
 	uint32_t page_size = sb_layout_page_size(layout);
-	if (page_size < MARK_SIZE) {
+	if (page_size < SB_MARK_SIZE) {
 		return SB_ERROR_SLOT_TOO_SMALL;
 	}
 	/* The swap needs one page before the image. */
@@ -150,8 +151,7 @@ static enum sb_error trailers_init_sectored(struct sb_trailers *trailers,
 	 * the swap needs a whole page before the image.  Between them, that is
 	 * one write unit more than the size of the image in pages.
 	 */
-	uint64_t marks =
-		(uint64_t)MARK_UNITS * sb_round_up(MARK_SIZE, write_size);
+	uint64_t marks = (uint64_t)MARK_UNITS * sb_sectored_unit_size(layout);
 	uint32_t count;
 	enum sb_error error =
 		largest_count(layout, marks + write_size, &count);

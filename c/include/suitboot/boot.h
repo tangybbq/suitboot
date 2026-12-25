@@ -5,19 +5,33 @@
 #ifndef SUITBOOT_BOOT_H
 #define SUITBOOT_BOOT_H
 
-#include <stddef.h>
-
+#include "suitboot/buffer.h"
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
 #include "suitboot/layout.h"
 
 /*
- * Start, resume or revert an upgrade as needed, leaving the image to run in
- * the primary slot.
+ * Install, resume, finish or revert an upgrade, as the table and the marks in
+ * the upgrade slot say.  docs/swap.md describes the decision.  The devices are
+ * those that the layout was initialized with.
  *
- * This is a stub, and its signature is provisional.
+ * THIS DOES NOT AUTHENTICATE ANYTHING, AND DOES NOT START AN IMAGE.  The table
+ * and the marks can be forged, so success says nothing about whether the image
+ * in the primary slot can be trusted.  Until this library can authenticate it,
+ * the caller must not start it.
+ *
+ * If this succeeds, there is nothing more to do in this boot, and nothing in
+ * the primary slot is left unstable.  If there was an upgrade, the slot has a
+ * whole image: the new one if it is to be tested or was confirmed, or the old
+ * one if it was reverted.  An image that is being tested is reverted by the
+ * next call, unless sb_confirm() comes first.  If there was no upgrade,
+ * nothing was changed, and this has not looked at what the slot has.
+ *
+ * If this fails, the primary slot may have parts of both images.  With
+ * SB_ERROR_PAGE_MISMATCH, a page is not what the table says.  Everything is
+ * then left as it is, and later calls normally fail in the same way.
  */
-enum sb_error sb_boot(struct sb_flash *devices, size_t count,
-		      const struct sb_layout *layout);
+enum sb_error sb_boot(struct sb_flash *devices, const struct sb_layout *layout,
+		      struct sb_buffer *buffer);
 
 #endif

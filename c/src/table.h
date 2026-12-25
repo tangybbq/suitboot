@@ -22,7 +22,10 @@ const uint8_t *sb_table_id(const struct sb_table *table);
  * than the number of pages in the table.  If this fails, the contents of
  * `hash` are unspecified.
  *
- * These are for a table that is known to be in use, and so to be stable.
+ * These fail with SB_ERROR_INVALID_TABLE if it cannot be read.  The table may
+ * be partly erased: "finished" may have been interrupted, and go bad once
+ * cleaning up has started to erase the table.  If the table still reads as
+ * valid, a revert is then done again from it.
  */
 enum sb_error sb_table_old_hash(const struct sb_table *table,
 				const struct sb_flash *devices, uint32_t page,

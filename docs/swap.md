@@ -51,12 +51,11 @@ reverting, and cleaning up.
   may be left unable to boot, but the image is still authenticated before
   it is started. See [security.md](security.md).
 
-These results come from a model of small images, described in
-[What has been checked](#what-has-been-checked). For the swap alone, the
-simulator confirms them for both implementations, up to the losses and
-image sizes that it searches. It does the same for whole upgrades in Rust,
-with up to three losses for one short upgrade on paged flash, and two
-otherwise. The marks are still to come in C.
+These results come from a model of small images, described in [What has
+been checked](#what-has-been-checked). The simulator confirms them for both
+implementations, for the swap alone and for whole upgrades, up to the
+losses and image sizes that it searches. For whole upgrades, that is up to
+three losses for one short upgrade on paged flash, and two otherwise.
 
 ## Sequence
 

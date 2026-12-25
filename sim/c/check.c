@@ -71,10 +71,14 @@ enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
 			     uint32_t, struct sb_buffer *);
 enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
 		      enum sb_direction, struct sb_buffer *);
-enum sb_error sb_boot(struct sb_flash *, size_t, const struct sb_layout *);
-enum sb_error sb_request(struct sb_flash *, size_t, const struct sb_layout *);
-enum sb_error sb_confirm(struct sb_flash *, size_t, const struct sb_layout *);
-enum sb_error sb_clean_up(struct sb_flash *, size_t, const struct sb_layout *);
+enum sb_error sb_boot(struct sb_flash *, const struct sb_layout *,
+		      struct sb_buffer *);
+enum sb_error sb_clean_up(struct sb_flash *, const struct sb_layout *,
+			  struct sb_buffer *);
+enum sb_error sb_request(struct sb_flash *, const struct sb_layout *, uint32_t,
+			 struct sb_buffer *);
+enum sb_error sb_confirm(struct sb_flash *, const struct sb_layout *,
+			 struct sb_buffer *);
 
 /* The types of the callbacks in `struct sb_flash`. */
 void sb_check_callbacks(const struct sb_flash *flash);
@@ -116,7 +120,6 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_POWER_LOSS:
 	case SB_ERROR_ECC:
 	case SB_ERROR_DEVICE:
-	case SB_ERROR_NOT_IMPLEMENTED:
 	case SB_ERROR_UNKNOWN_DEVICE:
 	case SB_ERROR_SLOT_ALIGNMENT:
 	case SB_ERROR_SLOT_BOUNDS:
@@ -161,7 +164,6 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_POWER_LOSS,
 		SB_ERROR_ECC,
 		SB_ERROR_DEVICE,
-		SB_ERROR_NOT_IMPLEMENTED,
 		SB_ERROR_UNKNOWN_DEVICE,
 		SB_ERROR_SLOT_ALIGNMENT,
 		SB_ERROR_SLOT_BOUNDS,

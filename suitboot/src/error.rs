@@ -25,9 +25,6 @@ pub enum Error {
     /// The device failed in some other way.
     Device,
 
-    /// The operation is a stub.
-    NotImplemented,
-
     /// A slot names a device that does not exist.
     UnknownDevice,
 

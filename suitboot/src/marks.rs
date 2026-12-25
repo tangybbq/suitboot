@@ -692,17 +692,18 @@ mod tests {
                         2 => application::clean_up(devices, layout, buffer),
                         _ => application::request(devices, layout, 2, buffer),
                     });
+                    // Nothing in the marks can make a confirmation fail.
                     let allowed = match operation {
-                        0 => Error::PageMismatch,
-                        1 => Error::NotImplemented,
-                        2 => Error::UpgradeInProgress,
-                        _ => Error::NotErased,
+                        0 => Some(Error::PageMismatch),
+                        1 => None,
+                        2 => Some(Error::UpgradeInProgress),
+                        _ => Some(Error::NotErased),
                     };
                     match result {
                         Ok(()) => results[0] += 1,
                         Err(Error::UpgradeInProgress) if operation == 3 => results[1] += 1,
                         Err(error) => {
-                            assert_eq!(error, allowed, "{number}, {operation}");
+                            assert_eq!(Some(error), allowed, "{number}, {operation}");
                             results[2 + usize::from(operation == 0)] += 1;
                         }
                     }

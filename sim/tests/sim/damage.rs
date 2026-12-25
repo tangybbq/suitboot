@@ -17,9 +17,15 @@ use crate::hash_swap::{Code, Room};
 use crate::hash_table::{is_sectored, table_len};
 use crate::part;
 use crate::swap::tiny;
-use crate::upgrades::{CODE, download};
+use crate::upgrades::download;
 
-in_parts! {
+on_both! {
+    nothing_is_done_without_an_upgrade,
+    a_request_needs_a_clean_slot,
+    marks_only_count_with_their_own_table,
+}
+
+on_both_in_parts! {
     a_damaged_byte_is_not_misunderstood,
     a_trailer_from_another_point_does_no_harm,
 }
@@ -176,23 +182,29 @@ impl Snapshots {
     /// and after the request.
     fn find_table(&self, before: &[u8], after: &[u8]) -> u32 {
         // Another table has the same size, and there are no marks with it.
-        let mut machine = Machine::new(&self.config, 1, Unstable::Varying);
-        let slots = self.config.slots();
-        self.restore(&mut machine, &self.list[0]);
-        let buffer = &mut vec![0; self.room.buffer as usize];
-        self.code
-            .write_table(&mut machine.devices(), slots, 1, buffer)
-            .unwrap();
-        let table = self.trailer(&machine);
+        let table = self.table_for(&self.new);
         let len = table_len(before, &table);
         assert_eq!(table[..len], after[..len]);
         // Bad ECC affects a whole unit, including the end of the last one.
-        let params = &self.config.devices()[slots.upgrade().device()];
+        let params = &self.config.devices()[self.config.slots().upgrade().device()];
         if params.has_ecc() {
             (len as u32).next_multiple_of(params.write_size())
         } else {
             len as u32
         }
+    }
+
+    /// The trailer with only a table in it, for this new image.
+    fn table_for(&self, new: &[u8]) -> Vec<u8> {
+        let mut machine = Machine::new(&self.config, 1, Unstable::Varying);
+        let slots = self.config.slots();
+        self.restore(&mut machine, &self.list[0]);
+        machine.load_bytes(slots.upgrade(), self.config.page_size(), new);
+        let buffer = &mut vec![0; self.room.buffer as usize];
+        self.code
+            .write_table(&mut machine.devices(), slots, 1, buffer)
+            .unwrap();
+        self.trailer(&machine)
     }
 
     /// Whether the primary slot has the old image, or the new one.
@@ -339,10 +351,10 @@ fn configs() -> Vec<Config> {
 ///
 /// Damage to the table means that there is no upgrade. That cannot be
 /// recovered from during a swap, but at any other time it changes nothing.
-fn a_damaged_byte_is_not_misunderstood(index: usize) {
+fn a_damaged_byte_is_not_misunderstood(code: Code, index: usize) {
     let (mut marks, mut tables) = (0, 0);
     for (number, config) in part(configs().iter().enumerate(), index) {
-        let snapshots = Snapshots::new(CODE, config);
+        let snapshots = Snapshots::new(code, config);
         let slot = config.slots().upgrade();
         let page_size = config.page_size();
         let trailer = snapshots.room.trailer;
@@ -400,10 +412,10 @@ fn a_damaged_byte_is_not_misunderstood(index: usize) {
 
 /// Marks and tables that are valid, but do not belong with the images. They
 /// may cause damage, but only to the slots, and no more than a table allows.
-fn a_trailer_from_another_point_does_no_harm(index: usize) {
+fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
     let (mut completed, mut refused) = (0, 0);
     for config in part(configs(), index) {
-        let snapshots = Snapshots::new(CODE, &config);
+        let snapshots = Snapshots::new(code, &config);
         let slots = config.slots();
         let trailer = snapshots.room.trailer;
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
@@ -435,16 +447,44 @@ fn a_trailer_from_another_point_does_no_harm(index: usize) {
     assert!(completed > 0 && refused > 0);
 }
 
+/// If the table is replaced by one for another image, the marks that are left
+/// mean nothing, whatever they are. There is then an upgrade that was not
+/// requested.
+fn marks_only_count_with_their_own_table(code: Code) {
+    for config in configs() {
+        let snapshots = Snapshots::new(code, &config);
+        let slot = config.slots().upgrade();
+        let trailer = snapshots.room.trailer;
+        let other = Image::new(&config, 1, "c").truncated(snapshots.room.image);
+        let write_size = config.devices()[slot.device()].write_size();
+        let len = snapshots.table_len.next_multiple_of(write_size) as usize;
+        let table = &snapshots.table_for(other.data())[..len];
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        for snapshot in &snapshots.list {
+            snapshots.restore(&mut machine, snapshot);
+            machine.load_bytes(slot, trailer, table);
+            let result = machine.run(None, |machine| {
+                snapshots.act(machine, Action::Boot)?;
+                snapshots.act(machine, Action::Confirm)
+            });
+            assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
+            assert_eq!(machine.board().points(), 0, "{}: {config}", snapshot.name);
+            // It does not stop another upgrade either.
+            let result = machine.run(None, |machine| snapshots.act(machine, Action::CleanUp));
+            assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
+        }
+    }
+}
+
 /// Neither the bootloader nor a confirmation changes anything in slots that
 /// have no upgrade, whatever is in them.
-#[test]
-fn nothing_is_done_without_an_upgrade() {
+fn nothing_is_done_without_an_upgrade(code: Code) {
     for config in Config::all() {
         let snapshots = |machine: &Machine| {
             let slot = config.slots().upgrade();
             machine.inspect(slot, 0, slot.size()).unwrap()
         };
-        let room = Room::new(CODE, &config);
+        let room = Room::new(code, &config);
         for seed in 0..6 {
             let mut machine = Machine::new(&config, seed, Unstable::Varying);
             if seed % 2 == 0 {
@@ -459,8 +499,8 @@ fn nothing_is_done_without_an_upgrade() {
             let result = machine.run(None, |machine| {
                 let (devices, slots) = (&mut machine.devices(), config.slots());
                 for _ in 0..2 {
-                    CODE.boot(devices, slots, buffer)?;
-                    CODE.confirm(devices, slots, buffer)?;
+                    code.boot(devices, slots, buffer)?;
+                    code.confirm(devices, slots, buffer)?;
                 }
                 Ok(())
             });
@@ -474,10 +514,9 @@ fn nothing_is_done_without_an_upgrade() {
 /// A request is only accepted after cleaning up, and changes nothing if it is
 /// not. This includes an upgrade that has finished, and a slot that was used
 /// for something else.
-#[test]
-fn a_request_needs_a_clean_slot() {
+fn a_request_needs_a_clean_slot(code: Code) {
     for config in Config::all() {
-        let room = Room::new(CODE, &config);
+        let room = Room::new(code, &config);
         let slots = config.slots();
         let most = room.pages(&config) as u32;
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
@@ -488,7 +527,7 @@ fn a_request_needs_a_clean_slot() {
         let buffer = &mut vec![0; room.buffer as usize];
         let refused = |machine: &mut Machine, count, expected, buffer: &mut [u8]| {
             let result = machine.run(None, |machine| {
-                CODE.request(&mut machine.devices(), slots, count, buffer)
+                code.request(&mut machine.devices(), slots, count, buffer)
             });
             assert_eq!(result, Ok(Err(expected)), "{config}");
             assert_eq!(machine.board().points(), 0, "{config}");
@@ -501,18 +540,18 @@ fn a_request_needs_a_clean_slot() {
 
         for keep in [true, false] {
             let devices = &mut machine.devices();
-            CODE.clean_up(devices, slots, buffer).unwrap();
+            code.clean_up(devices, slots, buffer).unwrap();
             download(&mut machine, room, &new).unwrap();
             for count in [0, most + 1, u32::MAX] {
                 refused(&mut machine, count, Error::PageCount, buffer);
             }
             let devices = &mut machine.devices();
-            CODE.request(devices, slots, 1, buffer).unwrap();
-            CODE.boot(devices, slots, buffer).unwrap();
+            code.request(devices, slots, 1, buffer).unwrap();
+            code.boot(devices, slots, buffer).unwrap();
             if keep {
-                CODE.confirm(devices, slots, buffer).unwrap();
+                code.confirm(devices, slots, buffer).unwrap();
             } else {
-                CODE.boot(devices, slots, buffer).unwrap();
+                code.boot(devices, slots, buffer).unwrap();
             }
             refused(&mut machine, 1, Error::NotErased, buffer);
             machine.load(slots.primary(), 0, &old);
@@ -523,7 +562,7 @@ fn a_request_needs_a_clean_slot() {
         // three operations: two to write it, and one to erase the trailer.
         if is_sectored(&config) {
             let result = machine.run(Some(3 * 4 - 1), |machine| {
-                CODE.clean_up(&mut machine.devices(), slots, buffer)
+                code.clean_up(&mut machine.devices(), slots, buffer)
             });
             assert_eq!(result, Ok(Err(Error::PowerLoss)));
             refused(&mut machine, 1, Error::NotErased, buffer);

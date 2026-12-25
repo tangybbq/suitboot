@@ -13,8 +13,8 @@ use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
 use suitboot::swap::Direction;
 
-use crate::part;
 use crate::swap::{image_pairs, tiny};
+use crate::{part, seeds};
 
 const DIRECTIONS: [Direction; 2] = [Direction::Install, Direction::Revert];
 
@@ -239,7 +239,7 @@ fn exhaustive(
     configs: &[Config],
     count: u32,
     search: Search,
-    seeds: u64,
+    seed_count: u64,
     index: Option<usize>,
 ) {
     let mut total = Stats::default();
@@ -271,7 +271,7 @@ fn exhaustive(
                 for &spare in spares {
                     case.spare = spare;
                     case.run(config, room, &mut total, |scenario| {
-                        search.exhaustive(scenario, 0..seeds)
+                        search.exhaustive(scenario, 0..seeds(code, seed_count))
                     });
                 }
             }
@@ -363,6 +363,7 @@ fn sample(code: Code, search: Search, index: usize) {
         let room = Room::new(code, config);
         let most = room.pages(config);
         let walks = if config.page_size() > 4096 { 5 } else { 20 };
+        let walks = seeds(code, walks);
         for direction in DIRECTIONS {
             for walk in 0..walks {
                 let seed = number as u64 * 1000 + walk;
@@ -535,8 +536,6 @@ pub struct WrongRead {
     good_reads: Cell<Option<u32>>,
     /// Whether it fails, instead of giving the wrong data.
     fails: bool,
-    /// Whether it turned out to be one that claims to be stable.
-    stable: Cell<bool>,
 }
 
 impl WrongRead {
@@ -545,7 +544,6 @@ impl WrongRead {
         WrongRead {
             good_reads: Cell::new(Some(good_reads)),
             fails,
-            stable: Cell::new(false),
         }
     }
 
@@ -571,14 +569,13 @@ impl WrongRead {
     }
 
     /// Count a read, and make it go wrong if it is the one.
-    fn after(&self, stable: bool, buf: &mut [u8]) -> Result<(), Error> {
+    fn after(&self, buf: &mut [u8]) -> Result<(), Error> {
         let left = self.good_reads.get();
         self.good_reads
             .set(left.and_then(|left| left.checked_sub(1)));
         if left != Some(0) {
             return Ok(());
         }
-        self.stable.set(stable);
         if self.fails {
             return Err(Error::Ecc);
         }
@@ -616,12 +613,12 @@ impl Flash for Fickle<'_> {
 
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read(offset, buf)?;
-        self.wrong.after(true, buf)
+        self.wrong.after(buf)
     }
 
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read_unstable(offset, buf)?;
-        self.wrong.after(false, buf)
+        self.wrong.after(buf)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
@@ -657,8 +654,6 @@ fn a_wrong_read_is_not_copied(code: Code) {
                 match result {
                     Ok(()) => before.check(&machine, room, direction).unwrap(),
                     Err(Error::PageMismatch | Error::InvalidTable) => failures += 1,
-                    // This is only passed up if the flash should be stable.
-                    Err(Error::Ecc) if fails && wrong.stable.get() => failures += 1,
                     Err(error) => panic!("{error:?} from read {number}"),
                 }
                 if wrong.good_reads.get().is_some() {

@@ -28,7 +28,7 @@ impl Upgrade {
         buffer: &mut Buffer<'_>,
     ) -> Result<Self, Error> {
         let marks = Marks::new(layout)?;
-        let table = Table::open(devices, layout, buffer)?.maybe_unstable();
+        let table = Table::open(devices, layout, buffer)?;
         let found = marks.find(devices, &table.id(), buffer)?;
         Ok(Upgrade {
             table,

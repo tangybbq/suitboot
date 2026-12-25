@@ -2,11 +2,10 @@
 
 suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
 manifests. The first step is a new swap algorithm with the current MCUboot
-image format, and SUIT comes after that. The hash table and the swap work
-in Rust and C, and are tested against simulated flash. The state marks and
-the boot decision work in Rust, and are stubs in C. There are no image
-formats yet, so nothing is authenticated. `PLAN.md` has the order of the
-work.
+image format, and SUIT comes after that. The hash table, the swap, the
+state marks and the boot decision work in Rust and C, and are tested
+against simulated flash. There are no image formats yet, so nothing is
+authenticated. `PLAN.md` has the order of the work.
 
 ## Read first
 
@@ -40,7 +39,7 @@ work.
   both implementations, and `tests/sim/compare.rs` requires the same calls
   to the flash from each.
 
-`cargo test` runs everything, in about 50 seconds. Also check
+`cargo test` runs everything, in about 75 seconds. Also check
 `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and
 `cargo build -p suitboot --target thumbv7em-none-eabi`.
 

@@ -5,7 +5,7 @@
  *
  * This is the only thing that is public about the trailer.  Its contents are
  * described in docs/swap.md.  The rest of the library also gets the place of
- * the hash table from here, through c/src/trailer.h.
+ * the hash table and the marks from here, through c/src/trailer.h.
  */
 
 #ifndef SUITBOOT_TRAILER_H

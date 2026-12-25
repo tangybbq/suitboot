@@ -5,14 +5,18 @@
 //! The application here only knows what a real one would: which image is
 //! running. `lifetimes` also checks each step against what is allowed.
 
-use sim::{CCode, Config, Image, Machine, Rng, RustCode, Scenario, Search, random_pages};
+use sim::{Config, Image, Machine, Rng, Scenario, Search, random_pages};
 use suitboot::flash::Error;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
+use crate::{part, seeds};
 
-/// What `lifetimes` and `damage` test, until C can do this as well.
-pub const CODE: Code = &RustCode;
+on_both_in_parts! {
+    an_upgrade_can_be_confirmed,
+    an_upgrade_can_be_reverted,
+    an_upgrade_can_follow_another,
+}
 
 /// The images in one test, and what is needed to use them.
 struct Setup {
@@ -231,9 +235,9 @@ pub fn most_losses(config: &Config) -> u32 {
 
 /// Run an upgrade on every configuration: without a loss, and then with a
 /// sample of losses.
-fn test(what: &str, upgrade: Upgrade, code: Code) {
-    for (index, config) in Config::all().iter().enumerate() {
-        let seed = index as u64 * 1000;
+fn test(what: &str, upgrade: Upgrade, code: Code, index: usize) {
+    for (number, config) in part(Config::all().iter().enumerate(), index) {
+        let seed = number as u64 * 1000;
         let setup = Setup::new(config, code, seed);
         let name = format!("{what} in {}, image seed {seed}", code.name());
         let scenario = upgrade(config, &setup, name).with_unstable_trailer(setup.room.trailer);
@@ -241,34 +245,21 @@ fn test(what: &str, upgrade: Upgrade, code: Code) {
             Search::single_loss(2),
             Search::further_losses(most_losses(config), 2),
         ] {
-            if let Err(failure) = search.sample(&scenario, seed..seed + 10) {
+            if let Err(failure) = search.sample(&scenario, seed..seed + seeds(code, 10)) {
                 panic!("{failure}");
             }
         }
     }
 }
 
-/// A test of an upgrade for each implementation, as they will not be finished
-/// at the same time.
-macro_rules! upgrade_tests {
-    ($($upgrade:ident: $rust:ident, $c:ident;)*) => {
-        $(
-            #[test]
-            fn $rust() {
-                test(stringify!($upgrade), $upgrade, &RustCode);
-            }
-
-            #[test]
-            #[ignore = "the C implementation is a stub"]
-            fn $c() {
-                test(stringify!($upgrade), $upgrade, &CCode);
-            }
-        )*
-    };
+fn an_upgrade_can_be_confirmed(code: Code, index: usize) {
+    test("install_and_confirm", install_and_confirm, code, index);
 }
 
-upgrade_tests! {
-    install_and_confirm: install_and_confirm_in_rust, install_and_confirm_in_c;
-    install_and_revert: install_and_revert_in_rust, install_and_revert_in_c;
-    second_upgrade: second_upgrade_in_rust, second_upgrade_in_c;
+fn an_upgrade_can_be_reverted(code: Code, index: usize) {
+    test("install_and_revert", install_and_revert, code, index);
+}
+
+fn an_upgrade_can_follow_another(code: Code, index: usize) {
+    test("second_upgrade", second_upgrade, code, index);
 }

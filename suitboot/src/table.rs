@@ -68,8 +68,6 @@ pub struct Table {
     offset: u32,
     id: PageHash,
     count: u32,
-    /// What is known about the entries.
-    reading: Reading,
 }
 
 impl Table {
@@ -130,20 +128,7 @@ impl Table {
             offset,
             id: expected,
             count,
-            reading: Reading::Stable,
         })
-    }
-
-    /// The same table, when it may be partly erased.
-    ///
-    /// A revert can be repeated after it has finished. "Finished" may have
-    /// been interrupted, and go bad once cleaning up has started to erase the
-    /// table. If the table still reads as valid, it has what the revert needs.
-    pub(crate) fn maybe_unstable(self) -> Self {
-        Table {
-            reading: Reading::Unstable,
-            ..self
-        }
     }
 
     /// The ID of the upgrade that the table is for, which is the hash of the
@@ -164,8 +149,11 @@ impl Table {
 
     /// The hash of a page of the old image, which must be less than `count`.
     ///
-    /// This and [`new_hash`](Self::new_hash) are for a table that is stable,
-    /// unless [`maybe_unstable`](Self::maybe_unstable) says otherwise.
+    /// This and [`new_hash`](Self::new_hash) fail with [`Error::InvalidTable`]
+    /// if it cannot be read. The table may be partly erased: "finished" may have
+    /// been interrupted, and go bad once cleaning up has started to erase the
+    /// table. If the table still reads as valid, a revert is then done again
+    /// from it.
     pub(crate) fn old_hash(
         &self,
         devices: &[&mut dyn Flash],
@@ -193,9 +181,9 @@ impl Table {
         let offset = self.offset + ENTRIES + page * TABLE_ENTRY_SIZE + within_entry;
         let mut hash = PageHash::default();
         let flash = &*devices[self.pages.upgrade_slot().device()];
-        match (self.reading.read(flash, offset, &mut hash), self.reading) {
-            (Err(Error::Ecc), Reading::Unstable) => Err(Error::InvalidTable),
-            (result, _) => result.map(|()| hash),
+        match flash.read_unstable(offset, &mut hash) {
+            Err(Error::Ecc) => Err(Error::InvalidTable),
+            result => result.map(|()| hash),
         }
     }
 }

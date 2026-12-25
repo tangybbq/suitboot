@@ -18,11 +18,11 @@ use suitboot::flash::Error;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
-use crate::part;
 use crate::swap::tiny;
-use crate::upgrades::{CODE, download, most_losses};
+use crate::upgrades::{download, most_losses};
+use crate::{part, seeds};
 
-in_parts! {
+on_both_in_parts! {
     one_page_survives_any_single_loss,
     two_pages_survive_any_single_loss,
     one_page_survives_further_losses,
@@ -444,15 +444,22 @@ fn configs(count: u32) -> Vec<Config> {
 
 /// Search every combination of configurations, images and seeds that is in one
 /// part of the work.
-fn exhaustive(configs: &[Config], images: &[Images], search: Search, seeds: u64, index: usize) {
+fn exhaustive(
+    code: Code,
+    configs: &[Config],
+    images: &[Images],
+    search: Search,
+    count: u64,
+    index: usize,
+) {
     let mut total = Stats::default();
     let work = configs.iter().flat_map(|config| {
         images
             .iter()
-            .flat_map(move |images| (0..seeds).map(move |seed| (config, images, seed)))
+            .flat_map(move |images| (0..count).map(move |seed| (config, images, seed)))
     });
     for (config, (first, text), seed) in part(work, index) {
-        let lifetime = Lifetime::new(CODE, config, first, steps(text));
+        let lifetime = Lifetime::new(code, config, first, steps(text));
         match search.exhaustive(&lifetime.scenario(), seed..seed + 1) {
             Ok(stats) => total.add(stats),
             Err(failure) => panic!("{failure}"),
@@ -461,57 +468,57 @@ fn exhaustive(configs: &[Config], images: &[Images], search: Search, seeds: u64,
     println!("{search:?}: {total:?}");
 }
 
-fn one_page_survives_any_single_loss(index: usize) {
+fn one_page_survives_any_single_loss(code: Code, index: usize) {
     let search = Search::single_loss(1);
-    exhaustive(&configs(1), &ONE_PAGE, search, 3, index);
+    exhaustive(code, &configs(1), &ONE_PAGE, search, seeds(code, 3), index);
 }
 
-fn two_pages_survive_any_single_loss(index: usize) {
+fn two_pages_survive_any_single_loss(code: Code, index: usize) {
     let search = Search::single_loss(1);
-    exhaustive(&configs(2), &TWO_PAGES, search, 1, index);
+    exhaustive(code, &configs(2), &TWO_PAGES, search, 1, index);
 }
 
 /// More resets let interrupted flash change more often.
-fn one_upgrade_survives_any_single_loss(index: usize) {
+fn one_upgrade_survives_any_single_loss(code: Code, index: usize) {
     let search = Search::single_loss(2);
-    exhaustive(&configs(1), &SHORT[..1], search, 1, index);
+    exhaustive(code, &configs(1), &SHORT[..1], search, 1, index);
 }
 
-fn one_page_survives_further_losses(index: usize) {
+fn one_page_survives_further_losses(code: Code, index: usize) {
     let search = Search::further_losses(2, 0);
-    exhaustive(&configs(1), &ONE_PAGE, search, 1, index);
+    exhaustive(code, &configs(1), &ONE_PAGE, search, 1, index);
 }
 
-fn two_pages_survive_further_losses(index: usize) {
+fn two_pages_survive_further_losses(code: Code, index: usize) {
     let search = Search::further_losses(2, 0);
-    exhaustive(&configs(2), &TWO_PAGES[..2], search, 1, index);
+    exhaustive(code, &configs(2), &TWO_PAGES[..2], search, 1, index);
 }
 
-fn one_upgrade_survives_further_losses(index: usize) {
+fn one_upgrade_survives_further_losses(code: Code, index: usize) {
     let search = Search::further_losses(2, 1);
-    exhaustive(&configs(1), &SHORT[..1], search, 1, index);
+    exhaustive(code, &configs(1), &SHORT[..1], search, 1, index);
 }
 
 /// `docs/swap.md` only promises this if the upgrade slot is not sectored.
-fn one_upgrade_survives_three_losses(index: usize) {
+fn one_upgrade_survives_three_losses(code: Code, index: usize) {
     let mut configs = configs(1);
     configs.retain(|config| !is_sectored(config));
     let search = Search::further_losses(3, 0);
-    exhaustive(&configs, &SHORT[..1], search, 1, index);
+    exhaustive(code, &configs, &SHORT[..1], search, 1, index);
 }
 
 /// An interrupted erase can leave any of the table and the marks intact, so
 /// this tries many seeds. An exhaustive search has the same few at every point.
-fn many_ways_to_be_interrupted(index: usize) {
+fn many_ways_to_be_interrupted(code: Code, index: usize) {
     let mut total = Stats::default();
     let work = configs(1)
         .into_iter()
         .flat_map(|config| SHORT.map(|images| (config.clone(), images)));
     for (config, (first, text)) in part(work, index) {
-        let lifetime = Lifetime::new(CODE, &config, first, steps(text));
+        let lifetime = Lifetime::new(code, &config, first, steps(text));
         let most = most_losses(&config);
         for search in [Search::single_loss(2), Search::further_losses(most, 2)] {
-            match search.sample(&lifetime.scenario(), 0..SAMPLES) {
+            match search.sample(&lifetime.scenario(), 0..seeds(code, SAMPLES)) {
                 Ok(stats) => total.add(stats),
                 Err(failure) => panic!("{failure}"),
             }
@@ -521,34 +528,41 @@ fn many_ways_to_be_interrupted(index: usize) {
 }
 
 /// A mark that was interrupted can be seen on one boot and not on another. It
-/// takes two pages to be interrupted between them, and many seeds.
-fn a_mark_can_go_bad_later(index: usize) {
+/// takes two pages to be interrupted between them, and many seeds. C gets them
+/// all as well, as the first ten do not show whether a revert that has begun
+/// takes precedence over a confirmation.
+fn a_mark_can_go_bad_later(code: Code, index: usize) {
     let search = Search::single_loss(1);
-    exhaustive(&configs(2), &[("aa", "+bb")], search, 40, index);
+    exhaustive(code, &configs(2), &[("aa", "+bb")], search, 40, index);
 }
 
 /// An upgrade that has been tested, and what happens to it next.
-fn after_the_test(machine: &mut Machine, room: Room, next: impl FnOnce(&mut Machine, &mut [u8])) {
+fn after_the_test(
+    code: Code,
+    machine: &mut Machine,
+    room: Room,
+    next: impl FnOnce(&mut Machine, &mut [u8]),
+) {
     let config = machine.config().clone();
     let image = |page| Image::new(&config, 1, page).truncated(room.image);
     let buffer = &mut vec![0; room.buffer as usize];
     let slots = config.slots();
     machine.load(slots.primary(), 0, &image("a"));
-    CODE.clean_up(&mut machine.devices(), slots, buffer)
+    code.clean_up(&mut machine.devices(), slots, buffer)
         .unwrap();
     download(machine, room, &image("b")).unwrap();
-    CODE.request(&mut machine.devices(), slots, 1, buffer)
+    code.request(&mut machine.devices(), slots, 1, buffer)
         .unwrap();
-    CODE.boot(&mut machine.devices(), slots, buffer).unwrap();
+    code.boot(&mut machine.devices(), slots, buffer).unwrap();
     next(machine, buffer);
 }
 
 /// Boot, and check that the primary slot has this image.
-fn boot_to(machine: &mut Machine, room: Room, page: &str) -> Result<(), Error> {
+fn boot_to(code: Code, machine: &mut Machine, room: Room, page: &str) -> Result<(), Error> {
     let config = machine.config().clone();
     let slots = config.slots();
     let buffer = &mut vec![0; room.buffer as usize];
-    CODE.boot(&mut machine.devices(), slots, buffer)?;
+    code.boot(&mut machine.devices(), slots, buffer)?;
     let size = slots.primary().size();
     machine.check_stable_in(slots.primary(), 0..size).unwrap();
     let image = Image::new(&config, 1, page).truncated(room.image);
@@ -558,10 +572,10 @@ fn boot_to(machine: &mut Machine, room: Room, page: &str) -> Result<(), Error> {
 }
 
 /// Search these with enough seeds for an erase to be interrupted in many ways.
-fn search_ends(name: &str, index: usize, run: impl Fn(&Config, Room, Search) -> Stats) {
+fn search_ends(code: Code, name: &str, index: usize, run: impl Fn(&Config, Room, Search) -> Stats) {
     let mut total = Stats::default();
     for config in part(configs(1), index) {
-        let room = Room::new(CODE, &config);
+        let room = Room::new(code, &config);
         for search in [Search::single_loss(1), Search::further_losses(2, 0)] {
             total.add(run(&config, room, search));
         }
@@ -571,36 +585,36 @@ fn search_ends(name: &str, index: usize, run: impl Fn(&Config, Room, Search) -> 
 
 /// Wherever a revert and the cleaning up after it are interrupted, the old
 /// image is there from then on.
-fn a_revert_lasts(index: usize) {
-    search_ends("reverted", index, |config, room, search| {
+fn a_revert_lasts(code: Code, index: usize) {
+    search_ends(code, "reverted", index, |config, room, search| {
         let scenario = Scenario::new(
             "revert, and clean up",
             config,
-            |machine: &mut Machine| after_the_test(machine, room, |_, _| ()),
+            |machine: &mut Machine| after_the_test(code, machine, room, |_, _| ()),
             |machine: &mut Machine| {
-                boot_to(machine, room, "a")?;
+                boot_to(code, machine, room, "a")?;
                 let buffer = &mut vec![0; room.buffer as usize];
-                CODE.clean_up(&mut machine.devices(), config.slots(), buffer)?;
-                boot_to(machine, room, "a")
+                code.clean_up(&mut machine.devices(), config.slots(), buffer)?;
+                boot_to(code, machine, room, "a")
             },
             |_| Ok(()),
         )
         .with_unstable_trailer(room.trailer);
         search
-            .exhaustive(&scenario, 0..24)
+            .exhaustive(&scenario, 0..seeds(code, 24))
             .unwrap_or_else(|failure| panic!("{failure}"))
     });
 }
 
 /// Once the application has recorded that it wants to keep the image, it is
 /// there from then on, even if nothing else was recorded.
-fn a_confirmation_lasts(index: usize) {
-    search_ends("confirmed", index, |config, room, search| {
+fn a_confirmation_lasts(code: Code, index: usize) {
+    search_ends(code, "confirmed", index, |config, room, search| {
         let scenario = Scenario::new(
             "boot after confirming",
             config,
             |machine: &mut Machine| {
-                after_the_test(machine, room, |machine, buffer| {
+                after_the_test(code, machine, room, |machine, buffer| {
                     // This writes two marks, which take as long as each other.
                     // Find how long, and stop between them.
                     let slots = config.slots();
@@ -609,7 +623,7 @@ fn a_confirmation_lasts(index: usize) {
                     let mut confirm = |machine: &mut Machine, limit| {
                         machine
                             .run(limit, |machine| {
-                                CODE.confirm(&mut machine.devices(), slots, buffer)
+                                code.confirm(&mut machine.devices(), slots, buffer)
                             })
                             .unwrap()
                     };
@@ -622,24 +636,25 @@ fn a_confirmation_lasts(index: usize) {
                 });
             },
             |machine: &mut Machine| {
-                boot_to(machine, room, "b")?;
-                boot_to(machine, room, "b")
+                boot_to(code, machine, room, "b")?;
+                boot_to(code, machine, room, "b")
             },
             |_| Ok(()),
         )
         .with_unstable_trailer(room.trailer);
         search
-            .exhaustive(&scenario, 0..24)
+            .exhaustive(&scenario, 0..seeds(code, 24))
             .unwrap_or_else(|failure| panic!("{failure}"))
     });
 }
 
 /// Sample every configuration, with random images of random sizes.
-fn sample(search: impl Fn(&Config) -> Search, index: usize) {
+fn sample(code: Code, search: impl Fn(&Config) -> Search, index: usize) {
     let mut total = Stats::default();
     for (number, config) in part(Config::all().iter().enumerate(), index) {
-        let most = Room::new(CODE, config).pages(config);
+        let most = Room::new(code, config).pages(config);
         let walks = if config.page_size() > 4096 { 2 } else { 10 };
+        let walks = seeds(code, walks);
         for walk in 0..walks {
             let seed = number as u64 * 1000 + walk;
             let mut rng = Rng::new(seed);
@@ -648,7 +663,7 @@ fn sample(search: impl Fn(&Config) -> Search, index: usize) {
             let (first, second) = random_pages(&mut rng, sizes[0], sizes[1]);
             let (third, fourth) = random_pages(&mut rng, sizes[2], sizes[3]);
             let text = format!("!{second} +{second} +{third} !{fourth}");
-            let mut lifetime = Lifetime::new(CODE, config, &first, steps(&text));
+            let mut lifetime = Lifetime::new(code, config, &first, steps(&text));
             lifetime.image_seed = seed;
             lifetime.probe = true;
             lifetime.buffer += rng.below(config.page_size() as usize);
@@ -661,12 +676,13 @@ fn sample(search: impl Fn(&Config) -> Search, index: usize) {
     println!("samples: {total:?}");
 }
 
-fn every_configuration_survives_a_single_loss(index: usize) {
-    sample(|_| Search::single_loss(3), index);
+fn every_configuration_survives_a_single_loss(code: Code, index: usize) {
+    sample(code, |_| Search::single_loss(3), index);
 }
 
-fn every_configuration_survives_further_losses(index: usize) {
+fn every_configuration_survives_further_losses(code: Code, index: usize) {
     sample(
+        code,
         |config| Search::further_losses(most_losses(config), 2),
         index,
     );

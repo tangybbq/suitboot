@@ -52,7 +52,7 @@ pub(crate) enum Reading {
 
 impl Reading {
     /// Read from a device.
-    pub(crate) fn read(self, flash: &dyn Flash, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+    fn read(self, flash: &dyn Flash, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         match self {
             Reading::Stable => flash.read(offset, buf),
             Reading::Unstable => flash.read_unstable(offset, buf),

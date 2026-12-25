@@ -8,13 +8,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sim::{CCode, Config, Image, Machine, Rng, RustCode, random_pages};
+use sim::{CCode, Config, Image, Machine, Rng, RustCode, Slots, random_pages};
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
+use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
 use crate::hash_swap::{Code, Room};
 use crate::part;
+use crate::upgrades::{download, most_losses};
 
 /// A call that reads or changes flash. The first number is the device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,14 +30,31 @@ enum Call {
 /// Calls, each with whether it succeeded.
 type Log = Rc<RefCell<Vec<(Call, Result<(), Error>)>>>;
 
+/// Which call fails without reaching the device, counting from zero, and how.
+/// If it is not a read, bad ECC does not apply.
+type Fault = Option<(usize, Error)>;
+
 /// A device that records the calls to it.
 struct Recorded<'a> {
     flash: &'a mut dyn Flash,
     device: usize,
     log: Log,
+    fault: Fault,
 }
 
 impl Recorded<'_> {
+    /// The error for the next call, if it is the one that fails.
+    fn fault(&self, is_read: bool) -> Result<(), Error> {
+        match self.fault {
+            Some((number, error))
+                if number == self.log.borrow().len() && (is_read || error != Error::Ecc) =>
+            {
+                Err(error)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn record(&self, call: Call, result: Result<(), Error>) -> Result<(), Error> {
         self.log.borrow_mut().push((call, result));
         result
@@ -64,22 +83,28 @@ impl Flash for Recorded<'_> {
     }
 
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
-        let result = self.flash.read(offset, buf);
+        let result = self.fault(true).and_then(|()| self.flash.read(offset, buf));
         self.record(Call::Read(self.device, offset, buf.len()), result)
     }
 
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
-        let result = self.flash.read_unstable(offset, buf);
+        let result = self
+            .fault(true)
+            .and_then(|()| self.flash.read_unstable(offset, buf));
         self.record(Call::ReadUnstable(self.device, offset, buf.len()), result)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
-        let result = self.flash.write(offset, data);
+        let result = self
+            .fault(false)
+            .and_then(|()| self.flash.write(offset, data));
         self.record(Call::Write(self.device, offset, data.to_vec()), result)
     }
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
-        let result = self.flash.erase(offset, len);
+        let result = self
+            .fault(false)
+            .and_then(|()| self.flash.erase(offset, len));
         self.record(Call::Erase(self.device, offset, len), result)
     }
 }
@@ -121,6 +146,7 @@ impl Boot {
         code: Code,
         machine: &mut Machine,
         limit: Option<u64>,
+        fault: Fault,
         boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
     ) -> Self {
         let log = Log::default();
@@ -133,6 +159,7 @@ impl Boot {
                     flash,
                     device,
                     log: log.clone(),
+                    fault,
                 })
                 .collect();
             let mut devices: Vec<_> = recorded
@@ -154,6 +181,10 @@ struct Machines {
     rust: Machine,
     c: Machine,
     description: String,
+    /// Which call fails in each boot.
+    fault: Fault,
+    /// How many calls the last boot made.
+    calls: usize,
 }
 
 impl Machines {
@@ -162,6 +193,8 @@ impl Machines {
             rust: Machine::new(config, seed, unstable),
             c: Machine::new(config, seed, unstable),
             description: format!("{config}, seed {seed}"),
+            fault: None,
+            calls: 0,
         }
     }
 
@@ -178,8 +211,8 @@ impl Machines {
         limit: Option<u64>,
         boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let rust = Boot::new(&RustCode, &mut self.rust, limit, &boot);
-        let c = Boot::new(&CCode, &mut self.c, limit, &boot);
+        let rust = Boot::new(&RustCode, &mut self.rust, limit, self.fault, &boot);
+        let c = Boot::new(&CCode, &mut self.c, limit, self.fault, &boot);
         let what = &self.description;
         assert_eq!(rust.result, c.result, "the results differ: {what}");
         for (index, (rust, c)) in rust.calls.iter().zip(&c.calls).enumerate() {
@@ -188,6 +221,7 @@ impl Machines {
         let (rust_len, c_len) = (rust.calls.len(), c.calls.len());
         assert_eq!(rust_len, c_len, "the numbers of calls differ: {what}");
         assert!(rust.contents == c.contents, "the flash differs: {what}");
+        self.calls = rust_len;
         rust.result.expect("there should be no violation")
     }
 
@@ -214,6 +248,22 @@ impl Machines {
 
     fn points(&self) -> u64 {
         self.rust.board().points()
+    }
+
+    fn is_stable(&self) -> bool {
+        self.rust.check_stable().is_ok()
+    }
+
+    /// Change one bit in part of a slot of both.
+    fn damage(&mut self, rng: &mut Rng, slot: Slot, len: u32) {
+        let offset = rng.below(len as usize) as u32;
+        let bits = 1 << rng.below(8);
+        self.each(|machine| {
+            // Flash that has bad ECC is damaged already.
+            if machine.inspect(slot, 0, slot.size()).is_ok() {
+                machine.corrupt(slot, offset, bits);
+            }
+        });
     }
 }
 
@@ -275,14 +325,7 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     for direction in [Direction::Install, Direction::Revert] {
         if rng.below(4) == 0 {
             let slot = [slots.primary(), slots.upgrade()][rng.below(2)];
-            let offset = rng.below(slot.size() as usize) as u32;
-            let bits = 1 << rng.below(8);
-            machines.each(|machine| {
-                // Flash that has bad ECC is damaged already.
-                if machine.inspect(slot, 0, slot.size()).is_ok() {
-                    machine.corrupt(slot, offset, bits);
-                }
-            });
+            machines.damage(&mut rng, slot, slot.size());
         }
         let losses = rng.below(4);
         let result = machines.run_with_losses(&mut rng, losses, points, totals, |code, devices| {
@@ -318,20 +361,258 @@ fn configs() -> Vec<Config> {
 
 in_parts! {
     both_do_the_same,
+    both_upgrade_in_the_same_way,
+    both_report_the_same_errors,
+}
+
+/// How many walks to do on a configuration.
+fn walks(config: &Config) -> u64 {
+    match config.page_size() {
+        0..=48 => 300,
+        49..=4096 => 50,
+        _ => 5,
+    }
 }
 
 fn both_do_the_same(index: usize) {
     let mut totals = Totals::default();
     for (number, config) in part(configs().iter().enumerate(), index) {
-        let walks = match config.page_size() {
-            0..=48 => 300,
-            49..=4096 => 50,
-            _ => 5,
-        };
-        for walk_number in 0..walks {
+        for walk_number in 0..walks(config) {
             walk(config, number as u64 * 1000 + walk_number, &mut totals);
         }
     }
     println!("{totals:?}");
     assert!(totals.losses > 0 && totals.completed > 0 && totals.failed > 0);
+}
+
+/// What the application does in one boot, after the bootloader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    CleanUp,
+    Request,
+    Confirm,
+    Nothing,
+}
+
+impl Action {
+    const ALL: [Action; 4] = [
+        Action::CleanUp,
+        Action::Request,
+        Action::Confirm,
+        Action::Nothing,
+    ];
+
+    /// Do what comes next, or sometimes something else, which may be refused.
+    fn choose(next: Self, rng: &mut Rng, stable: bool) -> Self {
+        let action = if rng.below(5) == 0 {
+            Action::ALL[rng.below(4)]
+        } else {
+            next
+        };
+        // A request is only allowed if whatever is there is stable.
+        if action == Action::Request && !stable {
+            Action::CleanUp
+        } else {
+            action
+        }
+    }
+
+    /// Run the bootloader, and then this. The largest image has `count` pages.
+    fn boot(
+        self,
+        code: Code,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        code.boot(devices, slots, buffer)?;
+        match self {
+            Action::CleanUp => code.clean_up(devices, slots, buffer),
+            Action::Request => code.request(devices, slots, count, buffer),
+            Action::Confirm => code.confirm(devices, slots, buffer),
+            Action::Nothing => Ok(()),
+        }
+    }
+
+    /// What to do after this, given its result, or `None` if the images are
+    /// damaged and nothing more can be done.
+    fn after(
+        self,
+        result: Result<(), Error>,
+        rng: &mut Rng,
+        totals: &mut UpgradeTotals,
+    ) -> Option<Self> {
+        match result {
+            Ok(()) => totals.completed[self as usize] += 1,
+            Err(Error::PowerLoss) => totals.losses += 1,
+            Err(Error::UpgradeInProgress | Error::NotErased) => totals.refused += 1,
+            Err(Error::PageMismatch) => totals.failed += 1,
+            Err(error) => panic!("{self:?} failed with {error:?}"),
+        }
+        let either = |actions: [Self; 2], rng: &mut Rng| actions[rng.below(2)];
+        match (result, self) {
+            (Ok(()), Action::CleanUp) => Some(Action::Request),
+            (Ok(()), Action::Request) => Some(either([Action::Confirm, Action::Nothing], rng)),
+            (Ok(()), _) => Some(Action::CleanUp),
+            (Err(Error::PowerLoss), _) => Some(Action::ALL[rng.below(4)]),
+            (Err(Error::PageMismatch), _) => None,
+            (Err(_), _) => Some(either([Action::CleanUp, Action::Confirm], rng)),
+        }
+    }
+}
+
+/// What the walks through whole upgrades did.
+#[derive(Clone, Copy, Debug, Default)]
+struct UpgradeTotals {
+    losses: u64,
+    /// How many of each action completed.
+    completed: [u64; 4],
+    /// How many boots completed where only the bootloader changed something.
+    changed: u64,
+    /// How many actions were not allowed.
+    refused: u64,
+    /// How many boots found that a page was damaged.
+    failed: u64,
+}
+
+/// Several upgrades in a row, where the flash is sometimes damaged.
+///
+/// Losses are limited to what `docs/swap.md` allows. After more of them, either
+/// implementation may misuse the flash, which is a violation.
+fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
+    let mut rng = Rng::new(seed);
+    let room = Room::new(&RustCode, config);
+    let slots = config.slots();
+    let page_size = config.page_size();
+    let most = room.pages(config);
+    let len = room.buffer as usize + rng.below(page_size as usize + 2);
+    let (unstable, mut losses) = [
+        (Unstable::Varying, 1),
+        (Unstable::Held, most_losses(config)),
+    ][rng.below(2)];
+    let image = |rng: &mut Rng| {
+        let count = 1 + rng.below(most);
+        let (pages, _) = random_pages(rng, count, 1);
+        Image::new(config, seed, &pages).truncated(room.image)
+    };
+    let mut machines = Machines::new(config, seed, unstable);
+    let first = image(&mut rng);
+    machines.each(|machine| machine.load(slots.primary(), 0, &first));
+
+    // About as many points as the longest boot has. Most of them are in a
+    // swap, so half of the limits are for what is at the start.
+    let pieces = (page_size as usize).div_ceil(len);
+    let points = [32, (2 * most + 4) * (1 + pieces) * 4];
+    let mut next = Action::CleanUp;
+    for _ in 0..16 {
+        if rng.below(12) == 0 && machines.is_stable() {
+            // Not the marks. One that is wrong is written over, which is only
+            // allowed if it was interrupted.
+            let upgrade = (slots.upgrade(), room.trailer + 24);
+            let (slot, len) = [(slots.primary(), room.image), upgrade][rng.below(2)];
+            machines.damage(&mut rng, slot, len);
+        }
+        let action = Action::choose(next, &mut rng, machines.is_stable());
+        let points = points[rng.below(2)];
+        let limit = (losses > 0 && rng.below(3) == 0).then(|| rng.below(points) as u64);
+        let count = 1 + rng.below(most) as u32;
+        let result = machines.run(limit, |code, devices| {
+            action.boot(code, devices, slots, count, &mut vec![0; len])
+        });
+        losses -= u32::from(result == Err(Error::PowerLoss));
+        if (result, action) == (Ok(()), Action::Nothing) && machines.points() > 0 {
+            totals.changed += 1;
+        }
+        if (result, action) == (Ok(()), Action::CleanUp) {
+            let image = image(&mut rng);
+            machines.each(|machine| {
+                let result = machine.run(None, |machine| download(machine, room, &image));
+                assert_eq!(result, Ok(Ok(())), "{config}, seed {seed}");
+            });
+        }
+        match action.after(result, &mut rng, totals) {
+            Some(action) => next = action,
+            None => return,
+        }
+    }
+}
+
+fn both_upgrade_in_the_same_way(index: usize) {
+    let mut totals = UpgradeTotals::default();
+    for (number, config) in part(configs().iter().enumerate(), index) {
+        for walk_number in 0..walks(config) {
+            upgrade_walk(config, number as u64 * 1000 + walk_number, &mut totals);
+        }
+    }
+    println!("{totals:?}");
+    assert!(totals.losses > 0 && totals.changed > 0);
+    assert!(totals.completed.iter().all(|&count| count > 0));
+    assert!(totals.refused > 0 && totals.failed > 0);
+}
+
+/// An upgrade that is kept, and then one that is reverted.
+const STEPS: [Action; 7] = [
+    Action::CleanUp,
+    Action::Request,
+    Action::Confirm,
+    Action::CleanUp,
+    Action::Request,
+    Action::Nothing,
+    Action::Nothing,
+];
+
+/// Do some of [`STEPS`], all with images of one page. In the last of them, a
+/// call to the flash can fail.
+fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Result<(), Error>) {
+    let room = Room::new(&RustCode, config);
+    let slots = config.slots();
+    let image = |page| Image::new(config, 1, page).truncated(room.image);
+    let mut machines = Machines::new(config, 1, Unstable::Varying);
+    machines.each(|machine| machine.load(slots.primary(), 0, &image("a")));
+    let mut last = Ok(());
+    for (index, &action) in steps.iter().enumerate() {
+        last.expect("only the last step should fail");
+        if index + 1 == steps.len() {
+            machines.fault = fault;
+        }
+        last = machines.run(None, |code, devices| {
+            action.boot(code, devices, slots, 1, &mut vec![0; room.buffer as usize])
+        });
+        if (last, action) == (Ok(()), Action::CleanUp) {
+            machines.each(|machine| download(machine, room, &image("b")).unwrap());
+        }
+    }
+    (machines, last)
+}
+
+/// Whichever call to the flash fails, in any step of an upgrade, both stop or
+/// carry on in the same way. A read can also fail with bad ECC.
+fn both_report_the_same_errors(index: usize) {
+    let no_erase = |pages: u32| Params::without_erase(pages * 512, 512, 4).unwrap();
+    let configs = [
+        Config::tiny_shared(1),
+        Config::tiny_paged(),
+        Config::tiny_shared_pair(1),
+        // This takes several pieces to write a mark.
+        Config::pair("no erase, in pieces", no_erase(4), no_erase(8)),
+    ];
+    let mut failures = 0;
+    for config in part(configs, index) {
+        for step in 1..=STEPS.len() {
+            for error in [Error::Device, Error::Ecc] {
+                for number in 0.. {
+                    let fault = Some((number, error));
+                    let (machines, result) = run_steps(&config, &STEPS[..step], fault);
+                    failures += u64::from(result.is_err());
+                    if machines.calls <= number {
+                        // It finished before the call that fails.
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    println!("{failures} boots failed");
+    assert!(failures > 0);
 }

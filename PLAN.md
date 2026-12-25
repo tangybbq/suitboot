@@ -134,7 +134,7 @@ in `docs/design.md` in the same commit.
       are called. Mark their tests as expected to fail.
 - [x] **Loading images in the simulator** writes only what the image
       covers, so that it leaves the trailer alone.
-- [ ] **Basic tests**, extended as the implementations come along:
+- [x] **Basic tests**, extended as the implementations come along:
   - install and confirm, install and revert, then a second upgrade
   - images of different sizes, with repeated, unchanged and blank pages
   - a loss at every interruption point, in the bootloader and in the
@@ -183,7 +183,7 @@ show up while they are cheap to fix.
       code does so far.
 - [x] Hash table and operation list.
 - [x] Install, revert and recovery.
-- [ ] State marks and the boot decision.
+- [x] State marks and the boot decision.
 - [ ] Switch to the PSA Crypto API when signature checking is added, and
       remove the SHA-256 written for the page hash. Its calls can fail, and
       its hash operations have to be aborted if they are not finished, so

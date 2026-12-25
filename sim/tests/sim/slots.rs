@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! That the stubs in C are built and called, and that both implementations
-//! reject the same slots.
+//! That both implementations reject the same slots.
 
 use sim::{CCode, Config, Implementation, Machine, RustCode, Slots};
 use simflash::{Params, Unstable};
@@ -12,29 +11,6 @@ const BOTH: [&dyn Implementation; 2] = [&RustCode, &CCode];
 
 fn machine(config: &Config) -> Machine {
     Machine::new(config, 1, Unstable::Varying)
-}
-
-#[test]
-fn stubs_are_not_implemented() {
-    for config in Config::all() {
-        let mut machine = machine(&config);
-        let slots = config.slots();
-        let result = machine.run(None, |machine| {
-            let devices = &mut machine.devices();
-            let buffer = &mut [];
-            for result in [
-                CCode.boot(devices, slots, buffer),
-                CCode.request(devices, slots, 1, buffer),
-                CCode.confirm(devices, slots, buffer),
-                CCode.clean_up(devices, slots, buffer),
-            ] {
-                assert_eq!(result, Err(Error::NotImplemented), "{config}");
-            }
-            Ok(())
-        });
-        assert_eq!(result, Ok(Ok(())));
-        assert_eq!(machine.board().points(), 0);
-    }
 }
 
 /// Check that both implementations reject the slots, for the same reason.
