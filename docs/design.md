@@ -19,8 +19,9 @@ This records what has been decided and what has not. Paths starting with
   cleaner design.
 - **Recovery does not rely on interrupted flash.** As far as possible, a
   write or erase counts as complete only on evidence that the next one
-  started. See [power-loss.md](power-loss.md). This is likely to change
-  the swap algorithm significantly.
+  started. See [power-loss.md](power-loss.md).
+- **A single power loss at any point is recoverable.** Recovering from
+  further losses during recovery is highly desired, but not required.
 - **Swap-offset is the only swap algorithm.** MCUboot is the reference for
   the algorithm, not for its implementation. The others survive there
   because swap-offset lacks some of their capabilities. suitboot fixes
@@ -34,10 +35,13 @@ This records what has been decided and what has not. Paths starting with
 
 ### Boot state
 
-This is what replaces the trailer. One idea is to store most of it as CBOR,
-possibly with updatable state at a fixed location. To work out:
+This is what replaces MCUboot's trailer. [swap.md](swap.md) proposes the
+states, a trailer in each slot, and an encoding that depends on whether the
+flash is paged or sectored. It also lists its open questions. An earlier
+idea is to store most of the state as CBOR, possibly with updatable state
+at a fixed location. To work out:
 
-- which state is needed (swap progress, test/confirm/revert, and so on)
+- which state is needed beyond the hash table and the marks in swap.md
 - where it lives, and how it is found after a reset
 - how it is updated safely given the flash's write size, erase size and
   erased value, with a reset possible at any point
@@ -47,8 +51,10 @@ the trailer is unchanged. That part of the note does not apply here.
 
 ### Swap recovery
 
-How swap-offset has to change to meet [power-loss.md](power-loss.md), and
-whether hash-based recovery is still possible.
+The working design is hash swap, in [swap.md](swap.md). It keeps the
+sequence of swap-offset, but recovers from hashes of the pages instead of a
+progress log. What remains is to settle its open questions, and to confirm
+the recovery argument with the simulator or a proof.
 
 ### Formal verification
 

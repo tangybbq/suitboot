@@ -11,6 +11,8 @@ manifests. It is at the design stage: there is no code or build yet.
   reviewing C, or designing a type that will exist in both languages.
 - `docs/power-loss.md`: what recovery may assume about flash after a reset.
   Read before working on swap, boot state or the simulator.
+- `docs/swap.md`: the working design for the swap, its recovery and its
+  state marks. Read together with `docs/power-loss.md`.
 - `docs/suit/`: the SUIT part of the design. `README.md` indexes it,
   `design-embedded-suit.md` proposes a slot layout, and `samples/` has a
   worked manifest per MCUboot feature. Read before working on metadata. The
@@ -39,7 +41,9 @@ project.
   that an earlier one completed. The few reads that must break this use the
   separate unstable read operation.
 - Avoid A, B, A sequences of flash operations. Any exception needs its
-  safety argument written down.
+  safety argument written down, as `docs/swap.md` does for the swap.
+- Recovery from a single power loss at any point is a firm requirement.
+  Recovery from further losses is highly desired.
 - Do not let the MCUboot code influence the design in any way, including
   its structure, types, interfaces and names. Use it only as a reference
   for how algorithms work, such as swap-offset. Design from the

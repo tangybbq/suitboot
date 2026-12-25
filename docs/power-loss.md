@@ -3,6 +3,11 @@
 This is a requirement on the design, above all on the swap algorithm and
 the boot state format, and the simulator has to test it.
 
+Recovering from a single power loss, at any point, is a firm requirement.
+Recovering from further losses during recovery itself is highly desired.
+
+The current design for the swap is in [swap.md](swap.md).
+
 ## The rule
 
 As far as possible, recovery must not depend on a value read from flash
@@ -34,10 +39,10 @@ and should be challenged as it is worked out.
 3. **Recovery usually redoes the previous operation.** The evidence that an
    operation completed is the start of the next, which may itself be the
    one that was interrupted. That evidence may be seen on one boot and not
-   on the next, so the earlier operation is redone rather than assumed.
-   Redoing an operation must therefore always be safe.
-4. **An operation must not damage the inputs of the one before it.** This
-   is what makes redoing safe.
+   on the next, so without it the earlier operation is redone rather than
+   assumed. Redoing it must then be safe.
+4. **An operation should not damage the inputs of the one before it.** This
+   is the simplest way to make redoing safe.
 5. **No A, B, A sequences.** Using location A, then B, then changing A
    breaks the previous point. For example, if A is copied to B and then A
    is erased, an interrupted erase may go unnoticed, and recovery would
@@ -51,7 +56,10 @@ and should be challenged as it is worked out.
    the same rules.
 
 Swapping two slots in place inherently returns to locations it has already
-used, so point 5 applies at every step of the swap.
+used, so points 4 and 5 are broken at every step of the swap. Hash swap
+does this without a record, so point 6 does not hold for it either.
+[swap.md](swap.md) gives the argument for why that is safe for a single
+loss, and where it fails for a second.
 
 Points 2 and 6 constrain how records are stored. Several records that share
 an erase sector cannot be restarted one at a time, because the erase would
@@ -64,16 +72,18 @@ show that partly programmed cells will read the same way next time. A hash
 is good for rejecting a torn or unwritten record. To rely on the data
 afterwards, recovery also has to rewrite it or establish it some other way.
 
-This bears on hash-based swap recovery, meaning recovery that works out how
-far a swap got by hashing sector contents. It reads the very data that may
-have been interrupted, so the rule may preclude it as the main mechanism.
-Hashes would then be limited to checking the last operation. This is open.
+Hash swap uses hashes to work out how far a swap got, so it does read data
+that may have been interrupted. It limits the risk in two ways: the last
+operation that appears complete is redone when its source is still valid,
+and otherwise the invalid source is the evidence that it completed. It also
+assumes that data which has just read correctly will do so again within a
+similar timeframe, and verifies the hash again when the data is used.
 
 ## Reading unstable flash
 
-The one place that has to read possibly interrupted flash says so
-explicitly. The flash interface has a separate read operation for this,
-distinct from the normal one, in both C and Rust:
+Code that has to read possibly interrupted flash says so explicitly. The
+flash interface has a separate read operation for this, distinct from the
+normal one, in both C and Rust:
 
 - **Normal read.** The caller claims that the data is stable. The simulator
   rejects it, failing the test, if any of the range is unstable. This
@@ -82,7 +92,8 @@ distinct from the normal one, in both C and Rust:
   differ next time, or may give a read error. The simulator allows it.
 
 Every use of the unstable read is then easy to find and review, and there
-should be very few.
+should be very few. For hash swap, they are the scan that finds how far the
+swap got, the source of an operation being redone, and the state marks.
 
 ## Simulator
 
@@ -94,8 +105,10 @@ last byte, and the result always reads back the same.
 suitboot's simulated flash needs to:
 
 - interrupt any write or erase, including those made during recovery
-- mark the affected range as unstable, so that each boot, and ideally each
-  read, may see old, new, erased or mixed data, or a read error
+- mark the affected range as unstable, so that each boot may see old, new,
+  erased or mixed data, or a read error
+- optionally let it change between reads in the same boot, to test how much
+  a design depends on data reading the same way twice in a short time
 - keep a range unstable until it has been erased by an erase that completes
 - reject a write to an unstable range
 - reject a normal read of an unstable range, and allow an unstable read, as
@@ -110,24 +123,20 @@ and unstable values. A proof could cover all of them.
 
 The rules above are meant to be precise enough to become such a model: a
 sequence of operations, an interruption at any point, and unstable reads
-that may return anything. The main property to prove is that, from any
-sequence of interruptions, recovery ends with both images intact and in the
-intended slots, once it is allowed to finish.
+that may return anything. The main property to prove is that, after a
+single interruption at any point, recovery ends with both images intact and
+in the intended slots, and with no page left unstable. For further
+interruptions, a model can show exactly which cases are not recoverable.
 
 Keeping this possible favors a swap whose sequence of steps is simple, and
 separate from the code that performs the flash operations.
 
 ## Still to settle
 
-- What evidence the swap records, and where. This needs to be designed
-  together with the boot state format.
-- How records are laid out so that an interrupted one can be redone without
-  losing the others: a fresh location, alternating sectors, or something
-  else. This decides how much spare space is needed for repeated resets.
+- How the state marks are laid out, so that an interrupted one can be
+  redone without losing the previous state. See [swap.md](swap.md).
 - The name of the unstable read, and what it returns.
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
-- How the last operation is checked, given the limits of a hash above.
-- Whether hash-based recovery has any role beyond that.
 - How read errors from ECC are reported through the flash interface.
 - What applies to memory that needs no erase, such as RRAM and MRAM.
