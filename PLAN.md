@@ -7,7 +7,7 @@ in `docs/design.md` in the same commit.
 
 ## 1. Flash simulator
 
-- [ ] **Flash interface.** This is used by the bootloader as well as the
+- [x] **Flash interface.** This is used by the bootloader as well as the
       simulator, so it belongs in the `no_std` core, not in the simulator.
   - Similar to the `NorFlash` trait in `embedded-storage`, but the erase
     and write sizes are queried instead of being constants. It should work
@@ -33,7 +33,7 @@ in `docs/design.md` in the same commit.
     that of its largest sector.
   - When the slots are on different devices, the layout requires the same
     logical erase size for both. The write sizes may still differ.
-- [ ] **Power loss.** A counter limits how far a run gets, similar to
+- [x] **Power loss.** A counter limits how far a run gets, similar to
       MCUboot's simflash. Each erase or write call adds four to it, one for
       each point where it can be interrupted:
 
@@ -56,7 +56,7 @@ in `docs/design.md` in the same commit.
   - `read` of an unstable range panics, even if the data is correct.
   - A query reports any range that is still unstable, for checking when the
     upgrade finishes.
-- [ ] **Writing to an unstable range** follows the same parameter. After an
+- [x] **Writing to an unstable range** follows the same parameter. After an
       interrupted write, the same data may be written again, up to the
       limit. After an interrupted erase, only an erase is allowed.
   - Once the repeated write completes, the range is stable.
@@ -65,7 +65,7 @@ in `docs/design.md` in the same commit.
     interrupting a write once its unit has no rewrites left. This assumes
     that a device makes some progress between losses. Going past the
     limit for any other reason is still a failure.
-- [ ] **Errors after a power loss.** The operation that reaches the limit
+- [x] **Errors after a power loss.** The operation that reaches the limit
       returns a distinct error. Any flash operation after that, until the
       restart, fails the test, since the code handled the error instead of
       returning it.
@@ -77,7 +77,7 @@ in `docs/design.md` in the same commit.
     number of further calls.
 - [ ] **ECC behavior** is also poorly documented, but can be tested on
       hardware. Start with generic devices, and refine them from results.
-- [ ] **Unit tests** for each constraint, each interruption point, both
+- [x] **Unit tests** for each constraint, each interruption point, both
       modes, and operations after a power loss.
 
 ## 2. Trailer
@@ -135,6 +135,9 @@ in `docs/design.md` in the same commit.
   - images of different sizes, with repeated, unchanged and blank pages
   - a loss at every interruption point, in the bootloader and in the
     application's operations
+  - clean resets between operations, before and after a loss. These damage
+    nothing, so they do not count as losses, but flash that is already
+    unstable may read differently after each one.
   - further losses during recovery: every combination for small images, and
     seeded samples for larger ones
 - [ ] **Checks after each run**: the right image is in the primary slot,
