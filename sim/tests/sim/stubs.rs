@@ -7,7 +7,6 @@ use sim::{CCode, Config, Implementation, Machine, RustCode, Slots};
 use simflash::{Params, Unstable};
 use suitboot::flash::Error;
 use suitboot::layout::Slot;
-use suitboot::swap::Direction;
 
 const BOTH: [&dyn Implementation; 2] = [&RustCode, &CCode];
 
@@ -34,26 +33,6 @@ fn stubs_are_not_implemented() {
                 assert_eq!(machine.board().points(), 0);
             }
         }
-    }
-}
-
-/// The table and the swap are not in C yet.
-#[test]
-fn c_has_no_swap() {
-    let config = Config::tiny_sectored();
-    let mut machine = machine(&config);
-    let slots = config.slots();
-    let buffer = &mut [0; 32];
-    let mut devices = machine.devices();
-    let error = Error::NotImplemented;
-    assert_eq!(CCode.minimum_buffer(&mut devices, slots), Err(error));
-    let result = CCode.write_table(&mut devices, slots, 1, 1, buffer);
-    assert_eq!(result, Err(error));
-    let result = CCode.check_table(&mut devices, slots, buffer);
-    assert_eq!(result, Err(error));
-    for direction in [Direction::Install, Direction::Revert] {
-        let result = CCode.swap(&mut devices, slots, direction, buffer);
-        assert_eq!(result, Err(error));
     }
 }
 

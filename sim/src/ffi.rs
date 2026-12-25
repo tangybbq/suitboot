@@ -16,6 +16,7 @@ use std::ffi::c_void;
 use std::ptr;
 
 use suitboot::flash::{Error, Flash};
+use suitboot::hash::{PAGE_HASH_SIZE, PageHash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
@@ -26,10 +27,16 @@ use crate::implementation::{Implementation, Trailer, Trailers, UpgradeId};
 #[allow(non_camel_case_types)]
 mod c {
     use std::ffi::{c_uint, c_void};
+    use std::ptr;
 
     /// `enum sb_error`. This is not a Rust enum, as C could return a value
     /// that is not in it.
     pub type sb_error = c_uint;
+
+    /// `enum sb_direction`.
+    pub type sb_direction = c_uint;
+
+    pub const SB_SHA256_SIZE: usize = 32;
 
     #[repr(C)]
     pub struct sb_flash {
@@ -74,9 +81,68 @@ mod c {
 
     #[repr(C)]
     #[derive(Default)]
+    pub struct sb_table_space {
+        pub offset: u32,
+        pub size: u32,
+        pub own_pages: bool,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
     pub struct sb_trailers {
         pub primary: sb_trailer,
         pub upgrade: sb_trailer,
+        pub largest_count: u32,
+        pub table: sb_table_space,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_sha256 {
+        pub state: [u32; 8],
+        pub block: [u32; 16],
+        pub len: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_hasher {
+        pub sha256: sb_sha256,
+    }
+
+    #[repr(C)]
+    pub struct sb_buffer {
+        pub data: *mut u8,
+        pub len: usize,
+    }
+
+    impl Default for sb_buffer {
+        fn default() -> Self {
+            sb_buffer {
+                data: ptr::null_mut(),
+                len: 0,
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_pages {
+        pub primary: sb_slot,
+        pub upgrade: sb_slot,
+        pub page_size: u32,
+        pub largest_count: u32,
+        pub last_len: u32,
+        pub fill: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_table {
+        pub pages: sb_pages,
+        pub offset: u32,
+        pub id: u32,
+        pub count: u32,
     }
 
     /// The type that the entry points have in common.
@@ -124,6 +190,45 @@ mod c {
         pub fn sb_trailers_upgrade(trailers: *const sb_trailers) -> *const sb_trailer;
         pub fn sb_trailer_pages(trailer: *const sb_trailer) -> u32;
         pub fn sb_trailer_image_end(trailer: *const sb_trailer, end: *mut u32) -> bool;
+        pub fn sb_sha256_init(sha256: *mut sb_sha256);
+        pub fn sb_sha256_deinit(sha256: *mut sb_sha256);
+        pub fn sb_sha256_update(sha256: *mut sb_sha256, data: *const u8, len: usize);
+        pub fn sb_sha256_finish(sha256: *mut sb_sha256, digest: *mut u8);
+        pub fn sb_hasher_init(hasher: *mut sb_hasher);
+        pub fn sb_hasher_deinit(hasher: *mut sb_hasher);
+        pub fn sb_hasher_update(hasher: *mut sb_hasher, data: *const u8, len: usize);
+        pub fn sb_hasher_finish(hasher: *mut sb_hasher, hash: *mut u8);
+        pub fn sb_page_hash_equals(hash: *const u8, other: *const u8) -> bool;
+        pub fn sb_buffer_minimum_size(layout: *const sb_layout) -> u32;
+        pub fn sb_buffer_init(
+            buffer: *mut sb_buffer,
+            layout: *const sb_layout,
+            data: *mut u8,
+            len: usize,
+        ) -> sb_error;
+        pub fn sb_buffer_deinit(buffer: *mut sb_buffer);
+        pub fn sb_table_open(
+            table: *mut sb_table,
+            devices: *const sb_flash,
+            layout: *const sb_layout,
+            buffer: *mut sb_buffer,
+        ) -> sb_error;
+        pub fn sb_table_deinit(table: *mut sb_table);
+        pub fn sb_table_id(table: *const sb_table) -> u32;
+        pub fn sb_table_count(table: *const sb_table) -> u32;
+        pub fn sb_table_write(
+            devices: *mut sb_flash,
+            layout: *const sb_layout,
+            id: u32,
+            count: u32,
+            buffer: *mut sb_buffer,
+        ) -> sb_error;
+        pub fn sb_swap(
+            devices: *mut sb_flash,
+            table: *const sb_table,
+            direction: sb_direction,
+            buffer: *mut sb_buffer,
+        ) -> sb_error;
         pub fn sb_boot(devices: *mut sb_flash, count: usize, layout: *const sb_layout) -> sb_error;
         pub fn sb_request(
             devices: *mut sb_flash,
@@ -198,6 +303,13 @@ fn result_from_c(value: c::sb_error) -> Result<(), Error> {
     }
     let error = ERRORS.into_iter().find(|&error| error_to_c(error) == value);
     Err(error.unwrap_or_else(|| panic!("C returned {value}, which is not a known error")))
+}
+
+fn direction_to_c(direction: Direction) -> c::sb_direction {
+    match direction {
+        Direction::Install => 0,
+        Direction::Revert => 1,
+    }
 }
 
 /// What the context pointer of a `struct sb_flash` refers to.
@@ -434,6 +546,49 @@ impl CCode {
         result
     }
 
+    /// The same, with a buffer that uses `data`.
+    fn with_buffer<R>(
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        data: &mut [u8],
+        call: impl FnOnce(*mut c::sb_flash, *const c::sb_layout, *mut c::sb_buffer) -> R,
+    ) -> Result<R, Error> {
+        Self::with_layout(devices, slots, |array, _, layout| {
+            let mut buffer = c::sb_buffer::default();
+            // SAFETY: the layout is initialized, and the data is valid for its
+            // own length. If this succeeds, so is the buffer, until it is no
+            // longer used.
+            unsafe {
+                let error = c::sb_buffer_init(&mut buffer, layout, data.as_mut_ptr(), data.len());
+                result_from_c(error)?;
+                let result = call(array, layout, &mut buffer);
+                c::sb_buffer_deinit(&mut buffer);
+                Ok(result)
+            }
+        })?
+    }
+
+    /// The same, with the table that is in the upgrade slot.
+    fn with_table<R>(
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        data: &mut [u8],
+        call: impl FnOnce(*mut c::sb_flash, *const c::sb_table, *mut c::sb_buffer) -> R,
+    ) -> Result<R, Error> {
+        Self::with_buffer(devices, slots, data, |array, layout, buffer| {
+            let mut table = c::sb_table::default();
+            // SAFETY: the devices are those of the layout, which is
+            // initialized, as is the buffer. If this succeeds, so is the
+            // table, until it is no longer used.
+            unsafe {
+                result_from_c(c::sb_table_open(&mut table, array, layout, buffer))?;
+                let result = call(array, &table, buffer);
+                c::sb_table_deinit(&mut table);
+                Ok(result)
+            }
+        })?
+    }
+
     fn enter(
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
@@ -484,44 +639,55 @@ impl Implementation for CCode {
         })?
     }
 
-    // There is no C yet for the table or the swap.
-
-    fn minimum_buffer(
-        &self,
-        _devices: &mut [&mut dyn Flash],
-        _slots: &Slots,
-    ) -> Result<u32, Error> {
-        Err(Error::NotImplemented)
+    fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error> {
+        // SAFETY: the layout is initialized.
+        Self::with_layout(devices, slots, |_, _, layout| unsafe {
+            c::sb_buffer_minimum_size(layout)
+        })
     }
 
     fn write_table(
         &self,
-        _devices: &mut [&mut dyn Flash],
-        _slots: &Slots,
-        _id: UpgradeId,
-        _count: u32,
-        _buffer: &mut [u8],
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        id: UpgradeId,
+        count: u32,
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Err(Error::NotImplemented)
+        // SAFETY: the devices are those of the layout, which is initialized, as
+        // is the buffer.
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
+            c::sb_table_write(array, layout, id, count, buffer)
+        })?;
+        result_from_c(value)
     }
 
     fn check_table(
         &self,
-        _devices: &mut [&mut dyn Flash],
-        _slots: &Slots,
-        _buffer: &mut [u8],
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
     ) -> Result<(UpgradeId, u32), Error> {
-        Err(Error::NotImplemented)
+        // SAFETY: the table is initialized.
+        Self::with_table(devices, slots, buffer, |_, table, _| unsafe {
+            (c::sb_table_id(table), c::sb_table_count(table))
+        })
     }
 
     fn swap(
         &self,
-        _devices: &mut [&mut dyn Flash],
-        _slots: &Slots,
-        _direction: Direction,
-        _buffer: &mut [u8],
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        direction: Direction,
+        buffer: &mut [u8],
     ) -> Result<(), Error> {
-        Err(Error::NotImplemented)
+        let direction = direction_to_c(direction);
+        // SAFETY: the devices are those that the table was opened with, and it
+        // is initialized, as is the buffer.
+        let value = Self::with_table(devices, slots, buffer, |array, table, buffer| unsafe {
+            c::sb_swap(array, table, direction, buffer)
+        })?;
+        result_from_c(value)
     }
 
     fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
@@ -539,6 +705,43 @@ impl Implementation for CCode {
     fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
         Self::enter(devices, slots, c::sb_clean_up)
     }
+}
+
+/// The SHA-256 of some data, calculated in C. Each part is added separately.
+pub fn sha256_in_c(parts: &[&[u8]]) -> [u8; c::SB_SHA256_SIZE] {
+    let mut state = c::sb_sha256::default();
+    let mut digest = [0; c::SB_SHA256_SIZE];
+    // SAFETY: the state is initialized first, and each part is valid for its
+    // own length. There is room for the result.
+    unsafe {
+        c::sb_sha256_init(&mut state);
+        for part in parts {
+            c::sb_sha256_update(&mut state, part.as_ptr(), part.len());
+        }
+        c::sb_sha256_finish(&mut state, digest.as_mut_ptr());
+        c::sb_sha256_deinit(&mut state);
+    }
+    digest
+}
+
+/// The hash that C uses for a page with this data.
+pub fn page_hash_in_c(data: &[u8]) -> PageHash {
+    let mut hasher = c::sb_hasher::default();
+    let mut hash = [0; PAGE_HASH_SIZE];
+    // SAFETY: as for `sha256_in_c`.
+    unsafe {
+        c::sb_hasher_init(&mut hasher);
+        c::sb_hasher_update(&mut hasher, data.as_ptr(), data.len());
+        c::sb_hasher_finish(&mut hasher, hash.as_mut_ptr());
+        c::sb_hasher_deinit(&mut hasher);
+    }
+    hash
+}
+
+/// Whether C finds two hashes to be the same.
+pub fn page_hashes_equal_in_c(hash: &PageHash, other: &PageHash) -> bool {
+    // SAFETY: both have the size that C expects.
+    unsafe { c::sb_page_hash_equals(hash.as_ptr(), other.as_ptr()) }
 }
 
 /// Run Rust code on devices that it reaches through C: every operation is a
@@ -615,6 +818,7 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use simflash::{Board, Params, Policy, SimFlash, Unstable};
+    use suitboot::hash::HASH_FUNCTION;
 
     use super::*;
 
@@ -670,7 +874,29 @@ mod tests {
             upgrade_needs_erase
         );
         add_type!(c::sb_trailer, pages, image_end, shared);
-        add_type!(c::sb_trailers, primary, upgrade);
+        add_type!(c::sb_trailers, primary, upgrade, largest_count, table);
+        add_type!(c::sb_table_space, offset, size, own_pages);
+        list.push(("SB_SHA256_SIZE".into(), c::SB_SHA256_SIZE));
+        add_type!(c::sb_sha256, state, block, len);
+        list.push(("SB_PAGE_HASH_SIZE".into(), PAGE_HASH_SIZE));
+        list.push(("SB_HASH_FUNCTION".into(), HASH_FUNCTION.into()));
+        add_type!(c::sb_hasher, sha256);
+        add_type!(c::sb_buffer, data, len);
+        add_type!(
+            c::sb_pages,
+            primary,
+            upgrade,
+            page_size,
+            largest_count,
+            last_len,
+            fill
+        );
+        add_type!(c::sb_table, pages, offset, id, count);
+        add_type!(c::sb_direction);
+        for direction in [Direction::Install, Direction::Revert] {
+            let value = direction_to_c(direction) as usize;
+            list.push((format!("{direction:?}"), value));
+        }
         list
     }
 

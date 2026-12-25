@@ -11,7 +11,7 @@ use crate::hash::PAGE_HASH_SIZE;
 use crate::layout::Layout;
 
 // The sizes of the marks are provisional, until they are written. All of
-// these have to be the same in c/src/trailer.c.
+// these have to be the same in c/src/trailer.c and c/src/trailer.h.
 
 /// The start of the hash table: its version, the hash function, the upgrade
 /// ID, the number of pages, and some reserved space.

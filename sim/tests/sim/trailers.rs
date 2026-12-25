@@ -10,10 +10,13 @@ use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
-/// Ask both implementations, which have to agree.
+/// Ask both implementations, which have to agree. They also have to agree on
+/// the smallest buffer.
 fn query(devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error> {
     let trailers = RustCode.trailers(devices, slots);
     assert_eq!(CCode.trailers(devices, slots), trailers, "{slots:?}");
+    let buffer = RustCode.minimum_buffer(devices, slots);
+    assert_eq!(CCode.minimum_buffer(devices, slots), buffer, "{slots:?}");
     trailers
 }
 

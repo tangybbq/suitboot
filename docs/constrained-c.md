@@ -59,19 +59,32 @@ The error is an enum with zero for success, and is the function's return
 value. Any result goes through an out-parameter. The values correspond one
 to one to the variants of the error type in Rust.
 
+### The caller owns large buffers
+
+A function that needs a large buffer takes one from its caller, along with
+its size. The library has a query for the smallest size that works.
+
 ## Still to settle
+
+The code had to do something about most of these. What it does is described
+here, but has not been decided.
 
 - **Enforcing privacy.** Without a heap, callers must know a type's size to
   allocate it, so its definition has to be visible in a header. Privacy is
-  then a convention unless a naming rule or a lint checks it.
+  then a convention unless a naming rule or a lint checks it. So far, a
+  comment marks the types that are only visible for this reason, and
+  functions that are only for the library are in headers in `c/src`.
 - **Moves.** Rust can move a value freely. A C struct that has been
   initialized in place may not be safe to copy, so we need a rule for when
-  assignment is allowed.
+  assignment is allowed. So far, a type that may be copied says so.
+- **Plain values.** A type that only holds numbers and refers to nothing,
+  like the position of a page, has no init or deinit so far. It would be
+  `Copy` in Rust.
 - **Failure in deinit.** Closing a resource can fail, but Rust's `Drop`
-  cannot return an error.
-- **Large buffers.** With no static data, sector and crypto buffers need an
-  owner, and most targets have small stacks.
+  cannot return an error. No deinit can fail so far.
 - **Configuration.** How far `#ifdef` is allowed, and how options
-  correspond to Cargo features.
-- **Naming and language standard.** Prefixes, the init/deinit suffixes and
-  the C version.
+  correspond to Cargo features. So far, the only option is the page hash.
+  It is a macro that is 1 or 0, and only the hash module uses it.
+- **Naming and language standard.** So far, the prefix is `sb_`, the
+  suffixes are `_init` and `_deinit`, and the language is C11 without
+  extensions. The table uses `sb_table_open`, to match Rust.

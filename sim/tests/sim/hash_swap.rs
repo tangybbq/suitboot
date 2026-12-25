@@ -6,19 +6,41 @@
 //! framework. Unlike that one, this writes the table itself, and keeps away
 //! from the rest of the trailer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
-use sim::{
-    Config, Image, Implementation, Machine, Rng, RustCode, Scenario, Search, Stats, random_pages,
-};
+use sim::{Config, Image, Implementation, Machine, Rng, Scenario, Search, Stats, random_pages};
 use simflash::Unstable;
-use suitboot::flash::Error;
+use suitboot::flash::{Error, Flash};
 use suitboot::swap::Direction;
 
+use crate::part;
 use crate::swap::{image_pairs, tiny};
 
 const DIRECTIONS: [Direction; 2] = [Direction::Install, Direction::Revert];
 const ID: u32 = 0x1234_5678;
+
+/// The implementation that is tested.
+pub type Code = &'static dyn Implementation;
+
+on_both! {
+    the_last_page_of_the_shared_configurations_is_limited,
+    one_page_survives_any_single_loss,
+    three_pages_survive_any_single_loss,
+    a_page_in_pieces_survives_losses,
+    a_limited_page_can_start_like_a_whole_one,
+    buffers_can_be_of_any_size_from_the_minimum,
+    a_bad_source_does_no_damage,
+    a_wrong_read_is_not_copied,
+    only_some_blank_pages_are_not_written,
+}
+
+on_both_in_parts! {
+    two_pages_survive_any_single_loss,
+    two_pages_survive_further_losses,
+    one_page_survives_further_losses,
+    every_configuration_survives_a_single_loss,
+    every_configuration_survives_further_losses,
+}
 
 /// How much room there is in a configuration.
 #[derive(Clone, Copy, Debug)]
@@ -32,16 +54,16 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(code: Code, config: &Config) -> Self {
         let mut machine = Machine::new(config, 0, Unstable::Varying);
         let (mut devices, slots) = (machine.devices(), config.slots());
-        let trailers = RustCode.trailers(&mut devices, slots).unwrap();
+        let trailers = code.trailers(&mut devices, slots).unwrap();
         let trailer = trailers.upgrade;
         Room {
             image: config.largest_image(&trailers),
             trailer: slots.upgrade().size() - trailer.pages * config.page_size()
                 + trailer.image_end.unwrap_or(0),
-            buffer: RustCode.minimum_buffer(&mut devices, slots).unwrap(),
+            buffer: code.minimum_buffer(&mut devices, slots).unwrap(),
         }
     }
 
@@ -103,6 +125,7 @@ impl Before {
 /// What varies between the scenarios here.
 #[derive(Clone, Debug)]
 struct Case {
+    code: Code,
     direction: Direction,
     /// The pages of each image, as for [`Image::new`].
     old: String,
@@ -115,8 +138,9 @@ struct Case {
 }
 
 impl Case {
-    fn new(config: &Config, direction: Direction, old: &str, new: &str) -> Self {
+    fn new(code: Code, config: &Config, direction: Direction, old: &str, new: &str) -> Self {
         Case {
+            code,
             direction,
             old: old.into(),
             new: new.into(),
@@ -141,13 +165,13 @@ impl Case {
         machine.load(slots.upgrade(), 1, &image(&self.new));
 
         let mut buffer = vec![0; self.buffer];
-        RustCode
+        self.code
             .write_table(&mut machine.devices(), slots, ID, self.count(), &mut buffer)
             .unwrap();
         let len = room.image.min(self.count() * config.page_size());
         let before = Before::new(machine, room, len);
         if self.direction == Direction::Revert {
-            RustCode
+            self.code
                 .swap(
                     &mut machine.devices(),
                     slots,
@@ -162,7 +186,8 @@ impl Case {
     fn swap(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = *machine.config().slots();
         let mut buffer = vec![0; self.buffer];
-        RustCode.swap(&mut machine.devices(), &slots, self.direction, &mut buffer)
+        self.code
+            .swap(&mut machine.devices(), &slots, self.direction, &mut buffer)
     }
 
     fn scenario<'a>(
@@ -208,11 +233,19 @@ fn configs(count: u32) -> Vec<Config> {
     configs
 }
 
-/// Run a search on every pair of images with `count` pages.
-fn exhaustive(configs: &[Config], count: u32, search: Search, seeds: u64) {
+/// Run a search on every pair of images with `count` pages, or on those that
+/// are in one part of the work.
+fn exhaustive(
+    code: Code,
+    configs: &[Config],
+    count: u32,
+    search: Search,
+    seeds: u64,
+    index: Option<usize>,
+) {
     let mut total = Stats::default();
     for config in configs {
-        let room = Room::new(config);
+        let room = Room::new(code, config);
         let mut pairs = image_pairs(count);
         if config.blank_value() != config.upgrade_blank_value() {
             // Pages that are blank in the other slot.
@@ -224,9 +257,12 @@ fn exhaustive(configs: &[Config], count: u32, search: Search, seeds: u64) {
                 .collect();
             pairs.extend(more);
         }
+        if let Some(index) = index {
+            pairs = part(pairs, index).collect();
+        }
         for (old, new) in pairs {
             for direction in DIRECTIONS {
-                let mut case = Case::new(config, direction, &old, &new);
+                let mut case = Case::new(code, config, direction, &old, &new);
                 // The spare page does not matter to a revert. That it can look
                 // like the first copy does matter to an install.
                 let spares: &[char] = match direction {
@@ -245,56 +281,63 @@ fn exhaustive(configs: &[Config], count: u32, search: Search, seeds: u64) {
     println!("{count} pages, {search:?}: {total:?}");
 }
 
-#[test]
-fn the_last_page_of_the_shared_configurations_is_limited() {
+fn the_last_page_of_the_shared_configurations_is_limited(code: Code) {
     for (count, end) in [(1, 24), (2, 8)] {
         for config in [Config::tiny_shared(count), Config::tiny_shared_pair(count)] {
-            let room = Room::new(&config);
+            let room = Room::new(code, &config);
             assert_eq!(room.image, (count - 1) * 32 + end, "{config}");
             assert_eq!(room.trailer, count * 32 + end, "{config}");
         }
     }
 }
 
-#[test]
-fn one_page_survives_any_single_loss() {
-    exhaustive(&configs(1), 1, Search::single_loss(3), 2);
+fn one_page_survives_any_single_loss(code: Code) {
+    exhaustive(code, &configs(1), 1, Search::single_loss(3), 2, None);
 }
 
-#[test]
-fn two_pages_survive_any_single_loss() {
-    exhaustive(&configs(2), 2, Search::single_loss(2), 1);
+fn two_pages_survive_any_single_loss(code: Code, index: usize) {
+    exhaustive(code, &configs(2), 2, Search::single_loss(2), 1, Some(index));
 }
 
-#[test]
-fn one_page_survives_further_losses() {
-    exhaustive(&configs(1), 1, Search::further_losses(3, 1), 1);
+fn one_page_survives_further_losses(code: Code, index: usize) {
+    exhaustive(
+        code,
+        &configs(1),
+        1,
+        Search::further_losses(3, 1),
+        1,
+        Some(index),
+    );
 }
 
-#[test]
-fn two_pages_survive_further_losses() {
-    exhaustive(&configs(2), 2, Search::further_losses(2, 0), 2);
+fn two_pages_survive_further_losses(code: Code, index: usize) {
+    exhaustive(
+        code,
+        &configs(2),
+        2,
+        Search::further_losses(2, 0),
+        2,
+        Some(index),
+    );
 }
 
-#[test]
-fn three_pages_survive_any_single_loss() {
-    exhaustive(&tiny(), 3, Search::single_loss(0), 1);
+fn three_pages_survive_any_single_loss(code: Code) {
+    exhaustive(code, &tiny(), 3, Search::single_loss(0), 1, None);
 }
 
 /// The tiny pages are written in one piece, as no buffer is smaller. Here a
 /// page takes two, and the second is shorter if the page is limited.
-#[test]
-fn a_page_in_pieces_survives_losses() {
+fn a_page_in_pieces_survives_losses(code: Code) {
     let mut total = Stats::default();
     for (config, limited) in [
         (Config::single("half a page, limited", 512, 8, 1, 2), true),
         (Config::single("half a page", 512, 8, 1, 3), false),
     ] {
-        let room = Room::new(&config);
+        let room = Room::new(code, &config);
         assert_eq!(room.image < 512, limited, "{config}");
         assert_eq!(room.buffer, 256);
         for direction in DIRECTIONS {
-            let mut case = Case::new(&config, direction, "a", "b");
+            let mut case = Case::new(code, &config, direction, "a", "b");
             case.buffer = room.buffer as usize;
             for search in [Search::single_loss(1), Search::further_losses(2, 1)] {
                 case.run(&config, room, &mut total, |scenario| {
@@ -307,19 +350,23 @@ fn a_page_in_pieces_survives_losses() {
 }
 
 /// Sample every configuration, with random images up to the largest that
-/// fits, and buffers of random sizes.
-fn sample(search: Search, walks: u64) {
+/// fits, and buffers of random sizes. This does one part of the work.
+///
+/// Most of the time goes on hashing large pages. They only differ in how many
+/// pieces they take, so they get fewer samples.
+fn sample(code: Code, search: Search, index: usize) {
     let mut total = Stats::default();
     let mut configs = Config::all();
     for count in [1, 2] {
         configs.extend([Config::tiny_shared(count), Config::tiny_shared_pair(count)]);
     }
-    for (index, config) in configs.iter().enumerate() {
-        let room = Room::new(config);
+    for (number, config) in part(configs.iter().enumerate(), index) {
+        let room = Room::new(code, config);
         let most = room.pages(config);
+        let walks = if config.page_size() > 4096 { 5 } else { 20 };
         for direction in DIRECTIONS {
             for walk in 0..walks {
-                let seed = index as u64 * 1000 + walk;
+                let seed = number as u64 * 1000 + walk;
                 let mut rng = Rng::new(seed);
                 // One image has the most pages, and the other may not.
                 let other = 1 + rng.below(most);
@@ -328,7 +375,7 @@ fn sample(search: Search, walks: u64) {
                 } else {
                     random_pages(&mut rng, other, most)
                 };
-                let mut case = Case::new(config, direction, &old, &new);
+                let mut case = Case::new(code, config, direction, &old, &new);
                 case.image_seed = seed;
                 let (least, page) = (room.buffer as usize, config.page_size() as usize);
                 case.buffer = match rng.below(3) {
@@ -345,14 +392,12 @@ fn sample(search: Search, walks: u64) {
     println!("samples, {search:?}: {total:?}");
 }
 
-#[test]
-fn every_configuration_survives_a_single_loss() {
-    sample(Search::single_loss(3), 20);
+fn every_configuration_survives_a_single_loss(code: Code, index: usize) {
+    sample(code, Search::single_loss(3), index);
 }
 
-#[test]
-fn every_configuration_survives_further_losses() {
-    sample(Search::further_losses(4, 2), 20);
+fn every_configuration_survives_further_losses(code: Code, index: usize) {
+    sample(code, Search::further_losses(4, 2), index);
 }
 
 /// The last page of the old image is copied over a page of the new one that
@@ -361,14 +406,13 @@ fn every_configuration_survives_further_losses() {
 ///
 /// A swap that hashes no more than the image takes this copy to be done before
 /// it is. It then does not redo the one before it, which may be unstable.
-#[test]
-fn a_limited_page_can_start_like_a_whole_one() {
+fn a_limited_page_can_start_like_a_whole_one(code: Code) {
     let mut total = Stats::default();
     for config in [Config::tiny_shared(2), Config::tiny_shared_pair(2)] {
-        let room = Room::new(&config);
+        let room = Room::new(code, &config);
         for (old, new) in [("ab", "bc"), ("a_", "_c"), ("a-", "-c")] {
             for direction in DIRECTIONS {
-                let case = Case::new(&config, direction, old, new);
+                let case = Case::new(code, &config, direction, old, new);
                 case.run(&config, room, &mut total, |scenario| {
                     Search::single_loss(1).exhaustive(scenario, 0..5)
                 });
@@ -379,11 +423,10 @@ fn a_limited_page_can_start_like_a_whole_one() {
 
 /// Buffers of every kind of size work, and one that is too small is reported
 /// before anything is changed.
-#[test]
-fn buffers_can_be_of_any_size_from_the_minimum() {
+fn buffers_can_be_of_any_size_from_the_minimum(code: Code) {
     let mut total = Stats::default();
     for config in Config::all() {
-        let room = Room::new(&config);
+        let room = Room::new(code, &config);
         let slots = config.slots();
         let page = config.page_size() as usize;
         let least = room.buffer as usize;
@@ -394,7 +437,7 @@ fn buffers_can_be_of_any_size_from_the_minimum() {
         );
 
         for direction in DIRECTIONS {
-            let mut case = Case::new(&config, direction, "a", "b");
+            let mut case = Case::new(code, &config, direction, "a", "b");
             for buffer in [
                 least,
                 least + 1,
@@ -415,11 +458,11 @@ fn buffers_can_be_of_any_size_from_the_minimum() {
                 let buffer = &mut vec![0; buffer];
                 let result = machine.run(None, |machine| {
                     let devices = &mut machine.devices();
-                    let result = RustCode.write_table(devices, slots, ID, 1, buffer);
+                    let result = code.write_table(devices, slots, ID, 1, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));
-                    let result = RustCode.check_table(devices, slots, buffer);
+                    let result = code.check_table(devices, slots, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));
-                    RustCode.swap(devices, slots, direction, buffer)
+                    code.swap(devices, slots, direction, buffer)
                 });
                 assert_eq!(result, Ok(Err(Error::BufferTooSmall)), "{config}");
                 assert_eq!(machine.board().points(), 0, "{config}");
@@ -430,15 +473,15 @@ fn buffers_can_be_of_any_size_from_the_minimum() {
 
 /// A page that does not match the table is not copied, and what it would have
 /// replaced is left alone.
-#[test]
-fn a_bad_source_does_no_damage() {
+fn a_bad_source_does_no_damage(code: Code) {
     for config in Config::all() {
-        let room = Room::new(&config);
+        let room = Room::new(code, &config);
         let slots = config.slots();
         let page_size = config.page_size();
         for direction in DIRECTIONS {
             let count = room.pages(&config).min(2) as u32;
             let case = Case::new(
+                code,
                 &config,
                 direction,
                 &"ab"[..count as usize],
@@ -486,18 +529,161 @@ fn a_bad_source_does_no_damage() {
     }
 }
 
+/// Which read goes wrong, on any device, as the simulated flash never reads
+/// differently within one boot.
+pub struct WrongRead {
+    /// How many reads are left before it, or `None` once it has happened.
+    good_reads: Cell<Option<u32>>,
+    /// Whether it fails, instead of giving the wrong data.
+    fails: bool,
+    /// Whether it turned out to be one that claims to be stable.
+    stable: Cell<bool>,
+}
+
+impl WrongRead {
+    /// It comes after a number of good ones.
+    pub fn new(good_reads: u32, fails: bool) -> Self {
+        WrongRead {
+            good_reads: Cell::new(Some(good_reads)),
+            fails,
+            stable: Cell::new(false),
+        }
+    }
+
+    /// Run a boot in which it can happen.
+    pub fn run(
+        &self,
+        machine: &mut Machine,
+        code: impl FnOnce(&mut [&mut dyn Flash]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let result = machine.run(None, |machine| {
+            let mut fickle: Vec<_> = machine
+                .devices()
+                .into_iter()
+                .map(|flash| Fickle { flash, wrong: self })
+                .collect();
+            let mut devices: Vec<_> = fickle
+                .iter_mut()
+                .map(|flash| flash as &mut dyn Flash)
+                .collect();
+            code(&mut devices)
+        });
+        result.unwrap()
+    }
+
+    /// Count a read, and make it go wrong if it is the one.
+    fn after(&self, stable: bool, buf: &mut [u8]) -> Result<(), Error> {
+        let left = self.good_reads.get();
+        self.good_reads
+            .set(left.and_then(|left| left.checked_sub(1)));
+        if left != Some(0) {
+            return Ok(());
+        }
+        self.stable.set(stable);
+        if self.fails {
+            return Err(Error::Ecc);
+        }
+        buf[0] ^= 1;
+        Ok(())
+    }
+}
+
+/// A device that is affected by a wrong read.
+struct Fickle<'a> {
+    flash: &'a mut dyn Flash,
+    wrong: &'a WrongRead,
+}
+
+impl Flash for Fickle<'_> {
+    fn size(&self) -> u32 {
+        self.flash.size()
+    }
+
+    fn erase_size(&self) -> u32 {
+        self.flash.erase_size()
+    }
+
+    fn write_size(&self) -> u32 {
+        self.flash.write_size()
+    }
+
+    fn erased_value(&self) -> Option<u8> {
+        self.flash.erased_value()
+    }
+
+    fn has_ecc(&self) -> bool {
+        self.flash.has_ecc()
+    }
+
+    fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.flash.read(offset, buf)?;
+        self.wrong.after(true, buf)
+    }
+
+    fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.flash.read_unstable(offset, buf)?;
+        self.wrong.after(false, buf)
+    }
+
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
+        self.flash.write(offset, data)
+    }
+
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
+        self.flash.erase(offset, len)
+    }
+}
+
+/// Whichever read goes wrong, a swap either fails or gives the right result.
+/// If it is one that is copied, only the hash of the copy can show it.
+fn a_wrong_read_is_not_copied(code: Code) {
+    for config in [
+        Config::tiny_sectored(),
+        Config::tiny_shared_pair(2),
+        Config::single("half a page", 512, 8, 2, 4),
+    ] {
+        let room = Room::new(code, &config);
+        for (direction, fails) in DIRECTIONS.map(|d| [(d, false), (d, true)]).concat() {
+            let mut case = Case::new(code, &config, direction, "ab", "cd");
+            case.buffer = room.buffer as usize;
+            let mut failures = 0;
+            for number in 0.. {
+                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+                let before = case.setup(&mut machine, room);
+                let wrong = WrongRead::new(number, fails);
+                let result = wrong.run(&mut machine, |devices| {
+                    let buffer = &mut vec![0; case.buffer];
+                    code.swap(devices, config.slots(), direction, buffer)
+                });
+                match result {
+                    Ok(()) => before.check(&machine, room, direction).unwrap(),
+                    Err(Error::PageMismatch | Error::InvalidTable) => failures += 1,
+                    // This is only passed up if the flash should be stable.
+                    Err(Error::Ecc) if fails && wrong.stable.get() => failures += 1,
+                    Err(error) => panic!("{error:?} from read {number}"),
+                }
+                if wrong.good_reads.get().is_some() {
+                    // It finished before the wrong read.
+                    break;
+                }
+            }
+            // The least that is read twice to copy it is three pages.
+            assert!(failures >= 6, "{failures}");
+        }
+    }
+}
+
 /// A blank page is only erased, unless its device has ECC or needs no erase.
 /// It has to be blank in the slot that it is copied to.
 ///
 /// With ECC, the contents do not show the difference, so this counts the
 /// operations.
-#[test]
-fn only_some_blank_pages_are_not_written() {
+fn only_some_blank_pages_are_not_written(code: Code) {
     let mut skipped = 0;
     for config in Config::all() {
-        let room = Room::new(&config);
+        let room = Room::new(code, &config);
         let points = |new| {
-            let case = Case::new(&config, Direction::Install, "a", new);
+            let case = Case::new(code, &config, Direction::Install, "a", new);
             let mut machine = Machine::new(&config, 1, Unstable::Varying);
             case.setup(&mut machine, room);
             assert_eq!(machine.run(None, |machine| case.swap(machine)), Ok(Ok(())));

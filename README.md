@@ -11,7 +11,8 @@ image format. SUIT follows. The format is selected at compile time.
 
 It will have closely matched implementations in C and Rust.
 
-There is no working bootloader yet, only a test framework and stubs. See
+There is no working bootloader yet. The swap works in both languages, and
+is tested against simulated flash, but nothing decides when to run it. See
 [docs/design.md](docs/design.md) for scope and open questions, and
 [docs/constrained-c.md](docs/constrained-c.md) for the C subset the project
 uses. [docs/suit](docs/suit/README.md) is the part of the design that

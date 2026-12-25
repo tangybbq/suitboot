@@ -10,6 +10,7 @@ use sim::{
     random_pages, through_c,
 };
 
+use crate::part;
 use crate::test_swap::{Direction, Table, TestSwap};
 
 const DIRECTIONS: [Direction; 2] = [Direction::Install, Direction::Revert];
@@ -163,16 +164,26 @@ pub fn tiny() -> Vec<Config> {
         .collect()
 }
 
-/// Run a search on every case with `count` pages. No loss may be adjusted, as
-/// the test swap never writes a unit twice.
-fn exhaustive(count: u32, search: Search, seeds: u64) {
+in_parts! {
+    two_pages_survive_any_single_loss,
+    one_page_survives_further_losses,
+}
+
+/// Run a search on every case with `count` pages, or on those that are in one
+/// part of the work. No loss may be adjusted, as the test swap never writes a
+/// unit twice.
+fn exhaustive(count: u32, search: Search, seeds: u64, index: Option<usize>) {
     let mut total = Stats::default();
     for config in tiny() {
         let whole = count * config.page_size();
         // If the last page is half full, its second half can be the same in
         // both images.
         for len in [whole, whole - config.page_size() / 2] {
-            for mut case in cases(count) {
+            let mut cases = cases(count);
+            if let Some(index) = index {
+                cases = part(cases, index).collect();
+            }
+            for mut case in cases {
                 case.len = len;
                 let scenario = case.scenario(&config);
                 match search.exhaustive(&scenario, 0..seeds) {
@@ -188,22 +199,20 @@ fn exhaustive(count: u32, search: Search, seeds: u64) {
 
 #[test]
 fn one_page_survives_any_single_loss() {
-    exhaustive(1, Search::single_loss(3), 3);
+    exhaustive(1, Search::single_loss(3), 3, None);
 }
 
-#[test]
-fn two_pages_survive_any_single_loss() {
-    exhaustive(2, Search::single_loss(2), 1);
+fn two_pages_survive_any_single_loss(index: usize) {
+    exhaustive(2, Search::single_loss(2), 1, Some(index));
 }
 
-#[test]
-fn one_page_survives_further_losses() {
-    exhaustive(1, Search::further_losses(3, 1), 1);
+fn one_page_survives_further_losses(index: usize) {
+    exhaustive(1, Search::further_losses(3, 1), 1, Some(index));
 }
 
 #[test]
 fn two_pages_survive_further_losses() {
-    exhaustive(2, Search::further_losses(2, 0), 2);
+    exhaustive(2, Search::further_losses(2, 0), 2, None);
 }
 
 /// Sample every configuration, with random images up to the largest that

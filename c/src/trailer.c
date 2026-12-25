@@ -1,26 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "suitboot/trailer.h"
+#include "trailer.h"
 
 /*
  * The sizes of the marks are provisional, until they are written.  All of
- * these have to be the same in suitboot/src/trailer.rs.
+ * these, and those in trailer.h, have to be the same in
+ * suitboot/src/trailer.rs.
  */
-
-/* The hash of one page of an image. */
-#define PAGE_HASH_SIZE UINT32_C(8)
-
-/*
- * The start of the hash table: its version, the hash function, the upgrade
- * ID, the number of pages, and some reserved space.
- */
-#define TABLE_HEADER_SIZE UINT32_C(16)
-
-/* The hash that covers the header and every entry of the table. */
-#define TABLE_HASH_SIZE UINT32_C(8)
-
-/* What the table has for each page: a hash for each of the two images. */
-#define TABLE_ENTRY_SIZE (2 * PAGE_HASH_SIZE)
 
 /* A mark: its state, the upgrade ID, and a hash. */
 #define MARK_SIZE UINT32_C(16)
@@ -34,17 +20,16 @@
  */
 #define MARK_UNITS (UINT32_C(6) * 2)
 
-/* How many units it takes to hold `size` bytes. */
-static uint32_t units_for(uint32_t size, uint32_t unit)
+uint32_t sb_table_size(uint32_t count)
 {
-	/* Written so that it cannot overflow. */
-	return size / unit + (size % unit != 0 ? 1 : 0);
+	return SB_TABLE_HEADER_SIZE + SB_TABLE_HASH_SIZE +
+	       count * SB_TABLE_ENTRY_SIZE;
 }
 
-/* The size of the hash table for images of `count` pages. */
-static uint32_t table_size(uint32_t count)
+uint32_t sb_round_up(uint32_t size, uint32_t unit)
 {
-	return TABLE_HEADER_SIZE + TABLE_HASH_SIZE + count * TABLE_ENTRY_SIZE;
+	uint32_t rest = size % unit;
+	return rest == 0 ? size : size - rest + unit;
 }
 
 /*
@@ -69,7 +54,7 @@ static enum sb_error largest_count(const struct sb_layout *layout,
 	 * Nothing is known to fit in the slot until this has been checked, so
 	 * it needs the larger type.
 	 */
-	uint64_t one_page = fixed + page_size + table_size(1);
+	uint64_t one_page = fixed + page_size + sb_table_size(1);
 	if (one_page > size) {
 		return SB_ERROR_SLOT_TOO_SMALL;
 	}
@@ -78,7 +63,7 @@ static enum sb_error largest_count(const struct sb_layout *layout,
 	 * overflow.
 	 */
 	uint32_t left = size - (uint32_t)one_page;
-	uint32_t most = 1 + left / (page_size + TABLE_ENTRY_SIZE);
+	uint32_t most = 1 + left / (page_size + SB_TABLE_ENTRY_SIZE);
 	uint32_t primary_pages =
 		sb_slot_size(sb_layout_primary(layout)) / page_size;
 	*count = most < primary_pages ? most : primary_pages;
@@ -118,11 +103,11 @@ static void trailer_init_separate(struct sb_trailer *trailer,
 }
 
 /*
- * Initialize the trailer of an upgrade slot that is paged, or needs no erase.
+ * Initialize the trailers if the upgrade slot is paged, or needs no erase.
  * The table and the marks have pages of their own.
  */
-static enum sb_error trailer_init_paged(struct sb_trailer *trailer,
-					const struct sb_layout *layout)
+static enum sb_error trailers_init_paged(struct sb_trailers *trailers,
+					 const struct sb_layout *layout)
 {
 	uint32_t page_size = sb_layout_page_size(layout);
 	if (page_size < MARK_SIZE) {
@@ -136,18 +121,25 @@ static enum sb_error trailer_init_paged(struct sb_trailer *trailer,
 		return error;
 	}
 
-	uint32_t pages = units_for(table_size(count), page_size) + MARK_PAGES;
-	trailer_init_separate(trailer, layout, count, pages);
+	uint32_t table = sb_round_up(sb_table_size(count), page_size);
+	uint32_t size = table + MARK_PAGES * page_size;
+	trailer_init_empty(&trailers->primary);
+	trailer_init_separate(&trailers->upgrade, layout, count,
+			      size / page_size);
+	trailers->largest_count = count;
+	trailers->table.offset = sb_slot_size(sb_layout_upgrade(layout)) - size;
+	trailers->table.size = table;
+	trailers->table.own_pages = true;
 	return SB_OK;
 }
 
 /*
- * Initialize the trailer of an upgrade slot that is sectored.  The marks are
- * at the very end, and the table is just before them.  The image can use the
+ * Initialize the trailers if the upgrade slot is sectored.  The marks are at
+ * the very end, and the table is just before them.  The image can use the
  * rest of the page where the table starts.
  */
-static enum sb_error trailer_init_sectored(struct sb_trailer *trailer,
-					   const struct sb_layout *layout)
+static enum sb_error trailers_init_sectored(struct sb_trailers *trailers,
+					    const struct sb_layout *layout)
 {
 	uint32_t size = sb_slot_size(sb_layout_upgrade(layout));
 	uint32_t page_size = sb_layout_page_size(layout);
@@ -158,8 +150,8 @@ static enum sb_error trailer_init_sectored(struct sb_trailer *trailer,
 	 * the swap needs a whole page before the image.  Between them, that is
 	 * one write unit more than the size of the image in pages.
 	 */
-	uint32_t mark = units_for(MARK_SIZE, write_size) * write_size;
-	uint64_t marks = (uint64_t)MARK_UNITS * mark;
+	uint64_t marks =
+		(uint64_t)MARK_UNITS * sb_round_up(MARK_SIZE, write_size);
 	uint32_t count;
 	enum sb_error error =
 		largest_count(layout, marks + write_size, &count);
@@ -167,19 +159,24 @@ static enum sb_error trailer_init_sectored(struct sb_trailer *trailer,
 		return error;
 	}
 
-	uint32_t table =
-		units_for(table_size(count), write_size) * write_size;
+	uint32_t table = sb_round_up(sb_table_size(count), write_size);
 	uint32_t start = size - (uint32_t)marks - table;
 	uint32_t page = start / page_size;
 	uint32_t pages = size / page_size - page;
+	trailer_init_empty(&trailers->primary);
 	/* The image starts at page 1, so `count` is also its last page. */
-	if (page != count) {
-		trailer_init_separate(trailer, layout, count, pages);
-		return SB_OK;
+	if (page == count) {
+		trailers->upgrade.pages = pages;
+		trailers->upgrade.shared = true;
+		trailers->upgrade.image_end = start % page_size;
+	} else {
+		trailer_init_separate(&trailers->upgrade, layout, count,
+				      pages);
 	}
-	trailer->pages = pages;
-	trailer->shared = true;
-	trailer->image_end = start % page_size;
+	trailers->largest_count = count;
+	trailers->table.offset = start;
+	trailers->table.size = table;
+	trailers->table.own_pages = false;
 	return SB_OK;
 }
 
@@ -206,20 +203,16 @@ enum sb_error sb_trailers_init(struct sb_trailers *trailers,
 	bool paged = !sb_layout_upgrade_needs_erase(layout) ||
 		     sb_layout_upgrade_write_size(layout) ==
 			     sb_layout_page_size(layout);
-	enum sb_error error =
-		paged ? trailer_init_paged(&trailers->upgrade, layout) :
-			trailer_init_sectored(&trailers->upgrade, layout);
-	if (error != SB_OK) {
-		return error;
-	}
-	trailer_init_empty(&trailers->primary);
-	return SB_OK;
+	return paged ? trailers_init_paged(trailers, layout) :
+		       trailers_init_sectored(trailers, layout);
 }
 
 void sb_trailers_deinit(struct sb_trailers *trailers)
 {
-	trailers->primary.pages = 0;
-	trailers->upgrade.pages = 0;
+	trailer_init_empty(&trailers->primary);
+	trailer_init_empty(&trailers->upgrade);
+	/* No image is this small, so this catches a later use. */
+	trailers->largest_count = 0;
 }
 
 const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *trailers)
@@ -230,4 +223,30 @@ const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *trailers)
 const struct sb_trailer *sb_trailers_upgrade(const struct sb_trailers *trailers)
 {
 	return &trailers->upgrade;
+}
+
+uint32_t sb_trailers_largest_count(const struct sb_trailers *trailers)
+{
+	return trailers->largest_count;
+}
+
+const struct sb_table_space *
+sb_trailers_table(const struct sb_trailers *trailers)
+{
+	return &trailers->table;
+}
+
+uint32_t sb_table_space_offset(const struct sb_table_space *space)
+{
+	return space->offset;
+}
+
+uint32_t sb_table_space_size(const struct sb_table_space *space)
+{
+	return space->size;
+}
+
+bool sb_table_space_has_own_pages(const struct sb_table_space *space)
+{
+	return space->own_pages;
 }

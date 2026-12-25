@@ -12,6 +12,10 @@ publish.workspace = true
 simflash = { path = "../simflash" }
 suitboot = { path = "../suitboot" }
 
+[dev-dependencies]
+# What the SHA-256 in C is compared with.
+sha2 = { version = "0.11.3", default-features = false }
+
 [build-dependencies]
 cc = "1.2"
 

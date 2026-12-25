@@ -4,7 +4,8 @@
  * How much of each slot the trailer takes.
  *
  * This is the only thing that is public about the trailer.  Its contents are
- * described in docs/swap.md.
+ * described in docs/swap.md.  The rest of the library also gets the place of
+ * the hash table from here, through c/src/trailer.h.
  */
 
 #ifndef SUITBOOT_TRAILER_H
@@ -37,10 +38,22 @@ uint32_t sb_trailer_pages(const struct sb_trailer *trailer);
  */
 bool sb_trailer_image_end(const struct sb_trailer *trailer, uint32_t *end);
 
+/*
+ * The space in the upgrade slot that is set aside for the hash table.  This is
+ * part of `struct sb_trailers`, and is only used within the library.
+ */
+struct sb_table_space {
+	uint32_t offset;
+	uint32_t size;
+	bool own_pages;
+};
+
 /* The trailers of both slots. */
 struct sb_trailers {
 	struct sb_trailer primary;
 	struct sb_trailer upgrade;
+	uint32_t largest_count;
+	struct sb_table_space table;
 };
 
 /*

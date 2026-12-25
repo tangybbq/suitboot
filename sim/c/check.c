@@ -17,6 +17,11 @@
 
 #include "suitboot/application.h"
 #include "suitboot/boot.h"
+#include "suitboot/buffer.h"
+#include "suitboot/hash.h"
+#include "suitboot/sha256.h"
+#include "suitboot/swap.h"
+#include "suitboot/table.h"
 #include "suitboot/trailer.h"
 
 /* The functions that src/ffi.rs declares, in the same order. */
@@ -45,6 +50,28 @@ const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *);
 const struct sb_trailer *sb_trailers_upgrade(const struct sb_trailers *);
 uint32_t sb_trailer_pages(const struct sb_trailer *);
 bool sb_trailer_image_end(const struct sb_trailer *, uint32_t *);
+void sb_sha256_init(struct sb_sha256 *);
+void sb_sha256_deinit(struct sb_sha256 *);
+void sb_sha256_update(struct sb_sha256 *, const uint8_t *, size_t);
+void sb_sha256_finish(struct sb_sha256 *, uint8_t *);
+void sb_hasher_init(struct sb_hasher *);
+void sb_hasher_deinit(struct sb_hasher *);
+void sb_hasher_update(struct sb_hasher *, const uint8_t *, size_t);
+void sb_hasher_finish(struct sb_hasher *, uint8_t *);
+bool sb_page_hash_equals(const uint8_t *, const uint8_t *);
+uint32_t sb_buffer_minimum_size(const struct sb_layout *);
+enum sb_error sb_buffer_init(struct sb_buffer *, const struct sb_layout *,
+			     uint8_t *, size_t);
+void sb_buffer_deinit(struct sb_buffer *);
+enum sb_error sb_table_open(struct sb_table *, const struct sb_flash *,
+			    const struct sb_layout *, struct sb_buffer *);
+void sb_table_deinit(struct sb_table *);
+uint32_t sb_table_id(const struct sb_table *);
+uint32_t sb_table_count(const struct sb_table *);
+enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
+			     uint32_t, uint32_t, struct sb_buffer *);
+enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
+		      enum sb_direction, struct sb_buffer *);
 enum sb_error sb_boot(struct sb_flash *, size_t, const struct sb_layout *);
 enum sb_error sb_request(struct sb_flash *, size_t, const struct sb_layout *);
 enum sb_error sb_confirm(struct sb_flash *, size_t, const struct sb_layout *);
@@ -79,8 +106,8 @@ void sb_check_callbacks(const struct sb_flash *flash)
 }
 
 /*
- * The compiler warns about a value that is missing here, which is an error.
- * Then add it to the list below as well.
+ * The compiler warns about a value that is missing from one of these, which is
+ * an error.  Then add it to the list below as well.
  */
 bool sb_check_known_error(enum sb_error error);
 bool sb_check_known_error(enum sb_error error)
@@ -102,6 +129,17 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_NOT_ERASED:
 	case SB_ERROR_INVALID_TABLE:
 	case SB_ERROR_PAGE_MISMATCH:
+		return true;
+	}
+	return false;
+}
+
+bool sb_check_known_direction(enum sb_direction direction);
+bool sb_check_known_direction(enum sb_direction direction)
+{
+	switch (direction) {
+	case SB_DIRECTION_INSTALL:
+	case SB_DIRECTION_REVERT:
 		return true;
 	}
 	return false;
@@ -164,6 +202,39 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_trailers),
 		FIELD(struct sb_trailers, primary),
 		FIELD(struct sb_trailers, upgrade),
+		FIELD(struct sb_trailers, largest_count),
+		FIELD(struct sb_trailers, table),
+		TYPE(struct sb_table_space),
+		FIELD(struct sb_table_space, offset),
+		FIELD(struct sb_table_space, size),
+		FIELD(struct sb_table_space, own_pages),
+		SB_SHA256_SIZE,
+		TYPE(struct sb_sha256),
+		FIELD(struct sb_sha256, state),
+		FIELD(struct sb_sha256, block),
+		FIELD(struct sb_sha256, len),
+		SB_PAGE_HASH_SIZE,
+		SB_HASH_FUNCTION,
+		TYPE(struct sb_hasher),
+		FIELD(struct sb_hasher, sha256),
+		TYPE(struct sb_buffer),
+		FIELD(struct sb_buffer, data),
+		FIELD(struct sb_buffer, len),
+		TYPE(struct sb_pages),
+		FIELD(struct sb_pages, primary),
+		FIELD(struct sb_pages, upgrade),
+		FIELD(struct sb_pages, page_size),
+		FIELD(struct sb_pages, largest_count),
+		FIELD(struct sb_pages, last_len),
+		FIELD(struct sb_pages, fill),
+		TYPE(struct sb_table),
+		FIELD(struct sb_table, pages),
+		FIELD(struct sb_table, offset),
+		FIELD(struct sb_table, id),
+		FIELD(struct sb_table, count),
+		TYPE(enum sb_direction),
+		SB_DIRECTION_INSTALL,
+		SB_DIRECTION_REVERT,
 	};
 	const size_t count = sizeof(values) / sizeof(values[0]);
 

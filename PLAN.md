@@ -100,8 +100,8 @@ in `docs/design.md` in the same commit.
   allows separately for the extra page that the swap needs in the upgrade
   slot. The stubs can return fixed values, so the framework does not wait
   for the encoding.
-- [ ] The hash size is one global constant. Its value can stay open until
-      the hash function is chosen.
+- [x] The hash size is one global constant, 8 bytes for now, and the
+      function is SHA-256. `docs/swap.md` has what is still open.
 - [x] **Paged marks**: two pages, grouped as in `docs/swap.md`, with the
       hash table in pages of its own. MRAM and similar devices are the
       same.
@@ -179,10 +179,10 @@ one soon after its Rust version works, instead of after all of the Rust.
 Problems with `docs/constrained-c.md`, or with keeping the two alike, then
 show up while they are cheap to fix.
 
-- [ ] Settle the rules that the first part needs: the form of returned
-      errors, failure in deinit, who owns large buffers, and naming.
-- [ ] Hash table and operation list.
-- [ ] Install, revert and recovery.
+- [ ] Settle the rest of the rules. `docs/constrained-c.md` lists what the
+      code does so far.
+- [x] Hash table and operation list.
+- [x] Install, revert and recovery.
 - [ ] State marks and the boot decision.
 - [ ] Switch to the PSA Crypto API when signature checking is added, and
       remove the SHA-256 written for the page hash. Its calls can fail, and

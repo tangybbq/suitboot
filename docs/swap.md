@@ -51,9 +51,10 @@ reverting, and cleaning up.
   may be left unable to boot, but the image is still authenticated before
   it is started. See [security.md](security.md).
 
-These results come from a model of small images, described in [What has
-been checked](#what-has-been-checked). The implementations have yet to
-confirm them.
+These results come from a model of small images, described in
+[What has been checked](#what-has-been-checked). For the swap alone, the
+simulator confirms them for both implementations, up to the losses and
+image sizes that it searches. The marks are still to come.
 
 ## Sequence
 

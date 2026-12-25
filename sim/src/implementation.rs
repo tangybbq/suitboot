@@ -2,6 +2,8 @@
 
 //! What an implementation under test provides.
 
+use std::fmt;
+
 use suitboot::buffer::Buffer;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Layout;
@@ -72,6 +74,13 @@ pub trait Implementation {
 
     /// Clean up after an upgrade, as the application.
     fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
+}
+
+/// This is only the name, for the report of a failure.
+impl fmt::Debug for dyn Implementation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// Which upgrade a table is for.

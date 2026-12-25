@@ -5,19 +5,35 @@
 
 use std::cell::{Cell, RefCell};
 
-use sim::{Config, Image, Implementation, Machine, RustCode, Scenario, Search, Stats, UpgradeId};
+use sim::{Config, Image, Machine, Scenario, Search, Stats, UpgradeId};
 use simflash::Unstable;
 use suitboot::flash::Error;
+use suitboot::hash::{HASH_FUNCTION, Hasher};
 use suitboot::swap::Direction;
 
-use crate::hash_swap::Room;
+use crate::hash_swap::{Code, Room, WrongRead};
+use crate::part;
 use crate::swap::tiny;
 
 const STALE: UpgradeId = 7;
 const FRESH: UpgradeId = 8;
 
+on_both! {
+    every_corrupt_byte_is_rejected,
+    a_bad_header_is_rejected_with_a_valid_hash,
+    there_is_no_table_at_first,
+    tables_of_every_size_can_be_read_back,
+    rejects_tables_that_cannot_be_written,
+    a_place_with_bad_ecc_is_not_erased,
+}
+
+on_both_in_parts! {
+    writing_the_table_survives_losses,
+}
+
 /// Images for one configuration, and the table that goes with them.
 struct Setup {
+    code: Code,
     room: Room,
     old: Image,
     new: Image,
@@ -26,11 +42,12 @@ struct Setup {
 
 impl Setup {
     /// Images with `count` pages, or the largest if that is smaller.
-    fn new(config: &Config, count: usize) -> Self {
-        let room = Room::new(config);
+    fn new(code: Code, config: &Config, count: usize) -> Self {
+        let room = Room::new(code, config);
         let count = count.min(room.pages(config));
         let image = |pages: &str| Image::new(config, 1, &pages[..count]).truncated(room.image);
         Setup {
+            code,
             room,
             old: image("abcdefghijkl"),
             new: image("mnopqrstuvwx"),
@@ -73,13 +90,15 @@ impl Setup {
     fn write(&self, machine: &mut Machine, id: UpgradeId) -> Result<(), Error> {
         let slots = *machine.config().slots();
         let mut buffer = vec![0; self.room.buffer as usize];
-        RustCode.write_table(&mut machine.devices(), &slots, id, self.count, &mut buffer)
+        self.code
+            .write_table(&mut machine.devices(), &slots, id, self.count, &mut buffer)
     }
 
     fn check(&self, machine: &mut Machine) -> Result<(UpgradeId, u32), Error> {
         let slots = *machine.config().slots();
         let mut buffer = vec![0; self.room.buffer as usize];
-        RustCode.check_table(&mut machine.devices(), &slots, &mut buffer)
+        self.code
+            .check_table(&mut machine.devices(), &slots, &mut buffer)
     }
 
     /// Everything in the space for the trailer.
@@ -87,6 +106,12 @@ impl Setup {
         let slot = machine.config().slots().upgrade();
         machine.inspect(slot, self.room.trailer, slot.size() - self.room.trailer)
     }
+}
+
+/// Whether the table shares its pages with other data.
+fn is_sectored(config: &Config) -> bool {
+    let params = &config.devices()[config.slots().upgrade().device()];
+    params.erased_value().is_some() && params.write_size() < params.erase_size()
 }
 
 /// How much of `after` has changed, which is where the table is.
@@ -97,20 +122,28 @@ fn table_len(before: &[u8], after: &[u8]) -> usize {
 
 /// An interrupted table is either rejected, or really is complete. Writing it
 /// again works. There was already another one before it.
-#[test]
-fn writing_the_table_survives_losses() {
+fn writing_the_table_survives_losses(code: Code, index: usize) {
     let mut total = Stats::default();
     let (accepted, rejected) = (Cell::new(0), Cell::new(0));
     let mut configs = tiny();
     configs.extend([Config::tiny_shared(2), Config::tiny_shared_pair(2)]);
     configs.push(Config::single("table in pieces", 512, 8, 16, 18));
-    for config in configs {
-        let setup = Setup::new(&config, 12);
+    let searches = [Search::single_loss(1), Search::further_losses(2, 1)];
+    // Each part has all of the configurations, with some of the searches and
+    // seeds.
+    let work = configs.iter().flat_map(|config| {
+        let seeds = searches
+            .iter()
+            .flat_map(|search| (0..3).map(move |seed| (search, seed)));
+        seeds.map(move |(search, seed)| (config, search, seed))
+    });
+    for (config, search, seed) in part(work, index) {
+        let setup = Setup::new(code, config, 12);
         // The bytes of each table.
         let tables = RefCell::new([Vec::new(), Vec::new()]);
         let scenario = Scenario::new(
             format!("a table for {} pages", setup.count),
-            &config,
+            config,
             |machine| {
                 setup.load(machine);
                 let mut tables = tables.borrow_mut();
@@ -152,11 +185,9 @@ fn writing_the_table_survives_losses() {
                 Ok(())
             },
         );
-        for search in [Search::single_loss(1), Search::further_losses(2, 1)] {
-            match search.exhaustive(&scenario, 0..3) {
-                Ok(stats) => total.add(stats),
-                Err(failure) => panic!("{failure}"),
-            }
+        match search.exhaustive(&scenario, seed..seed + 1) {
+            Ok(stats) => total.add(stats),
+            Err(failure) => panic!("{failure}"),
         }
     }
     println!("writing the table: {total:?}, {accepted:?}, {rejected:?}");
@@ -166,14 +197,13 @@ fn writing_the_table_survives_losses() {
 
 /// A change to any byte of a small table makes it invalid, whatever the change
 /// is, and nothing is written.
-#[test]
-fn every_corrupt_byte_is_rejected() {
+fn every_corrupt_byte_is_rejected(code: Code) {
     for config in [
         Config::tiny_sectored(),
         Config::tiny_paged(),
         Config::tiny_shared_pair(1),
     ] {
-        let setup = Setup::new(&config, 1);
+        let setup = Setup::new(code, &config, 1);
         let slots = *config.slots();
         let mut machine = setup.machine(&config, 1);
         let before = setup.trailer(&machine).unwrap();
@@ -187,7 +217,7 @@ fn every_corrupt_byte_is_rejected() {
                 machine.corrupt(slots.upgrade(), offset, bits);
                 for direction in [Direction::Install, Direction::Revert] {
                     let result = machine.run(None, |machine| {
-                        RustCode.swap(&mut machine.devices(), &slots, direction, &mut buffer)
+                        code.swap(&mut machine.devices(), &slots, direction, &mut buffer)
                     });
                     assert_eq!(result, Ok(Err(Error::InvalidTable)), "{offset}: {config}");
                     assert_eq!(machine.board().points(), 0);
@@ -199,22 +229,75 @@ fn every_corrupt_byte_is_rejected() {
     }
 }
 
-#[test]
-fn there_is_no_table_at_first() {
+/// Replace the table with one that has this header and a matching hash, as an
+/// attacker can. The hash covers `entries` of the entries that are there.
+fn forge(machine: &mut Machine, start: u32, header: &[u8; 16], entries: u32) {
+    let slot = machine.config().slots().upgrade();
+    let mut hasher = Hasher::new();
+    hasher.update(header);
+    hasher.update(&machine.inspect(slot, start + 24, entries * 16).unwrap());
+    let forged = [&header[..], &hasher.finish()].concat();
+    let found = machine.inspect(slot, start, 24).unwrap();
+    for ((offset, new), old) in (start..).zip(forged).zip(found) {
+        machine.corrupt(slot, offset, new ^ old);
+    }
+}
+
+/// Unlike the other tests, this has to know the format. The number of pages is
+/// what would let a hostile table reach outside the slots.
+fn a_bad_header_is_rejected_with_a_valid_hash(code: Code) {
+    let config = Config::tiny_shared(2);
+    let setup = Setup::new(code, &config, 2);
+    let mut machine = setup.machine(&config, 1);
+    setup.write(&mut machine, FRESH).unwrap();
+    // The table is at the start of the trailer in this configuration.
+    let start = setup.room.trailer;
+    let header = |count: u32| {
+        let mut header = [0; 16];
+        header[0] = 1;
+        header[1] = HASH_FUNCTION;
+        header[4..8].copy_from_slice(&FRESH.to_le_bytes());
+        header[8..12].copy_from_slice(&count.to_le_bytes());
+        header
+    };
+    for count in [1, 2] {
+        forge(&mut machine, start, &header(count), count);
+        assert_eq!(setup.check(&mut machine), Ok((FRESH, count)));
+    }
+
+    // The size of a table overflows for some of these, to that of one with
+    // few or no entries.
+    let mut bad: Vec<_> = [0, 3, 4, 1000, 1 << 28, (1 << 28) + 1, 1 << 31, u32::MAX]
+        .map(header)
+        .into();
+    for (at, value) in [(0, 0), (0, 2), (0, 0xff), (1, 0), (1, 2), (1, 0xff)] {
+        let mut header = header(1);
+        header[at] = value;
+        bad.push(header);
+    }
+    for header in bad {
+        for entries in 0..=2 {
+            forge(&mut machine, start, &header, entries);
+            let result = machine.run(None, |machine| setup.check(machine).map(|_| ()));
+            assert_eq!(result, Ok(Err(Error::InvalidTable)), "{header:?}");
+        }
+    }
+}
+
+fn there_is_no_table_at_first(code: Code) {
     for config in Config::all() {
         for seed in 0..5 {
-            let setup = Setup::new(&config, 2);
+            let setup = Setup::new(code, &config, 2);
             let mut machine = setup.machine(&config, seed);
             assert_eq!(setup.check(&mut machine), Err(Error::InvalidTable));
         }
     }
 }
 
-#[test]
-fn tables_of_every_size_can_be_read_back() {
+fn tables_of_every_size_can_be_read_back(code: Code) {
     for config in Config::all() {
-        for count in 1..=Room::new(&config).pages(&config) {
-            let setup = Setup::new(&config, count);
+        for count in 1..=Room::new(code, &config).pages(&config) {
+            let setup = Setup::new(code, &config, count);
             let mut machine = setup.machine(&config, 1);
             setup.write(&mut machine, FRESH).unwrap();
             assert_eq!(setup.check(&mut machine), Ok((FRESH, count as u32)));
@@ -223,10 +306,9 @@ fn tables_of_every_size_can_be_read_back() {
     }
 }
 
-#[test]
-fn rejects_tables_that_cannot_be_written() {
+fn rejects_tables_that_cannot_be_written(code: Code) {
     for config in Config::all() {
-        let mut setup = Setup::new(&config, 1);
+        let mut setup = Setup::new(code, &config, 1);
         let mut machine = setup.machine(&config, 1);
         let most = setup.room.pages(&config) as u32;
         for count in [0, most + 1, u32::MAX] {
@@ -240,10 +322,8 @@ fn rejects_tables_that_cannot_be_written() {
         // not, the upgrade slot is sectored.
         setup.count = 1;
         setup.write(&mut machine, STALE).unwrap();
-        let params = &config.devices()[config.slots().upgrade().device()];
-        let sectored = params.erased_value().is_some() && params.write_size() < params.erase_size();
         let result = machine.run(None, |machine| setup.write(machine, FRESH));
-        if sectored {
+        if is_sectored(&config) {
             assert_eq!(result, Ok(Err(Error::NotErased)), "{config}");
             assert_eq!(machine.board().points(), 0);
             assert_eq!(setup.check(&mut machine), Ok((STALE, 1)));
@@ -254,4 +334,28 @@ fn rejects_tables_that_cannot_be_written() {
         }
         assert_eq!(setup.check(&mut machine), Ok((FRESH, 1)));
     }
+}
+
+/// The first read is of the place for the table, if that has to be erased
+/// already. It may be unstable, so an ECC error only says what is there. If not,
+/// it is of an image, which is stable, and the error is passed up.
+fn a_place_with_bad_ecc_is_not_erased(code: Code) {
+    let mut results = [0; 2];
+    for config in Config::all() {
+        let setup = Setup::new(code, &config, 1);
+        let mut machine = setup.machine(&config, 1);
+        let result = WrongRead::new(0, true).run(&mut machine, |devices| {
+            let mut buffer = vec![0; setup.room.buffer as usize];
+            code.write_table(devices, config.slots(), FRESH, 1, &mut buffer)
+        });
+        let expected = if is_sectored(&config) {
+            Error::NotErased
+        } else {
+            Error::Ecc
+        };
+        assert_eq!(result, Err(expected), "{config}");
+        assert_eq!(machine.board().points(), 0);
+        results[usize::from(is_sectored(&config))] += 1;
+    }
+    assert!(results.iter().all(|&count| count > 0));
 }

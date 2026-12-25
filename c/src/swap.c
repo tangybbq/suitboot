@@ -1,0 +1,215 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "suitboot/swap.h"
+
+#include "buffer.h"
+#include "operations.h"
+#include "pages.h"
+#include "table.h"
+
+/*
+ * Find what a page holds.  It may be unstable.  If it cannot be read, this
+ * sets `readable` to false, and leaves `contents` alone.
+ *
+ * This is right for the source of every copy, and not only of the first.  If
+ * recovery is itself interrupted, it can go back by one copy each time, and
+ * leave a row of pages that were interrupted but still read correctly.
+ */
+static enum sb_error contents_unstable(const struct sb_flash *devices,
+				       const struct sb_pages *pages,
+				       const struct sb_page *page,
+				       const struct sb_buffer *buffer,
+				       struct sb_contents *contents,
+				       bool *readable)
+{
+	enum sb_error error = sb_pages_contents(
+		pages, devices, page, SB_READING_UNSTABLE,
+		sb_buffer_data(buffer), sb_buffer_len(buffer), contents);
+	*readable = error == SB_OK;
+	return error == SB_ERROR_ECC ? SB_OK : error;
+}
+
+/* Copy the data of a page to its destination, which was just erased. */
+static enum sb_error copy_data(struct sb_flash *devices,
+			       const struct sb_pages *pages,
+			       const struct sb_operation *operation,
+			       const struct sb_buffer *buffer,
+			       struct sb_hasher *hasher)
+{
+	const struct sb_page *source = sb_operation_source(operation);
+	const struct sb_page *dest = sb_operation_dest(operation);
+	const struct sb_flash *from = &devices[sb_page_device(source)];
+	struct sb_flash *to = &devices[sb_page_device(dest)];
+	uint32_t write_size = sb_flash_write_size(to);
+	uint8_t *buf = sb_buffer_data(buffer);
+	uint32_t done = 0;
+	while (done < sb_page_len(source)) {
+		size_t len = sb_piece_size(sb_buffer_len(buffer),
+					   sb_page_len(source) - done);
+		enum sb_error error = sb_flash_read_unstable(
+			from, sb_page_offset(source) + done, buf, len);
+		if (error != SB_OK) {
+			return error == SB_ERROR_ECC ? SB_ERROR_PAGE_MISMATCH :
+						       error;
+		}
+		sb_hasher_update(hasher, buf, len);
+		/*
+		 * Only the last piece can end within a write unit.  The buffer
+		 * is a multiple of the write size, so there is room to pad it.
+		 */
+		size_t padded = len;
+		while (padded % write_size != 0) {
+			buf[padded++] = sb_pages_fill(pages);
+		}
+		error = sb_flash_write(to, sb_page_offset(dest) + done, buf,
+				       padded);
+		if (error != SB_OK) {
+			return error;
+		}
+		done += (uint32_t)len;
+	}
+	return SB_OK;
+}
+
+/* Copy the data, and check that what was copied is still good. */
+static enum sb_error copy_and_check(struct sb_flash *devices,
+				    const struct sb_pages *pages,
+				    const struct sb_operation *operation,
+				    const struct sb_buffer *buffer)
+{
+	struct sb_hasher hasher;
+	sb_hasher_init(&hasher);
+	enum sb_error error =
+		copy_data(devices, pages, operation, buffer, &hasher);
+	if (error == SB_OK) {
+		uint8_t hash[SB_PAGE_HASH_SIZE];
+		sb_pages_finish(pages, &hasher, sb_operation_source(operation),
+				hash);
+		if (!sb_page_hash_equals(hash,
+					 sb_operation_contents(operation))) {
+			error = SB_ERROR_PAGE_MISMATCH;
+		}
+	}
+	sb_hasher_deinit(&hasher);
+	return error;
+}
+
+/* Whether a page that was read has this hash, which may be null. */
+static bool holds(const struct sb_contents *contents, bool readable,
+		  const uint8_t *hash)
+{
+	return readable && hash != NULL &&
+	       sb_page_hash_equals(sb_contents_hash(contents), hash);
+}
+
+/* Copy a page, if the source is good. */
+static enum sb_error copy(struct sb_flash *devices,
+			  const struct sb_pages *pages,
+			  const struct sb_operation *operation,
+			  const struct sb_buffer *buffer)
+{
+	/*
+	 * The destination may be the only other copy of something, so do not
+	 * touch it before this is known to be good.
+	 */
+	struct sb_contents contents;
+	bool readable;
+	enum sb_error error = contents_unstable(devices, pages,
+						sb_operation_source(operation),
+						buffer, &contents, &readable);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (!holds(&contents, readable, sb_operation_contents(operation))) {
+		return SB_ERROR_PAGE_MISMATCH;
+	}
+
+	const struct sb_page *dest = sb_operation_dest(operation);
+	struct sb_flash *flash = &devices[sb_page_device(dest)];
+	error = sb_flash_erase(flash, sb_page_offset(dest),
+			       sb_pages_page_size(pages));
+	if (error != SB_OK || sb_contents_is_blank_on(&contents, flash)) {
+		return error;
+	}
+	return copy_and_check(devices, pages, operation, buffer);
+}
+
+/* How far a swap got, and so what to do first. */
+struct progress {
+	/* Whether to do the last copy that looks complete again. */
+	bool redo;
+	struct sb_operation last;
+	/* The one after it, if there is one. */
+	bool has_next;
+	struct sb_operation next;
+};
+
+/*
+ * Find the last copy that looks complete, before the first that does not.  It
+ * may be only partly complete, unless the one after it had started.
+ */
+static enum sb_error find_progress(const struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   struct sb_operations *operations,
+				   const struct sb_buffer *buffer,
+				   struct progress *progress)
+{
+	struct sb_operation *next = &progress->next;
+	progress->redo = false;
+	enum sb_error error = sb_operations_next(operations, devices, next,
+						 &progress->has_next);
+	while (error == SB_OK && progress->has_next) {
+		struct sb_contents found;
+		bool readable;
+		error = contents_unstable(devices, pages,
+					  sb_operation_dest(next), buffer,
+					  &found, &readable);
+		if (error != SB_OK) {
+			return error;
+		}
+		if (!holds(&found, readable, sb_operation_contents(next))) {
+			bool started = !holds(&found, readable,
+					      sb_operation_before(next));
+			progress->redo = progress->redo && !started;
+			return SB_OK;
+		}
+		progress->redo = true;
+		progress->last = *next;
+		error = sb_operations_next(operations, devices, next,
+					   &progress->has_next);
+	}
+	return error;
+}
+
+static enum sb_error run(struct sb_flash *devices,
+			 const struct sb_pages *pages,
+			 struct sb_operations *operations,
+			 const struct sb_buffer *buffer)
+{
+	struct progress progress;
+	enum sb_error error = find_progress(devices, pages, operations, buffer,
+					    &progress);
+	if (error == SB_OK && progress.redo) {
+		error = copy(devices, pages, &progress.last, buffer);
+	}
+	while (error == SB_OK && progress.has_next) {
+		error = copy(devices, pages, &progress.next, buffer);
+		if (error == SB_OK) {
+			error = sb_operations_next(operations, devices,
+						   &progress.next,
+						   &progress.has_next);
+		}
+	}
+	return error;
+}
+
+enum sb_error sb_swap(struct sb_flash *devices, const struct sb_table *table,
+		      enum sb_direction direction, struct sb_buffer *buffer)
+{
+	struct sb_operations operations;
+	sb_operations_init(&operations, table, direction);
+	enum sb_error error =
+		run(devices, sb_table_pages(table), &operations, buffer);
+	sb_operations_deinit(&operations);
+	return error;
+}
