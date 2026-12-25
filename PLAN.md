@@ -78,8 +78,8 @@ in `docs/design.md` in the same commit.
 - [ ] **Other kinds of memory.**
   - The erased value is not always `0xff`. Some devices erase to `0x00`.
   - MRAM and similar devices are written without an erase. Their erase does
-    nothing, and they have no erased value. They still have a page size, for
-    the layout.
+    nothing, and they have no erased value. They still have a page size,
+    for the layout.
 - [ ] **Consider** making it a violation to write a page that is all blank
       on a part without ECC, which `docs/swap.md` does not allow.
 - [ ] **ECC behavior** is also poorly documented, but can be tested on

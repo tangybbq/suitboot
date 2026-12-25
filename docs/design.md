@@ -30,8 +30,8 @@ This records what has been decided and what has not. Paths starting with
   device unable to boot. See [security.md](security.md).
 - **C returns errors, and never uses `longjmp`.** This includes a power
   loss in the simulator, which is an error from the flash operation.
-- **The code is a Cargo workspace, with the C beside it.** `suitboot` is the
-  `no_std` core, including the flash trait. `simflash` is the simulated
+- **The code is a Cargo workspace, with the C beside it.** `suitboot` is
+  the `no_std` core, including the flash trait. `simflash` is the simulated
   flash. `sim` is the test framework, which also builds and wraps the C.
   `c/` is the C implementation, which reaches flash through a struct with a
   context pointer and function pointers.

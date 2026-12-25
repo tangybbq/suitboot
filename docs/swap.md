@@ -103,6 +103,11 @@ On parts without ECC, if a page consists entirely of the erased value, the
 write must not be attempted. The operation is then only an erase. This does
 not apply to parts with ECC.
 
+It also does not apply to memory that needs no erase, such as MRAM. That
+has no erased value, so no page is blank, and its erase does nothing. Every
+page is written, whatever it contains. Leaving out the write would leave
+the old contents in place.
+
 This does not change recovery. An erase that was interrupted may read as
 blank, and so look like a finished blank page, but it is then the last
 correct destination and is redone like any other.
