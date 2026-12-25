@@ -136,7 +136,8 @@ The test in step 3 is on the next operation's destination, not on whether
 the last operation's source is valid. These are often the same page, but
 not always. When an operation has been dropped because its page does not
 change, the operations on either side of it no longer share a page. The
-source is then valid whether or not the next operation had started.
+source is then valid whether or not the next operation had started, and
+testing it would redo a page that is known to be good.
 
 A write that nearly finished, and now reads correctly, is always the last
 correct destination, so it is always redone.
@@ -173,16 +174,21 @@ going, since an install and a revert pass through the same intermediate
 states. They also cannot show that the last operation completed, because
 nothing follows it. The marks supply what the hashes cannot.
 
-This is a proposal, for an upgrade with the ID `x`:
+This is a proposal:
 
 | Mark | Written by | When | Needed because |
 |---|---|---|---|
 | requested | application | after the table | shows that the table is complete |
-| started | bootloader | before the first page changes | makes the request firm |
+| started (undecided) | bootloader | before the first page changes | makes the request firm |
 | testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
 | confirmed | application | once it is satisfied | decides against a revert |
-| revert | bootloader | before the first revert step | makes the decision firm |
+| revert (undecided) | bootloader | before the first revert step | makes the decision firm |
 | finished | either | after confirming, or after the last revert step | shows that nothing is left to do |
+
+Whether to have "started" and "revert" is not decided. It depends on what
+they cost once it is clear how marks are stored. They are only needed to
+recover from a single loss without the assumption above. With it, the model
+finds no difference without them. The rest of this section includes them.
 
 "Confirmed" and "revert" are alternatives. On paged flash they share one
 page, so writing "revert" also removes an interrupted "confirmed".
@@ -193,13 +199,20 @@ At boot, the first of these that applies decides what to do:
    slot.
 2. "Revert" is present, or "testing" without "confirmed": write "revert",
    run or resume the revert, write "finished", and boot.
-3. "Confirmed" is present: write it again, write "finished", and boot.
+3. "Confirmed" is present: write "finished", and boot.
 4. "Started" or "requested" is present: write "started", run or resume the
    install, write "testing", and boot.
 5. Otherwise the request was not completed: boot the primary slot.
 
-A mark found at boot may have been interrupted, which is why it is written
-again before it is acted on.
+A mark found at boot may have been interrupted, which is why "started" and
+"revert" are written again before they are acted on. "Confirmed" is not.
+Writing it again would put a good mark at risk, and once "finished" is
+written it no longer matters.
+
+One case remains. If "confirmed" and "finished" are both interrupted, and
+both read correctly at first, then nothing writes them again. If both later
+go bad, the confirmed image is reverted. This takes two losses, and still
+boots a valid image.
 
 A test boot that loses power before the new image runs is reverted. That
 cannot be avoided with a single attempt, because the mark has to come
@@ -230,7 +243,7 @@ confirmed image would be reverted.
 Each mark is one page, containing the state, the ID and a hash. Two layouts
 are possible:
 
-- **Write-once:** four pages in the upgrade slot (requested, started,
+- **Write-once:** up to four pages in the upgrade slot (requested, started,
   testing, and confirmed or revert), and one in the primary slot
   (finished). Each is written once per upgrade, except when redone, and
   writing one never puts another at risk.
@@ -257,39 +270,40 @@ since the next boot cannot tell which one was skipped. Instead:
 
 If the image fills the primary slot, "finished" shares the sector of
 `P[k-1]`. Its units are erased when an install writes that sector. If that
-page does not change, the operation is dropped, and units left from earlier
-upgrades eventually fill up.
+page does not change, the operation is dropped, so each upgrade needs units
+of its own, and these eventually run out. Keeping the operation just to
+erase them is not an option: it appears complete before it has run, so
+recovery skips over a suspect page, and a single loss can then fail.
 
 ## What has been checked
 
-A small exhaustive model supports the rules above. It tries an interruption
-at every erase and write, for images of one to three pages, including
-repeated and blank contents. It is not in this repository, and does not
-replace the simulator or a proof.
+[../model](../model/README.md) explores every state that small images can
+reach, with power lost during any erase or write, and finds the fewest
+losses that cause a failure. The images have one to three pages for the
+swap alone, and one or two for the whole upgrade, including repeated and
+blank contents. It does not replace the simulator or a proof.
 
-Page swap only, with the table and direction taken as given, up to five
-losses (six for a few larger cases):
+The swap alone, with the table and direction taken as given, survives:
 
-| | 1 loss | 2 or more |
-|---|---|---|
-| Without the assumption | recovers | can fail |
-| With the assumption | recovers | recovers |
+| Without the assumption | With the assumption |
+|---|---|
+| 1 loss | any number |
 
-Whole upgrade, including the marks, a confirm or revert, cleaning up, and a
-second upgrade, for images of one or two pages:
+The whole upgrade includes the marks, a confirm or a revert, cleaning up,
+and a second upgrade. A wrong result means that a confirmed image is
+reverted, a reverted one comes back, or a request is ignored, although a
+valid image still boots. The number of losses survived is:
 
-| Encoding | Without the assumption, 1 loss | With: 1 | With: 2 | With: 3 |
-|---|---|---|---|---|
-| Paged, write-once | recovers | recovers | recovers | recovers |
-| Paged, alternating | recovers | recovers | recovers | can fail |
-| Sectored, two units per mark | recovers | recovers | not known | not known |
+| Encoding | Without: any failure | With: wrong result | With: cannot boot |
+|---|---|---|---|
+| Paged, write-once | 1 | 1 | any number |
+| Paged, alternating | 1 | 1 | 2 |
+| Sectored, 2 units per mark | at least 1 | at least 1 | 1 |
+| Sectored, 3 units per mark | not checked | not checked | at least 2 |
 
-Leaving out "started" or "revert" fails with a single loss without the
-assumption, but not with it. If the assumption were relied on for a single
-loss, they might not be needed.
-
-The model does not cover the contents of the table or marks, hash
-collisions, images of different sizes, or read errors from ECC.
+For sectored flash, surviving `n` losses appears to take `n + 1` units per
+mark, since each loss can spoil one. The last column was only checked with
+one-page images for sectored flash.
 
 ## Flash types
 
@@ -325,13 +339,15 @@ recovered.
 ### State
 
 - Which paged encoding to use: the pages saved by alternating, against
-  surviving a third loss.
-- Whether to keep "started" and "revert", given the assumption.
-- For sectored flash, whether more units per mark are enough to survive
-  further losses, and whether writing to a suspect unit is acceptable,
-  particularly on parts with ECC.
-- What to do about "finished" units filling up when `P[k-1]` does not
+  always being able to boot.
+- Whether to have "started" and "revert". This waits until the cost of
+  storing them is clear.
+- For sectored flash, how many units each mark should have, and whether
+  writing to a suspect unit is acceptable, particularly on parts with ECC.
+- What to do about "finished" units running out when `P[k-1]` does not
   change.
+- Whether anything can be done about "confirmed" and "finished" both going
+  bad after the upgrade.
 - Where the ID comes from.
 - Whether to allow more than one test boot before reverting.
 - How bytes of a trailer that share a sector with the image are left out of

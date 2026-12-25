@@ -13,6 +13,9 @@ manifests. It is at the design stage: there is no code or build yet.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
   state marks. Read together with `docs/power-loss.md`.
+- `model/`: an exhaustive model of that design. Run
+  `python3 model/swap_model.py` after changing the design of the swap or
+  its marks, and keep the two in step.
 - `docs/suit/`: the SUIT part of the design. `README.md` indexes it,
   `design-embedded-suit.md` proposes a slot layout, and `samples/` has a
   worked manifest per MCUboot feature. Read before working on metadata. The
