@@ -5,9 +5,16 @@ This records what has been decided and what has not. Paths starting with
 
 ## Decided
 
-- **Metadata is SUIT.** Manifests replace MCUboot's image header semantics
-  and TLVs. The starting point is [suit/](suit/README.md), which is part of
-  this design.
+- **Development is in two steps**, so that a new swap algorithm and a new
+  metadata format are not developed at the same time:
+  1. The new swap, with images in the current MCUboot format: its header
+     and TLVs, including the signature check.
+  2. SUIT manifests.
+- **The image format is selected at compile time.** It is a Cargo feature
+  in Rust, with an equivalent in C. The MCUboot format is the first one.
+- **The goal for metadata is SUIT.** Manifests replace MCUboot's image
+  header semantics and TLVs. The starting point is
+  [suit/](suit/README.md), which is part of this design.
 - **Two implementations.** One is in constrained C (see
   [constrained-c.md](constrained-c.md)). The other is in Rust, usable both
   bare metal and within Rust on Zephyr. The two are kept as close as is
@@ -28,10 +35,32 @@ This records what has been decided and what has not. Paths starting with
   those gaps instead of carrying the alternatives.
 - **The MCUboot trailer is dropped.** Its layout is ignored completely, and
   a new format for boot state will be designed.
-- **No compatibility with MCUboot images**, since the metadata format
-  changes entirely.
+- **Compatibility with MCUboot is limited to the image format**, meaning
+  the header, the body and the TLVs. Boot state, the swap in progress and
+  the trailer are not compatible. The format is treated as an external
+  specification. Supporting it does not mean following the MCUboot code
+  that handles it.
 
 ## Open
+
+### Image format
+
+The rest of the bootloader should not depend on which format is selected.
+To work out:
+
+- What the interface is. So far, the swap needs to know how many pages an
+  image occupies, before anything has been verified, and something has to
+  verify an image. The hash table and state marks are separate from the
+  image format, so they should not change between the two steps.
+- Whether an interface that suits TLVs also suits SUIT, whose manifests
+  contain command sequences and not only values to check. It should be
+  tested against the samples in [suit/](suit/README.md) before it is fixed.
+- Which parts of the MCUboot format to support: which signature algorithms,
+  and whether to include encryption, dependencies and the security counter.
+- How the format is selected in C, given
+  [constrained-c.md](constrained-c.md).
+- Whether a build can include both formats, and whether the MCUboot format
+  stays once SUIT works.
 
 ### Boot state
 

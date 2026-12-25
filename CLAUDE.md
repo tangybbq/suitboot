@@ -1,7 +1,9 @@
 # CLAUDE.md
 
 suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
-manifests. It is at the design stage: there is no code or build yet.
+manifests. The first step is a new swap algorithm with the current MCUboot
+image format, and SUIT comes after that. It is at the design stage: there
+is no code or build yet, apart from a model of the swap.
 
 ## Read first
 
@@ -51,8 +53,11 @@ project.
   its structure, types, interfaces and names. Use it only as a reference
   for how algorithms work, such as swap-offset. Design from the
   requirements first, then consult it for the algorithm.
-- Compatibility with MCUboot images, trailers or on-flash state is not a
-  goal. Do not add code for it.
+- The image format (metadata and signature check) is selected at compile
+  time: a Cargo feature in Rust, with an equivalent in C. Keep the rest of
+  the code independent of it.
+- The only compatibility with MCUboot is its image format, the header and
+  TLVs. Do not add code for its trailers or other on-flash state.
 - When a design question is settled, move it from open to decided in
   `docs/design.md` in the same commit. Do not settle one silently in code.
 

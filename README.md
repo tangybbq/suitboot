@@ -6,12 +6,17 @@ A secure bootloader for microcontrollers, with two goals:
   only as a reference for algorithms
 - SUIT manifests in place of MCUboot's own image metadata
 
+The first step is a new swap algorithm that works with the current MCUboot
+image format. SUIT follows. The format is selected at compile time.
+
 It will have closely matched implementations in C and Rust.
 
-There is no code yet. See [docs/design.md](docs/design.md) for scope and
-open questions, and [docs/constrained-c.md](docs/constrained-c.md) for the
-C subset the project uses. [docs/suit](docs/suit/README.md) is the part of
-the design that covers SUIT, including copies of the specifications.
+There is no bootloader code yet. See [docs/design.md](docs/design.md) for
+scope and open questions, and
+[docs/constrained-c.md](docs/constrained-c.md) for the C subset the project
+uses. [docs/suit](docs/suit/README.md) is the part of the design that
+covers SUIT, including copies of the specifications, and
+[model](model/README.md) is a model of the swap.
 
 ## License
 

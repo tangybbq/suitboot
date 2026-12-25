@@ -79,7 +79,8 @@ the worse place: both directions write `P[k-1]`, and a revert does so in
 its first real step.
 
 The table only guides recovery. It does not authenticate anything: the
-images are still verified through their SUIT manifests.
+images are still verified through their own metadata, whichever image
+format is in use.
 
 ## Operation list
 
