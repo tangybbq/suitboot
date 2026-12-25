@@ -156,8 +156,12 @@ impl Config {
         ));
 
         for write_size in [8, 32] {
+            // The fewest sectors that work, for images of less than one sector,
+            // and then of less than two.
             let name = format!("three 128 KB sectors, write {write_size}");
-            list.push(Self::single(&name, 128 * KB, write_size, 3, 3));
+            list.push(Self::single(&name, 128 * KB, write_size, 1, 2));
+            let name = format!("five 128 KB sectors, write {write_size}");
+            list.push(Self::single(&name, 128 * KB, write_size, 2, 3));
         }
 
         list.push(Self::pair(
