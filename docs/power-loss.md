@@ -171,8 +171,6 @@ separate from the code that performs the flash operations.
 
 ## Still to settle
 
-- How the state marks are laid out, so that an interrupted one can be
-  redone without losing the previous state. See [swap.md](swap.md).
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
 - How the rules apply to memory that needs no erase, such as RRAM and MRAM.

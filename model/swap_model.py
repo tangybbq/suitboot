@@ -22,11 +22,15 @@ import sys
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 BLANK = "-"     # erased; also the contents of a blank page.  Without an
                 # erase, this is a value like any other.
 BAD = "#"       # reads as neither valid nor blank
+
+
+# Marks that may be the last thing written in an upgrade.
+LASTING = ("confirmed", "finished", "closed")
 
 
 class Failure(Exception):
@@ -45,6 +49,9 @@ class Cell:
     """
     values: frozenset
     suspect: bool = False
+    # What an interrupted write was writing, as only that can be written
+    # again.  None if an erase was interrupted, or if nothing was.
+    writing: object = None
 
 
 def firm(value):
@@ -53,7 +60,8 @@ def firm(value):
 
 @dataclass(frozen=True)
 class Config:
-    encoding: str = "write-once"    # or "alternating", "sectored"
+    encoding: str = "grouped"       # or "write-once", "alternating",
+                                    # "sectored"
     # The assumption: interrupted flash keeps reading the way it first reads
     # until the upgrade finishes.  Otherwise it may change at every boot.
     assume: bool = False
@@ -92,7 +100,8 @@ class Boot:
         self.reads = {}
         for loc, value in reads.items():
             if cfg.assume and value == BAD:
-                self.cells[loc] = Cell(frozenset({BAD}), True)
+                self.cells[loc] = replace(self.cells[loc],
+                                          values=frozenset({BAD}))
             else:
                 self.reads[loc] = value
 
@@ -156,8 +165,7 @@ class Boot:
             if len(old) == 1:
                 old = frozenset({self.read(loc)})
             for values in (frozenset({value}), frozenset({BAD}), old):
-                if str(value).startswith(("confirmed", "finished")) \
-                        and value in values:
+                if str(value).startswith(LASTING) and value in values:
                     # Not rewritten, so these outlive the assumption.
                     values |= {BAD}
                 self.cut(1, {**self.cells, loc: Cell(values, True)})
@@ -167,29 +175,29 @@ class Boot:
         self.set(loc, firm(value))
 
     def write(self, loc, value, continued=False):
-        """Write to a cell that should be blank."""
-        refused = self.cells[loc].suspect
+        """Write to a cell that is blank, or repeat an interrupted write.
+
+        A repeat is not interrupted again.  Flash may allow only one, and we
+        assume that a device makes some progress between losses.
+        """
+        cell = self.cells[loc]
+        if cell.suspect and cell.writing is None:
+            raise Failure(f"wrote to {loc} after an interrupted erase")
+        if cell.writing not in (None, value) or not (
+                cell.suspect or cell == firm(BLANK)):
+            raise Failure(f"wrote different data to {loc}")
         if not continued:
             self.cut(0)
-        if self.cfg.assume:
-            for v in (value, BAD, BLANK):
-                values = frozenset({v})
-                if v == value and str(v).startswith(
-                        ("confirmed", "finished")):
-                    # Not rewritten, so these outlive the assumption.
-                    values |= {BAD}
-                self.cut(1, {**self.cells, loc: Cell(values, True)})
-        else:
-            self.cut(1, {**self.cells, loc:
-                         Cell(frozenset({value, BAD, BLANK}), True)})
-        if not refused:
-            self.set(loc, firm(value))
-        elif self.cfg.assume:
-            self.set(loc, Cell(frozenset({BAD}), True))
-        else:
-            # Seems to fail now, but might be seen later.
-            self.set(loc, Cell(frozenset({value, BAD, BLANK}), True))
-            self.reads[loc] = BAD
+        if not cell.suspect:
+            torn = [frozenset({value, BAD, BLANK})]
+            if self.cfg.assume:
+                torn = [frozenset({v}) for v in (value, BAD, BLANK)]
+                if str(value).startswith(LASTING):
+                    # Not rewritten, so this outlives the assumption.
+                    torn[0] |= {BAD}
+            for values in torn:
+                self.cut(1, {**self.cells, loc: Cell(values, True, value)})
+        self.set(loc, firm(value))
 
 
 def explore(cfg, cells, boot, choices, outcome=None, max_losses=None):
@@ -234,7 +242,6 @@ class Swap:
         k = self.k = len(old)
         self.P = [("P", i) for i in range(k)]
         self.U = [("U", i) for i in range(k + 1)]
-        self.beside = {}            # cells erased along with a page
         P, U = self.P, self.U
 
         # Each operation is (source, destination, contents).
@@ -242,8 +249,7 @@ class Swap:
         for i in range(k):
             if i == 0 or new[i - 1] != old[i]:
                 self.install.append((P[i], U[i], old[i]))
-            if old[i] != new[i] or (
-                    "drop-unchanged" in cfg.without and i == k - 1):
+            if old[i] != new[i]:
                 self.install.append((U[i + 1], P[i], new[i]))
         for i in reversed(range(k)):
             # U[k] still holds the last page of new, and is never written.
@@ -284,7 +290,7 @@ class Swap:
         for source, dest, contents in ops[done:]:
             if boot.read(source) != contents:
                 raise Failure(f"source {source} lost")
-            boot.replace([dest] + self.beside.get(dest, []), dest, contents)
+            boot.replace([dest], dest, contents)
 
 
 def check_swap(cfg, old, new, spare, direction):
@@ -319,13 +325,11 @@ class Upgrade:
         if cfg.encoding == "sectored":
             self.where = {m: [(m, i) for i in range(cfg.units)]
                           for m in MARKS}
-            # Nothing erases these if the page they share a sector with does
-            # not change, so each upgrade has its own.
-            self.where["finished"] = [("finished", i) for i in
-                                      range(cfg.units * UPGRADES)]
-            swap.beside[swap.P[-1]] = self.where["finished"]
-            self.beside_table = [a for m in MARKS if m != "finished"
-                                 for a in self.where[m]]
+            self.beside_table = [a for m in MARKS for a in self.where[m]]
+        elif cfg.encoding == "grouped":
+            a, b = [("mark", 0)], [("mark", 1)]
+            self.where = {"started": a, "testing": a, "confirmed": a,
+                          "requested": b, "revert": b, "finished": b}
         elif cfg.encoding == "write-once":
             self.where = {m: [(m, 0)] for m in MARKS}
             self.where["revert"] = self.where["confirmed"]
@@ -363,16 +367,26 @@ class Upgrade:
             return
         value = self.value(mark, self.id(run))
         places = self.where[mark]
-        if self.cfg.sectored and mark == "finished":
-            first = self.id(run) * self.cfg.units
-            places = places[first:first + self.cfg.units]
         for a in places:
             if not self.cfg.sectored:
                 run.replace([a], a, value)
-            elif run.read(a) == BLANK:
+            elif run.read(a) != value:
                 run.write(a, value)
         if not self.has(run, mark):
             raise Failure(f"could not record {mark}")
+
+    def complete(self, run, mark):
+        """Write any units that a mark lacks, leaving the others alone."""
+        if "complete" not in self.cfg.without:
+            self.mark(run, mark)
+
+    def closed(self, run):
+        """Whether the upgrade is over, and nothing is left to do."""
+        # Cleaning up sectored flash erases "finished" along with the table,
+        # so it first records the same thing in U[0], which is free by then.
+        return self.has(run, "finished") or (
+            self.cfg.sectored and run.read(self.swap.U[0])
+            == self.value("closed", self.id(run)))
 
     def wrong(self, reason):
         if self.cfg.outcomes:
@@ -390,7 +404,10 @@ class Upgrade:
         has = lambda mark: self.has(run, mark)
         if self.id(run) is None:
             return
-        if has("finished"):
+        if self.closed(run):
+            if self.cfg.sectored and has("finished") and run.read(
+                    self.swap.U[0]) != self.value("closed", self.id(run)):
+                self.complete(run, "finished")
             if run.outcome == "started":
                 # Power was lost after this was recorded.
                 old = all(run.read(a) == v
@@ -400,15 +417,21 @@ class Upgrade:
         if has("revert") or (has("testing") and not has("confirmed")):
             if run.outcome == "confirmed":
                 self.wrong("a confirmed image was reverted")
+            if run.outcome == "requested":
+                self.wrong("an image was reverted without being tried")
             self.mark(run, "revert")
             self.swap.run(run, "revert")
             self.mark(run, "finished")
             run.outcome = "reverted"
         elif has("confirmed"):
             # Not rewritten first, since that would put it at risk.
+            if self.cfg.sectored:
+                self.complete(run, "confirmed")
             self.mark(run, "finished")
             run.outcome = "confirmed"
         elif has("started") or has("requested"):
+            if run.outcome in ("confirmed", "reverted"):
+                self.wrong(f"a {run.outcome} upgrade was started again")
             run.outcome = "started"
             self.mark(run, "started")
             self.swap.run(run, "install")
@@ -430,25 +453,45 @@ class Upgrade:
 
     def application(self, run, choice):
         last = self.swap.U[-1]
-        table = self.id(run) is not None
-        finished = table and self.has(run, "finished")
-        if choice == "confirm" and table and not finished \
+        id_ = self.id(run)
+        table = id_ is not None
+        closed = table and self.closed(run)
+        if choice == "confirm" and table and not closed \
                 and self.has(run, "testing"):
             self.mark(run, "confirmed")
             run.outcome = "confirmed"
             self.mark(run, "finished")
-        elif choice == "clean up" and finished:
+        elif choice == "clean up" and closed:
             if self.cfg.no_erase:
                 # Erasing would leave the table valid.
                 run.overwrite(self.table, BLANK)
+            elif self.cfg.sectored:
+                # The bootloader wrote every unit of "finished".  If any is
+                # gone, its erase had started, which shows that "closed" is
+                # complete.  Do not put it at risk.
+                if "closed" not in self.cfg.without and all(
+                        run.read(a) == self.value("finished", id_)
+                        for a in self.where["finished"]):
+                    first = self.swap.U[0]
+                    run.replace([first], first, self.value("closed", id_))
+                run.erase([last, self.table] + self.beside_table)
             else:
-                run.erase([last, self.table] + self.beside_table
-                          if self.cfg.sectored else [self.table])
-        elif choice == "request" and not table \
-                and run.outcome in (None, "reverted") \
-                and run.read(self.count) < UPGRADES:
-            id_ = run.read(self.count)
-            run.cells[self.count] = firm(id_ + 1)
+                run.erase([self.table])
+        elif choice == "request" and run.outcome in (None, "reverted"):
+            if not table:
+                if run.read(self.count) == UPGRADES:
+                    return
+                id_ = run.read(self.count)
+                run.cells[self.count] = firm(id_ + 1)
+            elif run.outcome == "reverted" or any(
+                    self.has(run, m) for m in MARKS):
+                return
+            else:
+                # Without "requested", there is no evidence that the table
+                # is complete, even if it is valid, so write it again.  Do
+                # not take the ID from it, as it may be from an old upgrade
+                # that was being cleaned up.
+                id_ = run.read(self.count) - 1
             run.outcome = None
             if self.cfg.sectored:
                 run.replace([last, self.table] + self.beside_table,
@@ -514,7 +557,7 @@ class Check:
                     yield check_upgrade, (self.cfg, old, new, self.limit)
 
 
-def without(*rules, encoding="write-once", assume=False, outcomes=True,
+def without(*rules, encoding="grouped", assume=False, outcomes=True,
             no_erase=False):
     return Config(encoding, assume, outcomes=outcomes, no_erase=no_erase,
                   without=frozenset(rules))
@@ -529,44 +572,23 @@ SECTIONS = {
         Check("no assumption", Config(), None, 2, True, (1, 2, 3)),
         Check("assumption", Config(assume=True), None, None, True,
               (1, 2, 3)),
+        Check("no assumption, no erase", Config(no_erase=True), None, 2,
+              True, (1, 2, 3)),
+        Check("assumption, no erase", Config(assume=True, no_erase=True),
+              None, None, True, (1, 2, 3)),
     ],
     "Whole upgrade, no assumption, any wrong result": [
-        Check("write-once", Config("write-once"), 2, 2),
-        Check("alternating", Config("alternating"), 2, 2),
-        Check("sectored, 2 units", Config("sectored"), 1),
-    ],
-    "Whole upgrade, assumption, nothing valid to boot": [
-        Check("write-once", held("write-once"), None),
-        Check("alternating", held("alternating"), 3, 3),
-        Check("sectored, 2 units, 1 page", held("sectored"), 2, 2,
-              pages=(1,)),
-        Check("sectored, 3 units, 1 page", held("sectored", 3), 2,
-              pages=(1,)),
+        Check("grouped", Config(), 2, 2),
+        Check("grouped, no erase", Config(no_erase=True), 2, 2),
+        Check("sectored", Config("sectored"), 1),
     ],
     "Whole upgrade, assumption, any wrong result": [
-        Check("write-once", held("write-once", outcomes=True), 2, 2),
-        Check("alternating", held("alternating", outcomes=True), 2, 2),
-        Check("sectored, 2 units", held("sectored", outcomes=True), 1),
-    ],
-    "No erase: swap only": [
-        Check("no assumption", Config(no_erase=True), None, 2, True,
-              (1, 2, 3)),
-        Check("assumption", Config(assume=True, no_erase=True), None, None,
-              True, (1, 2, 3)),
-    ],
-    "No erase: whole upgrade, no assumption, any wrong result": [
-        Check("write-once", Config("write-once", no_erase=True), 2, 2),
-        Check("alternating", Config("alternating", no_erase=True), 2, 2),
-    ],
-    "No erase: whole upgrade, assumption, nothing valid to boot": [
-        Check("write-once", held("write-once", no_erase=True), None),
-        Check("alternating", held("alternating", no_erase=True), 3, 3),
-    ],
-    "No erase: whole upgrade, assumption, any wrong result": [
-        Check("write-once",
-              held("write-once", outcomes=True, no_erase=True), 2, 2),
-        Check("alternating",
-              held("alternating", outcomes=True, no_erase=True), 2, 2),
+        Check("grouped", Config(assume=True), None),
+        Check("grouped, no erase", Config(assume=True, no_erase=True), None),
+        Check("sectored, 1 page", held("sectored", outcomes=True), 3, 3,
+              pages=(1,)),
+        Check("sectored, 2 pages", held("sectored", outcomes=True), 2,
+              pages=(2,)),
     ],
     "Controls: a rule left out, which should fail sooner": [
         Check("swap: no redo", without("redo"), 1, 1, True),
@@ -576,26 +598,38 @@ SECTIONS = {
               without("write-blank", no_erase=True), 0, 0, True),
         Check("no upgrade ID", without("id"), 0, 0),
         Check('no "started"', without("started"), 1, 1),
-        Check('no "revert"', without("revert"), 1, 1),
-        Check("sectored: unchanged last page kept",
-              without("drop-unchanged", encoding="sectored"), 1, 1),
-        Check("sectored, 1 unit", Config("sectored", units=1), 1, 1),
+        Check('sectored: no "closed"', without("closed",
+                                               encoding="sectored"), 1, 1),
+        Check("sectored: 1 unit",
+              Config("sectored", assume=True, units=1), 2, 2),
+        Check("sectored: marks not completed",
+              without("complete", encoding="sectored", assume=True), 1, 1),
     ],
-    # Compare with write-once above.  These make no difference there.
+    # Compare with grouped above.
     "A rule left out, assumption, any wrong result": [
         Check("swap: redo if source valid",
               without("next-destination", assume=True), None, None, True),
-        Check('no "started"', without("started", assume=True), 2, 2),
-        Check('no "revert"', without("revert", assume=True), 2, 2),
-        Check("neither", without("started", "revert", assume=True), 2, 2),
+        Check('no "started"', without("started", assume=True), None),
+        Check('no "revert"', without("revert", assume=True), None),
     ],
-    "A rule left out, assumption, nothing valid to boot": [
-        Check('no "started"', without("started", assume=True,
-                                      outcomes=False), None),
-        Check('no "revert"', without("revert", assume=True,
-                                     outcomes=False), None),
-        Check("neither", without("started", "revert", assume=True,
-                                 outcomes=False), None),
+    "A rule left out, no assumption, any wrong result": [
+        Check('no "revert"', without("revert"), 2, 2),
+    ],
+}
+
+# Encodings that were considered and not chosen, only checked with --all.
+REJECTED = {
+    "Not chosen, no assumption, any wrong result": [
+        Check("write-once", Config("write-once"), 2, 2),
+        Check("alternating", Config("alternating"), 2, 2),
+    ],
+    "Not chosen, assumption, nothing valid to boot": [
+        Check("write-once", held("write-once"), None),
+        Check("alternating", held("alternating"), 3, 3),
+    ],
+    "Not chosen, assumption, any wrong result": [
+        Check("write-once", held("write-once", outcomes=True), 2, 2),
+        Check("alternating", held("alternating", outcomes=True), 2, 2),
     ],
 }
 
@@ -617,9 +651,12 @@ def main():
                         default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show a failing case for each check that fails")
+    parser.add_argument("-a", "--all", action="store_true",
+                        help="also check the encodings that were not chosen")
     options = parser.parse_args()
 
-    checks = [c for section in SECTIONS.values() for c in section]
+    sections = {**SECTIONS, **(REJECTED if options.all else {})}
+    checks = [c for section in sections.values() for c in section]
     jobs = [(i, f, a) for i, c in enumerate(checks) for f, a in c.cases()]
     # Start the longest first, so that they do not run alone at the end.
     jobs.sort(key=lambda j: (j[1] is check_upgrade, j[2][0].sectored,
@@ -633,7 +670,7 @@ def main():
     wrong = i = 0
     print(f"{'':42}{'survives':>12}{'fails at':>10}{'cases':>7}"
           f"{'states':>10}")
-    for title, section in SECTIONS.items():
+    for title, section in sections.items():
         print(title)
         for check in section:
             failures = [(r[0], r[1], a) for a, r in results[i]

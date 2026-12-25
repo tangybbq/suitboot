@@ -78,6 +78,17 @@ the upgrade slot, then serves both directions. The primary slot would be
 the worse place: both directions write `P[k-1]`, and a revert does so in
 its first real step.
 
+The table starts with a header: the version of its format, the upgrade ID
+and the number of pages. A hash covers the header and every entry, and
+nothing in the table is used unless it matches. The version is there
+because the application writes the table and the bootloader reads it, and
+they may not be updated together.
+
+A matching hash does not prove that the table was completely written. The
+"requested" mark does, since it is only written afterwards. If the
+application finds a table without that mark, it writes the table again,
+even if its hash matches, and with a new ID.
+
 The table only guides recovery. It does not authenticate anything: the
 images are still verified through their own metadata, whichever image
 format is in use. The table and the marks can be forged by anyone who can
@@ -184,30 +195,26 @@ going, since an install and a revert pass through the same intermediate
 states. They also cannot show that the last operation completed, because
 nothing follows it. The marks supply what the hashes cannot.
 
-This is a proposal:
+The marks are:
 
 | Mark | Written by | When | Needed because |
 |---|---|---|---|
 | requested | application | after the table | shows that the table is complete |
-| started (undecided) | bootloader | before the first page changes | makes the request firm |
+| started | bootloader | before the first page changes | makes the request firm |
 | testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
 | confirmed | application | once it is satisfied | decides against a revert |
-| revert (undecided) | bootloader | before the first revert step | makes the decision firm |
+| revert | bootloader | before the first revert step | makes the decision firm |
 | finished | either | after confirming, or after the last revert step | shows that nothing is left to do |
 
-Whether to have "started" and "revert" is not decided. It depends on what
-they cost once it is clear how marks are stored. They are only needed to
-recover from a single loss without the assumption above. With it, the model
-finds no difference without them. The rest of this section includes them.
-
-"Confirmed" and "revert" are alternatives. On paged flash they share one
-page, so writing "revert" also removes an interrupted "confirmed".
+"Started" is needed to survive a single loss on paged flash. The model
+finds no difference without "revert", but it takes no space of its own, and
+it means that a revert which has begun does not depend on "testing".
 
 At boot, the first of these that applies decides what to do. In every
 case, "boot" includes authenticating the image in the primary slot first:
 
-1. There is no valid table, or "finished" is present: boot the primary
-   slot.
+1. There is no valid table, or "finished" or "closed" (see
+   [Cleaning up](#cleaning-up)) is present: boot the primary slot.
 2. "Revert" is present, or "testing" without "confirmed": write "revert",
    run or resume the revert, write "finished", and boot.
 3. "Confirmed" is present: write "finished", and boot.
@@ -215,15 +222,10 @@ case, "boot" includes authenticating the image in the primary slot first:
    install, write "testing", and boot.
 5. Otherwise the request was not completed: boot the primary slot.
 
-A mark found at boot may have been interrupted, which is why "started" and
-"revert" are written again before they are acted on. "Confirmed" is not.
-Writing it again would put a good mark at risk, and once "finished" is
-written it no longer matters.
-
-One case remains. If "confirmed" and "finished" are both interrupted, and
-both read correctly at first, then nothing writes them again. If both later
-go bad, the confirmed image is reverted. This takes two losses, and still
-boots a valid image.
+A mark found at boot may have been interrupted, and may later go bad. How
+each encoding deals with this is described below. On paged flash, "started"
+and "revert" are written again before they are acted on. "Confirmed" is
+not, since that would put a good mark at risk.
 
 A test boot that loses power before the new image runs is reverted. That
 cannot be avoided with a single attempt, because the mark has to come
@@ -243,49 +245,81 @@ cannot be only a hash of the image.
 
 ### Cleaning up
 
-After "finished", the application may erase the upgrade slot. On paged
-flash it has to erase the table first. Where an erase does nothing, it has
-to overwrite the table instead. "Finished" is in the primary slot so that
-it survives this. If it were erased along with the table, an interrupted
-erase could leave the table readable and "finished" not, and a confirmed
-image would be reverted.
+After "finished", the application may clear the upgrade slot. The marks
+must not be lost while the table can still be read, or the upgrade could
+start again, or be reverted.
+
+- **Paged flash:** erase the table first. The marks are in other pages.
+- **Memory that needs no erase:** overwrite the table first.
+- **Sectored flash:** the table and the marks are in the same sector, and
+  an interrupted erase could leave any of them readable. So first replace
+  `U[0]` with a "closed" mark that has the upgrade's ID. That page is not
+  needed once the upgrade has finished. Then erase the sector with the
+  table. "Closed" means the same as "finished".
+
+If this is interrupted, "closed" is only written again if every unit of
+"finished" is still valid. If one is not, the erase had started, which
+shows that "closed" is complete.
 
 ### Paged encoding
 
-Each mark is one page, containing the state, the ID and a hash. Two layouts
-are possible:
+Two pages at the end of the upgrade slot hold the marks. Each contains one
+mark at a time, with its state, the ID, and a hash that covers the whole
+page. The hash table has pages of its own, and the primary slot has no
+trailer.
 
-- **Write-once:** up to four pages in the upgrade slot (requested, started,
-  testing, and confirmed or revert), and one in the primary slot
-  (finished). Each is written once per upgrade, except when redone, and
-  writing one never puts another at risk.
-- **Alternating:** two pages in the upgrade slot, used in turn (requested,
-  started, testing, then confirmed or revert), and one in the primary slot.
-  Each write replaces a mark that has already been superseded.
+| Page | Marks |
+|---|---|
+| A | started, testing, confirmed |
+| B | requested, revert, finished |
+
+Writing a mark replaces the one before it on that page. If that is
+interrupted, both are lost, but what is left on the other page always leads
+to something that is safe to repeat:
+
+- **"Started", "testing" or "confirmed" is lost.** "Requested" is still
+  there. The install is resumed, finds that there is nothing left to do,
+  and the image is tested again.
+- **"Revert" is lost.** "Testing" is still there, so the revert is chosen
+  again.
+- **"Finished" is lost after a revert.** This is the same, and the revert
+  finds nothing left to do.
+- **"Confirmed" and "finished" are both lost.** There are no marks, and the
+  primary slot is booted, which is the confirmed image.
+
+The model tried every way to divide the marks among pages. A single page
+does not survive one loss. The same grouping is used for memory that needs
+no erase, where each mark is overwritten.
+
+The hashes could later share these pages, to save at most one page. They
+would then be rewritten during the upgrade, so this is left out for now.
 
 ### Sectored encoding
 
-Marks are written to blank units, without an erase. The table and all the
-marks but "finished" are in the last sector of the upgrade slot, which
-neither an install nor a revert erases. "Finished" is in the last sector of
-the primary slot, which is only written by the swap before "finished" is.
+This is a proposal. The table and all the marks are in the last sector of
+the upgrade slot, which neither an install nor a revert erases, or in the
+last few if the table is large. The primary slot has no trailer.
 
-A unit that reads as blank may have had a write interrupted, so it cannot
-be trusted, and there is no way to tell. Skipping a unit does not help,
-since the next boot cannot tell which one was skipped. Instead:
+The marks are at the very end, and the table is just before them. The image
+can use the rest of the sector, up to the last write unit before the table.
+That limit is worked out for the largest image that fits, since the table
+grows with the image. The page that shares the sector is hashed and copied
+only up to the limit, in both slots.
 
-- Each mark has a fixed set of at least two units, and all of them are
-  written, in order. The mark is present if any of them is valid.
-- A write to a suspect unit is allowed to fail, or not to hold.
+Marks are written to blank units, without an erase:
+
+- Each mark has two units of its own, written in order. It is present if
+  either of them is valid. A unit is one or more write units.
+- Only a unit that is not valid is written. If its write was interrupted,
+  this repeats it with the same data, which makes it stable (see
+  [power-loss.md](power-loss.md)). A unit that is valid is left alone, so a
+  resume does not use up the rewrites that the device allows.
+- Before relying on "confirmed" or "finished", the bootloader writes any
+  unit of it that is missing.
 - "Confirmed" and "revert" have separate units, and "revert" takes
   precedence.
 
-If the image fills the primary slot, "finished" shares the sector of
-`P[k-1]`. Its units are erased when an install writes that sector. If that
-page does not change, the operation is dropped, so each upgrade needs units
-of its own, and these eventually run out. Keeping the operation just to
-erase them is not an option: it appears complete before it has run, so
-recovery skips over a suspect page, and a single loss can then fail.
+One unit for each mark would survive a single loss, but not two.
 
 ## What has been checked
 
@@ -306,22 +340,27 @@ and a second upgrade. A wrong result means that a confirmed image is
 reverted, a reverted one comes back, or a request is ignored, although a
 valid image still boots. The number of losses survived is:
 
-| Encoding | Without: any failure | With: wrong result | With: cannot boot |
-|---|---|---|---|
-| Paged, write-once | 1 | 1 | any number |
-| Paged, alternating | 1 | 1 | 2 |
-| Sectored, 2 units per mark | at least 1 | at least 1 | 1 |
-| Sectored, 3 units per mark | not checked | not checked | at least 2 |
+| Encoding | Without: any failure | With: any failure |
+|---|---|---|
+| Paged, grouped as above | 1 | any number |
+| No erase, grouped | 1 | any number |
+| Sectored, 2 units per mark | at least 1 | 2 |
 
-For sectored flash, surviving `n` losses appears to take `n + 1` units per
-mark, since each loss can spoil one. The last column was only checked with
-one-page images for sectored flash.
+For sectored flash, the last figure is from one-page images. With two
+pages, two losses were survived and more were not tried. The failure needs
+a third loss after the upgrade has finished, when the assumption no longer
+applies.
+
+Two other paged encodings were considered: a page for every mark, which
+takes five, and three pages used in turn. Neither always gives the right
+result after two losses, and the second can fail to boot after three.
+`swap_model.py --all` checks them.
 
 **Memory that needs no erase** gives the same results as paged flash, for
-the swap alone and for both paged encodings, where each mark is overwritten
-in place. The argument for recovery still holds, since it only needs to
-know whether the next operation had started, and not whether that was an
-erase or a write. Two differences matter:
+the swap alone and for the marks, where each one is overwritten in place.
+The argument for recovery still holds, since it only needs to know whether
+the next operation had started, and not whether that was an erase or a
+write. Two differences matter:
 
 - A page that looks blank has to be written. Leaving it out fails without
   any power loss.
@@ -329,8 +368,8 @@ erase or a write. Two differences matter:
 
 ## Flash types
 
-How the table and marks are encoded depends on the flash. Each slot has a
-trailer at its end for them.
+How the table and marks are encoded depends on the flash. They are in a
+trailer at the end of the upgrade slot.
 
 ### Paged
 
@@ -343,8 +382,9 @@ hold the hash table, followed by the pages for the marks.
 Erase regions are relatively large, typically 4 KB to 128 KB, and the write
 size is much smaller, 1 to 32 bytes. The table and marks can share a sector
 with the end of the image. This is needed for small devices, with as few as
-three 128 KB sectors. There may be more situations here that cannot be
-recovered.
+three 128 KB sectors in total: one for the primary slot, and two for the
+upgrade slot. The image is then limited to a little less than one sector.
+An image larger than one sector needs at least five, two and three.
 
 ## Open questions
 
@@ -360,20 +400,13 @@ recovered.
 
 ### State
 
-- Which paged encoding to use: the pages saved by alternating, against
-  always being able to boot.
-- Whether to have "started" and "revert". This waits until the cost of
-  storing them is clear.
-- For sectored flash, how many units each mark should have, and whether
-  writing to a suspect unit is acceptable, particularly on parts with ECC.
-- What to do about "finished" units running out when `P[k-1]` does not
-  change.
-- Whether anything can be done about "confirmed" and "finished" both going
-  bad after the upgrade.
-- Where the ID comes from.
+- Whether to adopt the sectored encoding above, including the "closed"
+  mark. It costs one more erase of `U[0]` for each upgrade.
+- How sectored marks work on parts with ECC, where repeating a write may
+  behave differently.
+- Where the ID comes from. It has to differ from any that can still be
+  read, including one in a table that is being cleaned up.
 - Whether to allow more than one test boot before reverting.
-- How bytes of a trailer that share a sector with the image are left out of
-  the page's hash.
 - Whether any of this is CBOR, as first suggested for boot state.
 
 ### Hash

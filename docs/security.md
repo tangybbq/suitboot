@@ -44,18 +44,18 @@ neither image can be put back together.
 
 At other times the primary slot holds a complete image, and it should not
 be possible to destroy it by writing to the upgrade slot. The design does
-not yet ensure this. The table and most of the marks are in the upgrade
-slot, so they can be forged:
+not yet ensure this. The table and the marks are in the upgrade slot, so
+they can be forged:
 
 - A forged table with "requested" asks for an install.
 - With "started" as well, it claims that an install is already under way,
   so that a check made only before starting would be skipped.
 - With "testing", it claims that an unconfirmed image has to be reverted.
 
-"Finished" in the primary slot does not prevent this, since a forged table
-can have a new ID. In each case the bootloader would overwrite a good image
-in the primary slot. The result fails authentication, so it does not run,
-but the device no longer boots.
+A forged "finished" can stop an upgrade, but not start one. In each of the
+other cases the bootloader would overwrite a good image in the primary
+slot. The result fails authentication, so it does not run, but the device
+no longer boots.
 
 ## Limiting the damage
 

@@ -102,20 +102,14 @@ in `docs/design.md` in the same commit.
   for the encoding.
 - [ ] The hash size is one global constant. Its value can stay open until
       the hash function is chosen.
-- [ ] **On hold: how marks are encoded**, both paged and sectored. First
-      look for something we have missed that survives several losses with
-      fewer pages. Nothing is chosen until then. Starting points:
-  - In the model, write-once marks always leave something to boot, but take
-    up to five pages. Alternating marks take three, and can fail at the
-    third loss. Find exactly which sequence fails, and what would stop it.
-  - Two pages used in turn, padded with hashes that are the same in both.
-  - Dropping "started" and "revert", which make no difference in the model
-    under the assumption about interrupted flash.
-  - On NOR, writing the same mark again until it completes, instead of
-    using several units. The number of losses survived is then bounded by
-    the device's limit on rewrites. Parts with a limit of zero still need
-    something else.
-  - Try each candidate in `model/` before changing `docs/swap.md`.
+- [x] **Paged marks**: two pages, grouped as in `docs/swap.md`, with the
+      hash table in pages of its own. MRAM and similar devices are the
+      same.
+- [ ] **Decide the sectored marks.** `docs/swap.md` has a proposal, which
+      the model checks.
+- [ ] **Replace the placeholders in the layout query.** Neither encoding
+      needs a trailer in the primary slot, so it has to be able to return
+      no pages.
 
 ## 3. Simulation framework
 
@@ -135,7 +129,8 @@ in `docs/design.md` in the same commit.
   - each write size, erased value and rewrite limit, and with and without
     ECC
   - devices that need no erase
-  - the smallest case: three 128 KB sectors
+  - the smallest cases: three 128 KB sectors in total, for an image of less
+    than one sector, and five for a larger one
 - [x] **Stubs** in Rust and C that just fail, to prove that both build and
       are called. Mark their tests as expected to fail.
 - [ ] **Basic tests**, extended as the implementations come along:
@@ -164,8 +159,7 @@ Each part is done when the suite passes on every configuration it supports.
 - [ ] Hash table and operation list, treating both as hostile input. Bounds
       are checked before any operation is attempted.
 - [ ] Install, revert and recovery, given the table and the direction.
-- [ ] State marks and the boot decision, with the application's side. This
-      waits for the encoding.
+- [ ] State marks and the boot decision, with the application's side.
 - [ ] MCUboot image format, and authenticating the primary slot on every
       boot. **Decide** the interface to it first, in `docs/commands.md`,
       and which signature algorithms are supported.

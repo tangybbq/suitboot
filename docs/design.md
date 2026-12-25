@@ -42,6 +42,10 @@ This records what has been decided and what has not. Paths starting with
 - **Recovery does not rely on interrupted flash.** As far as possible, a
   write or erase counts as complete only on evidence that the next one
   started. See [power-loss.md](power-loss.md).
+- **On paged flash, the marks take two pages**, grouped so that losing one
+  is always safe. The hash table has pages of its own, and a header with a
+  version and a hash. Memory that needs no erase uses the same layout. See
+  [swap.md](swap.md).
 - **An interrupted write can be repeated**, where the device allows the
   same data to be written again. It is stable once the repeat completes.
   Exceeding the device's limit through repeated losses cannot be detected,
@@ -87,11 +91,11 @@ To work out:
 ### Boot state
 
 This is what replaces MCUboot's trailer. [swap.md](swap.md) proposes the
-states, a trailer in each slot, and an encoding that depends on whether the
-flash is paged or sectored. Marks are tagged with an upgrade ID, so that
-old ones need no erasing. It also lists its open questions. An earlier
-idea is to store most of the state as CBOR, possibly with updatable state
-at a fixed location. To work out:
+states, a trailer in the upgrade slot, and an encoding that depends on
+whether the flash is paged or sectored. Marks are tagged with an upgrade
+ID, so that old ones need no erasing. It also lists its open questions. An
+earlier idea is to store most of the state as CBOR, possibly with updatable
+state at a fixed location. To work out:
 
 - which state is needed beyond the hash table and the marks in swap.md
 - where it lives, and how it is found after a reset
