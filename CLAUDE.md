@@ -15,6 +15,8 @@ is no code or build yet, apart from a model of the swap.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
   state marks. Read together with `docs/power-loss.md`.
+- `docs/commands.md`: a proposal to drive the loader with SUIT commands for
+  both image formats. Read before working on metadata or image formats.
 - `model/`: an exhaustive model of that design. Run
   `python3 model/swap_model.py` after changing the design of the swap or
   its marks, and keep the two in step.

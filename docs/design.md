@@ -48,13 +48,13 @@ This records what has been decided and what has not. Paths starting with
 The rest of the bootloader should not depend on which format is selected.
 To work out:
 
-- What the interface is. So far, the swap needs to know how many pages an
-  image occupies, before anything has been verified, and something has to
-  verify an image. The hash table and state marks are separate from the
-  image format, so they should not change between the two steps.
-- Whether an interface that suits TLVs also suits SUIT, whose manifests
-  contain command sequences and not only values to check. It should be
-  tested against the samples in [suit/](suit/README.md) before it is fixed.
+- What the interface is. The leading option is a command-driven loader,
+  where the MCUboot format is turned into the equivalent SUIT commands. See
+  [commands.md](commands.md). The alternative is to recognize only a fixed
+  set of templates.
+- How the number of pages in an image is found, which the swap needs. The
+  hash table and state marks are separate from the image format, so they
+  should not change between the two steps.
 - Which parts of the MCUboot format to support: which signature algorithms,
   and whether to include encryption, dependencies and the security counter.
 - How the format is selected in C, given
@@ -108,7 +108,7 @@ how to handle each. Known so far:
 own open questions. The ones that most affect the structure here are:
 
 - a general command-sequence interpreter, or only a fixed set of manifest
-  templates
+  templates (see [commands.md](commands.md))
 - one envelope per image, or one manifest covering several images
 - which signature and encryption algorithms to support
 
