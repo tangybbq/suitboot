@@ -9,6 +9,8 @@ manifests. It is at the design stage: there is no code or build yet.
   any design work.
 - `docs/constrained-c.md`: the rules for all C here. Read before writing or
   reviewing C, or designing a type that will exist in both languages.
+- `docs/power-loss.md`: what recovery may assume about flash after a reset.
+  Read before working on swap, boot state or the simulator.
 
 ## References
 
@@ -31,7 +33,10 @@ project.
   `docs/design.md`.
 - The Rust implementation must work bare metal as well as under Rust on
   Zephyr, so its core is `no_std` and independent of Zephyr.
-- Tests are written in Rust, and simulate flash as MCUboot's `sim` does.
+- Tests are written in Rust and run against simulated flash.
+- Recovery code must not trust flash that may have been interrupted while
+  being written or erased. A later operation having started is the evidence
+  that an earlier one completed.
 - Do not let the MCUboot code influence the design in any way, including
   its structure, types, interfaces and names. Use it only as a reference
   for how algorithms work, such as swap-offset. Design from the

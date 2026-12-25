@@ -16,6 +16,10 @@ This records what has been decided and what has not. Paths starting with
   suitboot's structure, types or interfaces.
 - **Tests are in Rust**, along the lines of MCUboot's `sim`, but with a
   cleaner design.
+- **Recovery does not rely on interrupted flash.** As far as possible, a
+  write or erase counts as complete only on evidence that the next one
+  started. See [power-loss.md](power-loss.md). This is likely to change
+  the swap algorithm significantly.
 - **Swap-offset is the only swap algorithm.** MCUboot is the reference for
   the algorithm, not for its implementation. The others survive there
   because swap-offset lacks some of their capabilities. suitboot fixes
@@ -39,6 +43,11 @@ possibly with updatable state at a fixed location. To work out:
 
 `../mcuboot/suit/design-embedded-suit.md` assumes that the trailer is
 unchanged. That part of the note does not apply here.
+
+### Swap recovery
+
+How swap-offset has to change to meet [power-loss.md](power-loss.md), and
+whether hash-based recovery is still possible.
 
 ### Swap-offset gaps
 
