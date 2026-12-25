@@ -11,20 +11,20 @@ manifests. It is at the design stage: there is no code or build yet.
   reviewing C, or designing a type that will exist in both languages.
 - `docs/power-loss.md`: what recovery may assume about flash after a reset.
   Read before working on swap, boot state or the simulator.
+- `docs/suit/`: the SUIT part of the design. `README.md` indexes it,
+  `design-embedded-suit.md` proposes a slot layout, and `samples/` has a
+  worked manifest per MCUboot feature. Read before working on metadata. The
+  SUIT drafts and related RFCs are there as text; check them rather than
+  relying on memory for encodings and codepoints, and do not edit them.
 
 ## References
 
-These are sibling checkouts, for reading only. Do not modify them from this
+This is a sibling checkout, for reading only. Do not modify it from this
 project.
 
 - `../mcuboot`: the MCUboot codebase. `docs/design.md` there describes the
   swap algorithms and boot state, and `plan-refactor.md` surveys the code's
   structural problems.
-- `../mcuboot/suit`: mapping of MCUboot features onto SUIT manifests.
-  `README.md` indexes it, `design-embedded-suit.md` proposes a slot layout,
-  and `samples/` has a worked manifest per feature. The SUIT drafts and
-  related RFCs are there as text; check them rather than relying on memory
-  for encodings and codepoints.
 
 ## Guidelines
 

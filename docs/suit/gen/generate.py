@@ -7,7 +7,7 @@ For each configuration:
     same keys (suit.edn, suit.cbor, suit.hex);
   * compare.md puts the two next to each other with a mapping table.
 
-Run from the suit/ directory:  uv run python gen/generate.py
+Run from docs/suit:  uv run python gen/generate.py
 """
 
 from __future__ import annotations

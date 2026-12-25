@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]   # mcuboot checkout
+# The MCUboot checkout, for imgtool and the test keys.  By default it is
+# next to the suitboot checkout.
+ROOT = Path(os.environ.get(
+    "MCUBOOT_DIR", Path(__file__).resolve().parents[4] / "mcuboot")).resolve()
 IMGTOOL = ROOT / "scripts" / "imgtool.py"
 
 HEADER_SIZE = 0x200

@@ -233,7 +233,7 @@ wheels = [
 [[package]]
 name = "imgtool"
 version = "2.5.2"
-source = { editable = "../scripts" }
+source = { editable = "../../../mcuboot/scripts" }
 dependencies = [
     { name = "cbor2" },
     { name = "click" },
@@ -259,26 +259,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/66/37/1e7522494557d342a
 wheels = [
     { url = "https://files.pythonhosted.org/packages/97/78/79461288da2b13ed0a13deb65c4ad1428acb674b95278fa9abf1cefe62a2/intelhex-2.3.0-py2.py3-none-any.whl", hash = "sha256:87cc5225657524ec6361354be928adfd56bcf2a3dcc646c40f8f094c39c07db4", size = 50914, upload-time = "2020-10-20T20:35:50.162Z" },
 ]
-
-[[package]]
-name = "mcuboot-suit-compare"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "cbor2" },
-    { name = "cryptography" },
-    { name = "imgtool" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cbor2", specifier = ">=6.3.0" },
-    { name = "cryptography", specifier = ">=51.0.1" },
-    { name = "imgtool", editable = "../scripts" },
-]
-
-[package.metadata.requires-dev]
-dev = []
 
 [[package]]
 name = "pycparser"
@@ -352,3 +332,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/40/6bd9090368664be984a83fd7fe64f8e044b067a52449679c309706e3199d/pyyaml-6.0.4-cp315-cp315t-win_amd64.whl", hash = "sha256:a3cc63af3d639d1609143711837b926183418260aae89ed95193c07b25b99d33", size = 163170, upload-time = "2026-11-20T23:37:02.3Z" },
     { url = "https://files.pythonhosted.org/packages/0d/22/468d36762a0c650cf2295052998eb1d419053335ea9ff48a043f5ae4d578/pyyaml-6.0.4-cp315-cp315t-win_arm64.whl", hash = "sha256:d276f23e2371deb5ee68dd252cc9c2402b806b54d8d2cc7efbb6c34c3a78d886", size = 156942, upload-time = "2026-11-20T23:37:03.209Z" },
 ]
+
+[[package]]
+name = "suitboot-suit-compare"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "cbor2" },
+    { name = "cryptography" },
+    { name = "imgtool" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cbor2", specifier = ">=6.3.0" },
+    { name = "cryptography", specifier = ">=51.0.1" },
+    { name = "imgtool", editable = "../../../mcuboot/scripts" },
+]
+
+[package.metadata.requires-dev]
+dev = []

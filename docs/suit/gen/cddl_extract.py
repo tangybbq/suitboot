@@ -1,6 +1,6 @@
 """Assemble a combined CDDL schema for SUIT envelopes from the spec text.
 
-Sources (all plain-text copies in the suit/ directory):
+Sources (all plain-text copies in docs/suit):
   * draft-ietf-suit-manifest-38           Appendix A
   * draft-ietf-suit-update-management-17  Appendix A
   * draft-ietf-suit-trust-domains-12      Appendix A

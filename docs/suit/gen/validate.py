@@ -1,7 +1,7 @@
 """Validate the generated SUIT envelopes against the drafts' CDDL.
 
 Uses the reference `cddl` tool (Ruby gem), installed into the
-project-local GEM_HOME set up by suit/.envrc.  Run from suit/ with the
+project-local GEM_HOME set up by docs/suit/.envrc.  Run from there with the
 direnv environment loaded:  python gen/validate.py
 
 pycddl (Rust cddl-rs) was tried first and cannot be used: it rejects a
@@ -95,8 +95,8 @@ def negatives(base: bytes) -> list[tuple[str, bytes]]:
 
 def main() -> int:
     if CDDL_TOOL is None:
-        print("cddl not found: run from suit/ with direnv loaded and "
-              "`gem install cddl` done (see suit/.envrc)")
+        print("cddl not found: run from docs/suit with direnv loaded and "
+              "`gem install cddl` done (see .envrc there)")
         return 2
     s = schema()
     failures = 0

@@ -1,8 +1,22 @@
-# SUIT reference documents
+# SUIT design
 
-Text copies of the IETF SUIT (Software Updates for Internet of Things)
-working group documents, plus the RFCs they most directly build on.
-Fetched 2026-12-11 from rfc-editor.org and the IETF draft archive.
+This directory is part of suitboot's design. It covers how SUIT (Software
+Updates for Internet of Things) manifests replace MCUboot's image metadata.
+The overall design, with what is decided and what is open, is in
+[../design.md](../design.md), which takes precedence if the two disagree.
+
+It holds two kinds of material:
+
+- **Design work**, which is ours and changes as the design does:
+  `design-embedded-suit.md`, `samples/` and `gen/`. See
+  [Design work](#design-work).
+- **Specifications**, which are unmodified copies to design against: the
+  drafts and RFCs, `related/` and `iana/`. Do not edit these. The files in
+  `cddl/` are extracted from them.
+
+The specifications are text copies of the IETF SUIT working group
+documents, plus the RFCs they most directly build on. They were fetched on
+2026-12-11 from rfc-editor.org and the IETF draft archive.
 
 ## SUIT working group output
 
@@ -43,7 +57,11 @@ Left out on purpose: the expired individual drafts (`draft-moran-*`,
 abandoned, and `draft-padayachi-suit-audit`, which has "suit" in its
 name but is an unrelated audit-log format.
 
-## Comparison work
+## Design work
+
+The samples compare each MCUboot metadata feature with an equivalent SUIT
+manifest. They show what the manifests have to express. MCUboot's formats
+and code are the baseline for that comparison, not a model for suitboot.
 
 | Path | Contents |
 |------|----------|
@@ -57,9 +75,14 @@ name but is an unrelated audit-log format.
 | `gen/validate.py` | Validates every sample with the reference `cddl` tool |
 | `iana/` | IANA COSE algorithm and header-parameter registries (CSV) |
 
-Setup: `.envrc` (direnv) activates the uv venv, puts Homebrew's Ruby
-first on PATH, and keeps gems in `.direnv/ruby`.  Once, after
-`direnv allow`, run `gem install cddl`.  Then, from this directory:
+The scripts need an MCUboot checkout, for `imgtool` and the test keys. It
+is expected next to the suitboot checkout. To use another one, set
+`MCUBOOT_DIR`, and change the `imgtool` path in `pyproject.toml`.
+
+Setup: `uv sync` creates the Python environment. `.envrc` (direnv)
+activates it, puts Homebrew's Ruby first on PATH, and keeps gems in
+`.direnv/ruby`. Once, after `direnv allow`, run `gem install cddl`. Then,
+from this directory:
 
 ```
 python gen/generate.py && python gen/test_example0.py \
@@ -69,3 +92,10 @@ python gen/generate.py && python gen/test_example0.py \
 `related/` also holds RFC 9459 (AES-CTR in COSE) and RFC 9864
 (fully-specified algorithm identifiers such as ESP256 and Ed25519),
 which the SUIT MTI profiles use.
+
+## License
+
+The specifications are not covered by suitboot's license. The IETF
+documents, and the CDDL extracted from them, are under the IETF Trust's
+Legal Provisions (https://trustee.ietf.org/license-info). The registries in
+`iana/` come from IANA.

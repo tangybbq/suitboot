@@ -6,7 +6,8 @@ This records what has been decided and what has not. Paths starting with
 ## Decided
 
 - **Metadata is SUIT.** Manifests replace MCUboot's image header semantics
-  and TLVs. The starting point is `../mcuboot/suit`.
+  and TLVs. The starting point is [suit/](suit/README.md), which is part of
+  this design.
 - **Two implementations.** One is in constrained C (see
   [constrained-c.md](constrained-c.md)). The other is in Rust, usable both
   bare metal and within Rust on Zephyr. The two are kept as close as is
@@ -41,8 +42,8 @@ possibly with updatable state at a fixed location. To work out:
 - how it is updated safely given the flash's write size, erase size and
   erased value, with a reset possible at any point
 
-`../mcuboot/suit/design-embedded-suit.md` assumes that the trailer is
-unchanged. That part of the note does not apply here.
+[suit/design-embedded-suit.md](suit/design-embedded-suit.md) assumes that
+the trailer is unchanged. That part of the note does not apply here.
 
 ### Swap recovery
 
@@ -67,8 +68,8 @@ how to handle each. Known so far:
 
 ### SUIT
 
-`../mcuboot/suit/design-embedded-suit.md` ends with its own open questions.
-The ones that most affect the structure here are:
+[suit/design-embedded-suit.md](suit/design-embedded-suit.md) ends with its
+own open questions. The ones that most affect the structure here are:
 
 - a general command-sequence interpreter, or only a fixed set of manifest
   templates

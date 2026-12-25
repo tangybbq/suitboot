@@ -2,6 +2,16 @@
 
 Status: design note, draft.  Magic values are placeholders.
 
+This is a proposal within suitboot's design, not yet a decision.  It was
+written as a change to MCUboot, before suitboot began, and has not been
+reworked.  Where it differs from [../design.md](../design.md), that
+document takes precedence.  In particular:
+
+* It assumes that MCUboot's image trailer is unchanged.  suitboot drops
+  the trailer, and will design its own boot state.
+* Its references to MCUboot's code, and to the impact on its ports and
+  tools, are background.  suitboot's design does not follow that code.
+
 The samples in `samples/` show a SUIT envelope for each MCUboot TLV
 configuration.  This note covers where that envelope lives in flash.
 The proposal: keep MCUboot's slot model and the position of the

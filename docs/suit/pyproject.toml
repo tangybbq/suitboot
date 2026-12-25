@@ -1,5 +1,5 @@
 [project]
-name = "mcuboot-suit-compare"
+name = "suitboot-suit-compare"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-imgtool = { path = "../scripts", editable = true }
+imgtool = { path = "../../../mcuboot/scripts", editable = true }
 
 [dependency-groups]
 dev = []
