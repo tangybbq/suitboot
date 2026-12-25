@@ -4,17 +4,16 @@
 //!
 //! This is the only thing that is public about the trailer. Its contents are
 //! described in `docs/swap.md`. The rest of the crate also gets the place of
-//! the hash table from here.
+//! the hash table and the marks from here.
 
 use crate::error::Error;
 use crate::hash::PAGE_HASH_SIZE;
 use crate::layout::Layout;
 
-// The sizes of the marks are provisional, until they are written. All of
-// these have to be the same in c/src/trailer.c and c/src/trailer.h.
+// All of these have to be the same in c/src/trailer.c and c/src/trailer.h.
 
-/// The start of the hash table: its version, the hash function, the upgrade
-/// ID, the number of pages, and some reserved space.
+/// The start of the hash table: its version, the hash function, the number of
+/// pages, and some reserved space.
 pub(crate) const TABLE_HEADER_SIZE: u32 = 16;
 
 /// The hash that covers the header and every entry of the table.
@@ -23,8 +22,8 @@ pub(crate) const TABLE_HASH_SIZE: u32 = PAGE_HASH_SIZE as u32;
 /// What the table has for each page: a hash for each of the two images.
 pub(crate) const TABLE_ENTRY_SIZE: u32 = 2 * PAGE_HASH_SIZE as u32;
 
-/// A mark: its state, the upgrade ID, and a hash.
-const MARK_SIZE: u32 = 16;
+/// A mark: its state, some reserved space, and a hash.
+pub(crate) const MARK_SIZE: u32 = 16;
 
 /// How many pages hold the marks in the paged encoding.
 const MARK_PAGES: u32 = 2;
@@ -32,6 +31,11 @@ const MARK_PAGES: u32 = 2;
 /// How many units hold the marks in the sectored encoding: two for each of
 /// requested, started, testing, confirmed, revert and finished.
 const MARK_UNITS: u32 = 6 * 2;
+
+/// The size of the unit that holds a mark in the sectored encoding.
+pub(crate) fn sectored_unit_size(layout: &Layout) -> u32 {
+    MARK_SIZE.next_multiple_of(layout.upgrade_write_size())
+}
 
 /// The size of the hash table for images of `count` pages.
 pub(crate) fn table_size(count: u32) -> u32 {
@@ -203,7 +207,7 @@ impl Trailers {
         // The last page of the image needs room for only one write unit, but
         // the swap needs a whole page before the image. Between them, that is
         // one write unit more than the size of the image in pages.
-        let marks = u64::from(MARK_UNITS) * u64::from(MARK_SIZE.next_multiple_of(write_size));
+        let marks = u64::from(MARK_UNITS) * u64::from(sectored_unit_size(layout));
         let count = largest_count(layout, marks + u64::from(write_size))?;
 
         let table = table_size(count).next_multiple_of(write_size);

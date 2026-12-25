@@ -65,8 +65,8 @@ enum sb_error {
 	SB_ERROR_PAGE_COUNT = 12,
 
 	/*
-	 * The place for the hash table is not blank, and it cannot be erased
-	 * without losing what shares its pages.
+	 * The place for the hash table or the marks is not blank.  What was
+	 * there has to be cleaned up first.
 	 */
 	SB_ERROR_NOT_ERASED = 13,
 
@@ -78,6 +78,12 @@ enum sb_error {
 	 * or the copy is wrong.
 	 */
 	SB_ERROR_PAGE_MISMATCH = 15,
+
+	/*
+	 * An upgrade has been requested and has not finished, so what it needs
+	 * cannot be erased or replaced.
+	 */
+	SB_ERROR_UPGRADE_IN_PROGRESS = 16,
 };
 
 #endif

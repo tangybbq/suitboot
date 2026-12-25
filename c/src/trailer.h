@@ -9,8 +9,8 @@
 #include "suitboot/trailer.h"
 
 /*
- * The start of the hash table: its version, the hash function, the upgrade
- * ID, the number of pages, and some reserved space.
+ * The start of the hash table: its version, the hash function, the number of
+ * pages, and some reserved space.
  */
 #define SB_TABLE_HEADER_SIZE UINT32_C(16)
 

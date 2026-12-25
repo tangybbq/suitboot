@@ -10,18 +10,21 @@
 //! | 0 | 1 | the version of the format, which is 1 |
 //! | 1 | 1 | the hash function, [`HASH_FUNCTION`] |
 //! | 2 | 2 | reserved, written as zero |
-//! | 4 | 4 | the upgrade ID |
+//! | 4 | 4 | reserved, written as zero |
 //! | 8 | 4 | the number of pages |
 //! | 12 | 4 | reserved, written as zero |
 //! | 16 | 8 | the hash of the header and every entry |
 //! | 24 + 16 * i | 8 | the hash of page i of the old image |
 //! | 32 + 16 * i | 8 | the hash of page i of the new image |
 //!
+//! The hash is also the ID of the upgrade, which ties the marks to the table.
+//!
 //! It starts at the beginning of the space that the trailer sets aside for
 //! the largest table. That does not depend on the number of pages, so the
 //! header can be found first. A smaller table leaves the end of the space
 //! unused.
 
+use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
@@ -38,22 +41,19 @@ const ENTRIES: u32 = TABLE_HEADER_SIZE + TABLE_HASH_SIZE;
 
 type Header = [u8; TABLE_HEADER_SIZE as usize];
 
-fn encode_header(id: u32, count: u32) -> Header {
+fn encode_header(count: u32) -> Header {
     let mut header = [0; TABLE_HEADER_SIZE as usize];
     header[0] = VERSION;
     header[1] = HASH_FUNCTION;
-    header[4..8].copy_from_slice(&id.to_le_bytes());
     header[8..12].copy_from_slice(&count.to_le_bytes());
     header
 }
 
-/// The upgrade ID and the number of pages, or `None` if the header is not from
-/// this version, with this hash function. Neither has been checked.
-fn decode_header(header: &Header) -> Option<(u32, u32)> {
-    let number = |at: usize| {
-        u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-    };
-    (header[0] == VERSION && header[1] == HASH_FUNCTION).then(|| (number(4), number(8)))
+/// The number of pages, which has not been checked, or `None` if the header is
+/// not from this version, with this hash function.
+fn decode_header(header: &Header) -> Option<u32> {
+    let count = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    (header[0] == VERSION && header[1] == HASH_FUNCTION).then_some(count)
 }
 
 /// A table in flash that was found to be valid.
@@ -66,8 +66,10 @@ pub struct Table {
     pages: Pages,
     /// Where the table starts in the device of the upgrade slot.
     offset: u32,
-    id: u32,
+    id: PageHash,
     count: u32,
+    /// What is known about the entries.
+    reading: Reading,
 }
 
 impl Table {
@@ -104,7 +106,7 @@ impl Table {
         let mut expected = PageHash::default();
         flash.read_unstable(offset + TABLE_HEADER_SIZE, &mut expected)?;
 
-        let (id, count) = decode_header(&header).ok_or(Error::InvalidTable)?;
+        let count = decode_header(&header).ok_or(Error::InvalidTable)?;
         if count == 0 || count > pages.largest_count() {
             return Err(Error::InvalidTable);
         }
@@ -126,13 +128,27 @@ impl Table {
         Ok(Table {
             pages,
             offset,
-            id,
+            id: expected,
             count,
+            reading: Reading::Stable,
         })
     }
 
-    /// The ID of the upgrade that the table is for.
-    pub fn id(&self) -> u32 {
+    /// The same table, when it may be partly erased.
+    ///
+    /// A revert can be repeated after it has finished. "Finished" may have
+    /// been interrupted, and go bad once cleaning up has started to erase the
+    /// table. If the table still reads as valid, it has what the revert needs.
+    pub(crate) fn maybe_unstable(self) -> Self {
+        Table {
+            reading: Reading::Unstable,
+            ..self
+        }
+    }
+
+    /// The ID of the upgrade that the table is for, which is the hash of the
+    /// table.
+    pub(crate) fn id(&self) -> PageHash {
         self.id
     }
 
@@ -148,8 +164,8 @@ impl Table {
 
     /// The hash of a page of the old image, which must be less than `count`.
     ///
-    /// This and [`new_hash`](Self::new_hash) are for a table that is known to
-    /// be in use, and so to be stable.
+    /// This and [`new_hash`](Self::new_hash) are for a table that is stable,
+    /// unless [`maybe_unstable`](Self::maybe_unstable) says otherwise.
     pub(crate) fn old_hash(
         &self,
         devices: &[&mut dyn Flash],
@@ -176,8 +192,11 @@ impl Table {
         debug_assert!(page < self.count);
         let offset = self.offset + ENTRIES + page * TABLE_ENTRY_SIZE + within_entry;
         let mut hash = PageHash::default();
-        devices[self.pages.upgrade_slot().device()].read(offset, &mut hash)?;
-        Ok(hash)
+        let flash = &*devices[self.pages.upgrade_slot().device()];
+        match (self.reading.read(flash, offset, &mut hash), self.reading) {
+            (Err(Error::Ecc), Reading::Unstable) => Err(Error::InvalidTable),
+            (result, _) => result.map(|()| hash),
+        }
     }
 }
 
@@ -185,8 +204,10 @@ impl Table {
 ///
 /// The running image is in the primary slot, and the new one starts at the
 /// second page of the upgrade slot. Both must be complete, and stable. `count`
-/// is the number of pages in the larger one, and `id` must differ from that of
-/// any table or mark that can still be read.
+/// is the number of pages in the larger one.
+///
+/// The same images always give the same table. Any marks that were made for it
+/// would then count again, so they have to be erased first.
 ///
 /// If the table has pages of its own, this erases them. If not, which is when
 /// the upgrade slot has to be erased and can be written in units smaller than
@@ -204,7 +225,6 @@ impl Table {
 pub fn write(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,
-    id: u32,
     count: u32,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
@@ -218,10 +238,10 @@ pub fn write(
     let offset = slot.offset() + space.offset();
     let size = table_size(count).next_multiple_of(layout.upgrade_write_size());
     if !space.has_own_pages() {
-        check_erased(&*devices[slot.device()], offset, size, buffer.data())?;
+        blank::check(&*devices[slot.device()], offset, size, buffer.data())?;
     }
 
-    let header = encode_header(id, count);
+    let header = encode_header(count);
     let mut hasher = Hasher::new();
     hasher.update(&header);
     for index in 0..count {
@@ -249,27 +269,6 @@ pub fn write(
         }
     }
     writer.finish(devices, pages.fill())
-}
-
-/// Check that flash looks erased.
-fn check_erased(flash: &dyn Flash, offset: u32, size: u32, buf: &mut [u8]) -> Result<(), Error> {
-    let mut done = 0;
-    while done < size {
-        let len = buf.len().min((size - done) as usize);
-        let piece = &mut buf[..len];
-        // The caller may be wrong about this being stable.
-        flash
-            .read_unstable(offset + done, piece)
-            .map_err(|error| match error {
-                Error::Ecc => Error::NotErased,
-                error => error,
-            })?;
-        if piece.iter().any(|&byte| Some(byte) != flash.erased_value()) {
-            return Err(Error::NotErased);
-        }
-        done += len as u32;
-    }
-    Ok(())
 }
 
 /// Collects data until there is enough to fill a buffer, and then writes it.
@@ -389,7 +388,7 @@ mod tests {
     fn has_the_documented_format() {
         let mut setup = Setup::new();
         setup
-            .run(|devices, layout, buffer| write(devices, layout, 0x1234_5678, 2, buffer))
+            .run(|devices, layout, buffer| write(devices, layout, 2, buffer))
             .unwrap();
         let hash = |data: &[u8]| {
             let mut hasher = Hasher::new();
@@ -398,8 +397,7 @@ mod tests {
         };
         let (old, new) = (&setup.primary.data, &setup.upgrade.data);
         let mut expected = [0; 24 + 2 * 16];
-        expected[..16]
-            .copy_from_slice(&[1, 1, 0, 0, 0x78, 0x56, 0x34, 0x12, 2, 0, 0, 0, 0, 0, 0, 0]);
+        expected[..16].copy_from_slice(&[1, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
         expected[24..32].copy_from_slice(&hash(&old[..PAGE]));
         expected[32..40].copy_from_slice(&hash(&new[PAGE..2 * PAGE]));
         expected[40..48].copy_from_slice(&hash(&old[PAGE..2 * PAGE]));
@@ -416,7 +414,8 @@ mod tests {
         );
 
         let table = setup.open().unwrap();
-        assert_eq!((table.id(), table.count()), (0x1234_5678, 2));
+        assert_eq!(table.id(), expected[16..24]);
+        assert_eq!(table.count(), 2);
     }
 
     /// The last page of the largest image ends where the table starts, and
@@ -425,7 +424,7 @@ mod tests {
     fn the_last_page_is_hashed_up_to_the_table() {
         let mut setup = Setup::new();
         setup
-            .run(|devices, layout, buffer| write(devices, layout, 1, LARGEST, buffer))
+            .run(|devices, layout, buffer| write(devices, layout, LARGEST, buffer))
             .unwrap();
         let last = LARGEST as usize - 1;
         let len = START - (last + 1) * PAGE;
@@ -445,7 +444,7 @@ mod tests {
     #[test]
     fn rejects_a_bad_header_with_a_valid_hash() {
         let mut setup = Setup::new();
-        let good = |count| encode_header(1, count);
+        let good = encode_header;
         for count in 1..=LARGEST {
             setup.forge(&good(count), count);
             assert_eq!(setup.open().unwrap().count(), count);

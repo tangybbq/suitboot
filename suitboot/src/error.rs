@@ -53,8 +53,8 @@ pub enum Error {
     /// An image has no pages, or more than the slots have room for.
     PageCount,
 
-    /// The place for the hash table is not blank, and it cannot be erased
-    /// without losing what shares its pages.
+    /// The place for the hash table or the marks is not blank. What was there
+    /// has to be cleaned up first.
     NotErased,
 
     /// There is no hash table, or it is not one that this code can use.
@@ -63,4 +63,8 @@ pub enum Error {
     /// A page does not match its hash in the table, so it was not copied, or
     /// the copy is wrong.
     PageMismatch,
+
+    /// An upgrade has been requested and has not finished, so what it needs
+    /// cannot be erased or replaced.
+    UpgradeInProgress,
 }

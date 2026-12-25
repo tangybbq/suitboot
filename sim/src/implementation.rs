@@ -39,19 +39,17 @@ pub trait Implementation {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        id: UpgradeId,
         count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error>;
 
-    /// Check the hash table, as the bootloader, and give its ID and its number
-    /// of pages.
+    /// Check the hash table, as the bootloader, and give its number of pages.
     fn check_table(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<(UpgradeId, u32), Error>;
+    ) -> Result<u32, Error>;
 
     /// Check the hash table, and then start or resume a swap, as the
     /// bootloader.
@@ -63,17 +61,42 @@ pub trait Implementation {
         buffer: &mut [u8],
     ) -> Result<(), Error>;
 
-    /// Run the bootloader.
-    fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
+    /// Run the bootloader, up to where it would authenticate the image in the
+    /// primary slot.
+    fn boot(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
 
-    /// Request an upgrade, as the application.
-    fn request(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
+    /// Request an upgrade, as the application, where the larger image has
+    /// `count` pages. `clean_up` has to have completed before the new image was
+    /// written.
+    fn request(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
 
     /// Confirm the running image, as the application.
-    fn confirm(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
+    fn confirm(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
 
-    /// Clean up after an upgrade, as the application.
-    fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
+    /// Prepare for a new image, as the application. This erases every page of
+    /// the trailer if the earliest can hold image data.
+    fn clean_up(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
 }
 
 /// This is only the name, for the report of a failure.
@@ -82,9 +105,6 @@ impl fmt::Debug for dyn Implementation {
         f.write_str(self.name())
     }
 }
-
-/// Which upgrade a table is for.
-pub type UpgradeId = u32;
 
 /// The space that the trailer takes in one slot, which is all that the tests
 /// may know about it.
@@ -142,13 +162,12 @@ impl Implementation for RustCode {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        id: UpgradeId,
         count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
-        table::write(devices, &layout, id, count, &mut buffer)
+        table::write(devices, &layout, count, &mut buffer)
     }
 
     fn check_table(
@@ -156,11 +175,11 @@ impl Implementation for RustCode {
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<(UpgradeId, u32), Error> {
+    ) -> Result<u32, Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
         let table = Table::open(devices, &layout, &mut buffer)?;
-        Ok((table.id(), table.count()))
+        Ok(table.count())
     }
 
     fn swap(
@@ -176,23 +195,48 @@ impl Implementation for RustCode {
         swap::swap(devices, &table, direction, &mut buffer)
     }
 
-    fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn boot(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
-        boot::boot(devices, &layout)
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        boot::boot(devices, &layout, &mut buffer)
     }
 
-    fn request(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn request(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
-        application::request(devices, &layout)
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        application::request(devices, &layout, count, &mut buffer)
     }
 
-    fn confirm(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn confirm(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
-        application::confirm(devices, &layout)
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        application::confirm(devices, &layout, &mut buffer)
     }
 
-    fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn clean_up(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
-        application::clean_up(devices, &layout)
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        application::clean_up(devices, &layout, &mut buffer)
     }
 }

@@ -52,6 +52,11 @@ This records what has been decided and what has not. Paths starting with
   which costs one more erase for each upgrade. See [swap.md](swap.md).
 - **A new image gets one test boot**, and is reverted at the next boot if
   it was not confirmed.
+- **The boot state is the hash table and a few marks**, as in
+  [swap.md](swap.md). Whether it should be CBOR is still open. The
+  assumption in
+  [suit/design-embedded-suit.md](suit/design-embedded-suit.md) that
+  MCUboot's trailer is unchanged does not apply here.
 - **The upgrade ID is the hash of the table**, so the application does not
   supply one. The old table and marks are erased before each new upgrade,
   so that an ID can be used again.
@@ -107,23 +112,6 @@ To work out:
   [constrained-c.md](constrained-c.md).
 - Whether a build can include both formats, and whether the MCUboot format
   stays once SUIT works.
-
-### Boot state
-
-This is what replaces MCUboot's trailer. [swap.md](swap.md) proposes the
-states, a trailer in the upgrade slot, and an encoding that depends on
-whether the flash is paged or sectored. Marks are tagged with an upgrade
-ID, so that old ones need no erasing. It also lists its open questions. An
-earlier idea is to store most of the state as CBOR, possibly with updatable
-state at a fixed location. To work out:
-
-- which state is needed beyond the hash table and the marks in swap.md
-- where it lives, and how it is found after a reset
-- how it is updated safely given the flash's write size, erase size and
-  erased value, with a reset possible at any point
-
-[suit/design-embedded-suit.md](suit/design-embedded-suit.md) assumes that
-the trailer is unchanged. That part of the note does not apply here.
 
 ### Swap recovery
 

@@ -16,6 +16,7 @@ pub(crate) struct TestFlash {
     pub(crate) data: [u8; SIZE],
     pub(crate) page_size: u32,
     pub(crate) write_size: u32,
+    pub(crate) needs_erase: bool,
     pub(crate) changes: u32,
 }
 
@@ -25,8 +26,15 @@ impl TestFlash {
             data: [0xff; SIZE],
             page_size,
             write_size,
+            needs_erase: true,
             changes: 0,
         }
+    }
+
+    /// The same, but it needs no erase.
+    pub(crate) fn without_erase(mut self) -> Self {
+        self.needs_erase = false;
+        self
     }
 }
 
@@ -44,7 +52,7 @@ impl Flash for TestFlash {
     }
 
     fn erased_value(&self) -> Option<u8> {
-        Some(0xff)
+        self.needs_erase.then_some(0xff)
     }
 
     fn has_ecc(&self) -> bool {
@@ -67,8 +75,11 @@ impl Flash for TestFlash {
     }
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
-        self.changes += 1;
-        self.data[offset as usize..][..len as usize].fill(0xff);
+        let range = &mut self.data[offset as usize..][..len as usize];
+        if self.needs_erase {
+            self.changes += 1;
+            range.fill(0xff);
+        }
         Ok(())
     }
 }

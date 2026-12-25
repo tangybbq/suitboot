@@ -21,13 +21,15 @@ use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
 use crate::config::Slots;
-use crate::implementation::{Implementation, Trailer, Trailers, UpgradeId};
+use crate::implementation::{Implementation, Trailer, Trailers};
 
 /// The declarations from the C headers, with the same names.
 #[allow(non_camel_case_types)]
 mod c {
     use std::ffi::{c_uint, c_void};
     use std::ptr;
+
+    use suitboot::hash::PageHash;
 
     /// `enum sb_error`. This is not a Rust enum, as C could return a value
     /// that is not in it.
@@ -141,7 +143,7 @@ mod c {
     pub struct sb_table {
         pub pages: sb_pages,
         pub offset: u32,
-        pub id: u32,
+        pub id: PageHash,
         pub count: u32,
     }
 
@@ -214,12 +216,10 @@ mod c {
             buffer: *mut sb_buffer,
         ) -> sb_error;
         pub fn sb_table_deinit(table: *mut sb_table);
-        pub fn sb_table_id(table: *const sb_table) -> u32;
         pub fn sb_table_count(table: *const sb_table) -> u32;
         pub fn sb_table_write(
             devices: *mut sb_flash,
             layout: *const sb_layout,
-            id: u32,
             count: u32,
             buffer: *mut sb_buffer,
         ) -> sb_error;
@@ -251,7 +251,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 15] = [
+const ERRORS: [Error; 16] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -267,6 +267,7 @@ const ERRORS: [Error; 15] = [
     Error::NotErased,
     Error::InvalidTable,
     Error::PageMismatch,
+    Error::UpgradeInProgress,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -288,6 +289,7 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::NotErased => 13,
         Error::InvalidTable => 14,
         Error::PageMismatch => 15,
+        Error::UpgradeInProgress => 16,
     }
 }
 
@@ -650,14 +652,13 @@ impl Implementation for CCode {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        id: UpgradeId,
         count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         // SAFETY: the devices are those of the layout, which is initialized, as
         // is the buffer.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
-            c::sb_table_write(array, layout, id, count, buffer)
+            c::sb_table_write(array, layout, count, buffer)
         })?;
         result_from_c(value)
     }
@@ -667,10 +668,10 @@ impl Implementation for CCode {
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<(UpgradeId, u32), Error> {
+    ) -> Result<u32, Error> {
         // SAFETY: the table is initialized.
         Self::with_table(devices, slots, buffer, |_, table, _| unsafe {
-            (c::sb_table_id(table), c::sb_table_count(table))
+            c::sb_table_count(table)
         })
     }
 
@@ -690,19 +691,42 @@ impl Implementation for CCode {
         result_from_c(value)
     }
 
-    fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    // The rest are stubs, which do not take everything that they will need.
+
+    fn boot(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
         Self::enter(devices, slots, c::sb_boot)
     }
 
-    fn request(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn request(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        _count: u32,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
         Self::enter(devices, slots, c::sb_request)
     }
 
-    fn confirm(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn confirm(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
         Self::enter(devices, slots, c::sb_confirm)
     }
 
-    fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+    fn clean_up(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
         Self::enter(devices, slots, c::sb_clean_up)
     }
 }

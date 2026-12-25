@@ -93,6 +93,26 @@ fn partial_data_is_a_mixture() {
     assert!(bytes.len() > 20, "bad data should be arbitrary");
 }
 
+/// Records that share a sector do not all go at once.
+#[test]
+fn part_of_an_erase_can_be_intact() {
+    let intact: HashSet<Vec<bool>> = (0..200)
+        .map(|seed| {
+            let board = board(seed);
+            let mut flash = SimFlash::new(sectored(), &board);
+            flash.load(0, &[OLD; 64]);
+            interrupt(&board, &mut flash, Point::Partial, |f| f.erase(0, 64));
+            let data = flash.inspect(0, 64).unwrap();
+            data.chunks(8).map(|unit| unit == [OLD; 8]).collect()
+        })
+        .collect();
+    // Either end can be damaged with the rest intact, and so can the middle.
+    for hole in [0..1, 7..8, 3..5] {
+        let expected: Vec<bool> = (0..8).map(|unit| !hole.contains(&unit)).collect();
+        assert!(intact.contains(&expected), "{hole:?}");
+    }
+}
+
 #[test]
 fn ecc_fails_or_reads_whole_units() {
     let mut failed = 0;

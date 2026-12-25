@@ -228,7 +228,7 @@ mod tests {
             let layout = Layout::new(devices, primary, upgrade).unwrap();
             let mut data = [0; PAGE];
             let mut buffer = Buffer::new(&layout, &mut data).unwrap();
-            table::write(devices, &layout, 1, 2, &mut buffer).unwrap();
+            table::write(devices, &layout, 2, &mut buffer).unwrap();
             let table = Table::open(devices, &layout, &mut buffer).unwrap();
 
             // The devices are borrowed, so start again with what was written.

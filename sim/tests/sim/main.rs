@@ -83,9 +83,11 @@ macro_rules! on_both_in_parts {
 
 mod compare;
 mod config;
+mod damage;
 mod hash_swap;
 mod hash_table;
 mod image;
+mod lifetimes;
 mod search;
 mod sha256;
 mod stubs;

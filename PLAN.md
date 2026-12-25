@@ -160,7 +160,7 @@ Each part is done when the suite passes on every configuration it supports.
 - [x] Hash table and operation list, treating both as hostile input. Bounds
       are checked before any operation is attempted.
 - [x] Install, revert and recovery, given the table and the direction.
-- [ ] State marks and the boot decision, with the application's side.
+- [x] State marks and the boot decision, with the application's side.
 - [ ] MCUboot image format, and authenticating the primary slot on every
       boot. **Decide** the interface to it first, in `docs/commands.md`,
       and which signature algorithms are supported.

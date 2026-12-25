@@ -250,7 +250,7 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
         machines
     };
     let write_table = |code: Code, devices: &mut [&mut dyn Flash]| {
-        code.write_table(devices, slots, seed as u32, count, &mut vec![0; len])
+        code.write_table(devices, slots, count, &mut vec![0; len])
     };
     let mut complete = machines();
     complete.run(None, write_table).unwrap();

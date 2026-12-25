@@ -10,12 +10,14 @@
  * 0            1     the version of the format, which is 1
  * 1            1     the hash function, SB_HASH_FUNCTION
  * 2            2     reserved, written as zero
- * 4            4     the upgrade ID
+ * 4            4     reserved, written as zero
  * 8            4     the number of pages
  * 12           4     reserved, written as zero
  * 16           8     the hash of the header and every entry
  * 24 + 16 * i  8     the hash of page i of the old image
  * 32 + 16 * i  8     the hash of page i of the new image
+ *
+ * The hash is also the ID of the upgrade, which ties the marks to the table.
  *
  * It starts at the beginning of the space that the trailer sets aside for the
  * largest table.  That does not depend on the number of pages, so the header
@@ -33,6 +35,7 @@
 #include "suitboot/buffer.h"
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
+#include "suitboot/hash.h"
 #include "suitboot/layout.h"
 
 /*
@@ -77,7 +80,8 @@ struct sb_table {
 	struct sb_pages pages;
 	/* Where the table starts in the device of the upgrade slot. */
 	uint32_t offset;
-	uint32_t id;
+	/* The ID of the upgrade, which is the hash of the table. */
+	uint8_t id[SB_PAGE_HASH_SIZE];
 	uint32_t count;
 };
 
@@ -96,9 +100,6 @@ enum sb_error sb_table_open(struct sb_table *table,
 			    struct sb_buffer *buffer);
 void sb_table_deinit(struct sb_table *table);
 
-/* The ID of the upgrade that the table is for. */
-uint32_t sb_table_id(const struct sb_table *table);
-
 /* The number of pages in the larger of the two images. */
 uint32_t sb_table_count(const struct sb_table *table);
 
@@ -107,9 +108,11 @@ uint32_t sb_table_count(const struct sb_table *table);
  *
  * The running image is in the primary slot, and the new one starts at the
  * second page of the upgrade slot.  Both must be complete, and stable.
- * `count` is the number of pages in the larger one, and `id` must differ from
- * that of any table or mark that can still be read.  This fails with
+ * `count` is the number of pages in the larger one.  This fails with
  * SB_ERROR_PAGE_COUNT if there is no room for that many.
+ *
+ * The same images always give the same table.  Any marks that were made for it
+ * would then count again, so they have to be erased first.
  *
  * If the table has pages of its own, this erases them.  If not, which is when
  * the upgrade slot has to be erased and can be written in units smaller than
@@ -125,7 +128,7 @@ uint32_t sb_table_count(const struct sb_table *table);
  * entries, and the buffer may not have room for them all.
  */
 enum sb_error sb_table_write(struct sb_flash *devices,
-			     const struct sb_layout *layout, uint32_t id,
-			     uint32_t count, struct sb_buffer *buffer);
+			     const struct sb_layout *layout, uint32_t count,
+			     struct sb_buffer *buffer);
 
 #endif

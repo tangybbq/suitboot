@@ -8,7 +8,7 @@
  * suitboot/src/trailer.rs.
  */
 
-/* A mark: its state, the upgrade ID, and a hash. */
+/* A mark: its state, some reserved space, and a hash. */
 #define MARK_SIZE UINT32_C(16)
 
 /* How many pages hold the marks in the paged encoding. */

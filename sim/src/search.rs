@@ -27,6 +27,8 @@ pub struct Scenario<'a> {
     setup: Setup<'a>,
     code: Code<'a>,
     check: Check<'a>,
+    /// Where the trailer starts in the upgrade slot, if it may be unstable.
+    unstable_trailer: Option<u32>,
 }
 
 impl<'a> Scenario<'a> {
@@ -39,7 +41,8 @@ impl<'a> Scenario<'a> {
     ///   nothing left to do. After each reset it runs from the beginning, so
     ///   whatever it needs to know has to come from the flash.
     /// - `check` looks at the result of a run that completed. It is always
-    ///   checked as well that no flash is left unstable.
+    ///   checked as well that no flash is left unstable, other than what
+    ///   [`with_unstable_trailer`](Self::with_unstable_trailer) allows.
     pub fn new(
         name: impl Into<String>,
         config: &Config,
@@ -53,7 +56,18 @@ impl<'a> Scenario<'a> {
             setup: Box::new(setup),
             code: Box::new(code),
             check: Box::new(check),
+            unstable_trailer: None,
         }
+    }
+
+    /// Allow the trailer to be left unstable. It starts at `offset` in the
+    /// upgrade slot, after any image data.
+    ///
+    /// A mark that was interrupted, but reads as valid, is not always written
+    /// again. The marks are allowed to go bad once an upgrade has finished.
+    pub fn with_unstable_trailer(mut self, offset: u32) -> Self {
+        self.unstable_trailer = Some(offset);
+        self
     }
 
     /// A machine that is ready for the first boot.
@@ -69,7 +83,12 @@ impl<'a> Scenario<'a> {
             .run(None, &self.code)?
             .map_err(|error| format!("failed with {error:?}, though power was not lost"))?;
         (self.check)(machine)?;
-        machine.check_stable()
+        let Some(trailer) = self.unstable_trailer else {
+            return machine.check_stable();
+        };
+        let slots = self.config.slots();
+        machine.check_stable_in(slots.primary(), 0..slots.primary().size())?;
+        machine.check_stable_in(slots.upgrade(), 0..trailer)
     }
 
     /// Run a boot that ends early.

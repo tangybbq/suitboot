@@ -41,7 +41,7 @@ reverting, and cleaning up.
   before it is written, while other flash is unstable.
 - **Interrupted flash that keeps reading the same way** is the
   [assumption](#assumption-about-interrupted-flash) below. It is only
-  needed until the upgrade finishes.
+  needed until the upgrade finishes, or on cleaning up, until that is done.
 - **Repeated writes.** On sectored flash, a write that is interrupted has
   to complete when it is repeated. Interrupting the same write again may
   exceed what the device allows, which cannot be detected.
@@ -54,7 +54,9 @@ reverting, and cleaning up.
 These results come from a model of small images, described in
 [What has been checked](#what-has-been-checked). For the swap alone, the
 simulator confirms them for both implementations, up to the losses and
-image sizes that it searches. The marks are still to come.
+image sizes that it searches. It does the same for whole upgrades in Rust,
+with up to three losses for one short upgrade on paged flash, and two
+otherwise. The marks are still to come in C.
 
 ## Sequence
 
@@ -186,6 +188,14 @@ that reason, recovering from a single loss does not rely on this
 assumption, beyond a page reading the same way twice within one boot. It is
 used to recover from further losses.
 
+Cleaning up needs it as well, for a loss before it and another during it.
+On sectored flash, the end of the upgrade can leave marks that were
+interrupted. On paged flash, "finished" can have been interrupted after a
+revert, and go bad once the table has started to be erased. If the table
+still reads as valid, the revert is then done again from it. So the
+bootloader has to treat the entries of the table as unstable too, and not
+only its hash.
+
 ## Recovery
 
 1. Calculate the operation list.
@@ -256,7 +266,9 @@ The marks are:
 
 "Started" is needed to survive a single loss on paged flash. The model
 finds no difference without "revert", but it takes no space of its own, and
-it means that a revert which has begun does not depend on "testing".
+a revert which has begun then does not depend on "testing". It also covers
+something that the model leaves out, where an interrupted "finished" goes
+bad and later reads as valid again.
 
 At boot, the first of these that applies decides what to do. In every
 case, "boot" includes authenticating the image in the primary slot first:
@@ -494,7 +506,8 @@ An image larger than one sector needs at least five, two and three.
 
 - How sectored marks work on parts with ECC, where repeating a write may
   behave differently.
-- Whether any of this is CBOR, as first suggested for boot state.
+- Whether any of this is CBOR, as first suggested for boot state. The code
+  uses a small fixed format so far.
 
 ### Hash
 

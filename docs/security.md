@@ -57,6 +57,13 @@ other cases the bootloader would overwrite a good image in the primary
 slot. The result fails authentication, so it does not run, but the device
 no longer boots.
 
+On sectored flash, a mark with bad contents looks the same as one that was
+interrupted, so the bootloader writes over it. If the contents were forged,
+the device may refuse that write, and the bootloader then fails on every
+boot. Marks are only looked at with a valid table, so this needs a forged
+table too. The primary slot may still hold a complete image, which could be
+authenticated and started. This is not decided yet.
+
 ## Limiting the damage
 
 This is a proposal. **Before writing any page, whether starting or

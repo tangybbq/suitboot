@@ -17,7 +17,6 @@ use crate::part;
 use crate::swap::{image_pairs, tiny};
 
 const DIRECTIONS: [Direction; 2] = [Direction::Install, Direction::Revert];
-const ID: u32 = 0x1234_5678;
 
 /// The implementation that is tested.
 pub type Code = &'static dyn Implementation;
@@ -166,7 +165,7 @@ impl Case {
 
         let mut buffer = vec![0; self.buffer];
         self.code
-            .write_table(&mut machine.devices(), slots, ID, self.count(), &mut buffer)
+            .write_table(&mut machine.devices(), slots, self.count(), &mut buffer)
             .unwrap();
         let len = room.image.min(self.count() * config.page_size());
         let before = Before::new(machine, room, len);
@@ -458,7 +457,7 @@ fn buffers_can_be_of_any_size_from_the_minimum(code: Code) {
                 let buffer = &mut vec![0; buffer];
                 let result = machine.run(None, |machine| {
                     let devices = &mut machine.devices();
-                    let result = code.write_table(devices, slots, ID, 1, buffer);
+                    let result = code.write_table(devices, slots, 1, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));
                     let result = code.check_table(devices, slots, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));

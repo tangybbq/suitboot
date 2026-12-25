@@ -3,6 +3,7 @@
 //! A simulated system to run code on.
 
 use std::any::Any;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use simflash::{Board, Policy, SimFlash, Unstable};
@@ -80,11 +81,18 @@ impl Machine {
         let mut data = image.data().to_vec();
         let padded = data.len().next_multiple_of(flash.write_size() as usize);
         data.resize(padded, flash.erased_value().unwrap_or(0));
+        self.load_bytes(slot, start, &data);
+    }
+
+    /// Put data in a slot, with an offset and size that are aligned to its write
+    /// size. What was there does not matter.
+    pub fn load_bytes(&mut self, slot: Slot, offset: u32, data: &[u8]) {
         assert!(
-            start + data.len() as u32 <= slot.size(),
-            "the image does not fit"
+            offset + data.len() as u32 <= slot.size(),
+            "the data does not fit"
         );
-        flash.load(slot.offset() + start, &data);
+        let flash = self.devices[slot.device()].flash_mut();
+        flash.load(slot.offset() + offset, data);
     }
 
     /// Change one byte of a slot behind the back of the code under test, by
@@ -135,6 +143,19 @@ impl Machine {
             if !ranges.is_empty() {
                 return Err(format!("device {index} is still unstable at {ranges:#x?}"));
             }
+        }
+        Ok(())
+    }
+
+    /// Check that no flash in part of a slot is unstable.
+    pub fn check_stable_in(&self, slot: Slot, range: Range<u32>) -> Result<(), String> {
+        let (start, end) = (slot.offset() + range.start, slot.offset() + range.end);
+        let ranges = self.devices[slot.device()].flash().unstable_ranges();
+        if ranges.iter().any(|at| at.start < end && start < at.end) {
+            return Err(format!(
+                "{start:#x}..{end:#x} in device {} is still unstable at {ranges:#x?}",
+                slot.device()
+            ));
         }
         Ok(())
     }

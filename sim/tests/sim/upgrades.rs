@@ -2,32 +2,33 @@
 
 //! Whole upgrades, driven the way that a system would drive them.
 //!
-//! These wait for the implementations. What they do is provisional, like the
-//! operations that they use.
+//! The application here only knows what a real one would: which image is
+//! running. `lifetimes` also checks each step against what is allowed.
 
-use sim::{
-    CCode, Config, Image, Implementation, Machine, Rng, RustCode, Scenario, Search, random_pages,
-};
-use simflash::Unstable;
-use suitboot::flash::{Error, Flash};
-use suitboot::layout::Slot;
+use sim::{CCode, Config, Image, Machine, Rng, RustCode, Scenario, Search, random_pages};
+use suitboot::flash::Error;
 
-/// The images in one test.
-struct Images {
+use crate::hash_swap::{Code, Room};
+use crate::hash_table::is_sectored;
+
+/// What `lifetimes` and `damage` test, until C can do this as well.
+pub const CODE: Code = &RustCode;
+
+/// The images in one test, and what is needed to use them.
+struct Setup {
+    code: Code,
+    room: Room,
     first: Image,
     second: Image,
     third: Image,
 }
 
-impl Images {
+impl Setup {
     /// Random images. The first and third are the largest that fits.
-    fn new(config: &Config, implementation: &dyn Implementation, seed: u64) -> Self {
-        let mut machine = Machine::new(config, 0, Unstable::Varying);
-        let trailers = implementation
-            .trailers(&mut machine.devices(), config.slots())
-            .unwrap();
-        let len = config.largest_image(&trailers);
-        let most = len.div_ceil(config.page_size()) as usize;
+    fn new(config: &Config, code: Code, seed: u64) -> Self {
+        let room = Room::new(code, config);
+        let len = room.image;
+        let most = room.pages(config);
         let mut rng = Rng::new(seed);
         let other = 1 + rng.below(most);
         let image = |seed, pages: &str| Image::new(config, seed, pages).truncated(len);
@@ -40,7 +41,9 @@ impl Images {
                 break (first, images.0, images.1);
             }
         };
-        Images {
+        Setup {
+            code,
+            room,
             first,
             second,
             // For the same reason, this starts with a page of its own.
@@ -50,71 +53,107 @@ impl Images {
 }
 
 /// Write an image to the upgrade slot, as the application would when it
-/// downloads one.
-fn download(flash: &mut dyn Flash, slot: Slot, image: &Image) -> Result<(), Error> {
-    let page_size = flash.erase_size();
-    let count = image.data().len().div_ceil(page_size as usize);
+/// downloads one after cleaning up.
+pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), Error> {
+    let slot = machine.config().slots().upgrade();
+    let page_size = machine.config().page_size();
+    let flash = &mut *machine.devices()[slot.device()];
     // The last page may have the start of the trailer in it, so only write as
     // far as the image goes.
     let len = image
         .data()
         .len()
         .next_multiple_of(flash.write_size() as usize);
+    let count = image.data().len().div_ceil(page_size as usize);
     let data = &image.pages(count).concat()[..len];
-    let offsets = (slot.offset() + page_size..).step_by(page_size as usize);
-    for (page, offset) in data.chunks(page_size as usize).zip(offsets) {
-        flash.erase(offset, page_size)?;
+    for (page, start) in data
+        .chunks(page_size as usize)
+        .zip((page_size..).step_by(page_size as usize))
+    {
+        // A page that has some of the trailer was erased by cleaning up.
+        if start + page_size <= room.trailer {
+            flash.erase(slot.offset() + start, page_size)?;
+        }
         let blank = page.iter().all(|&byte| Some(byte) == flash.erased_value());
         if flash.has_ecc() || !blank {
-            flash.write(offset, page)?;
+            flash.write(slot.offset() + start, page)?;
         }
     }
     Ok(())
 }
 
-/// Boot, and run whatever image is in the primary slot, until `run` says that
-/// there is nothing left to do.
-///
-/// A loss can make the bootloader revert an image before it is confirmed. The
-/// old one then has to ask again, so this can take a few boots.
-fn operate(
-    machine: &mut Machine,
-    implementation: &dyn Implementation,
-    run: impl Fn(&mut Machine) -> Result<bool, Error>,
-) -> Result<(), Error> {
-    let slots = *machine.config().slots();
-    for _ in 0..8 {
-        implementation.boot(&mut machine.devices(), &slots)?;
-        if run(machine)? {
-            // Leave the state as it is once the bootloader is satisfied.
-            return implementation.boot(&mut machine.devices(), &slots);
-        }
+impl Setup {
+    fn load(&self, machine: &mut Machine) {
+        let slot = machine.config().slots().primary();
+        machine.load(slot, 0, &self.first);
     }
-    panic!("the upgrade never finished");
+
+    fn is_running(&self, machine: &Machine, image: &Image) -> bool {
+        let slot = machine.config().slots().primary();
+        machine.check_image(slot, 0, image).is_ok()
+    }
+
+    fn boot(&self, machine: &mut Machine) -> Result<(), Error> {
+        let slots = *machine.config().slots();
+        let mut buffer = vec![0; self.room.buffer as usize];
+        self.code.boot(&mut machine.devices(), &slots, &mut buffer)
+    }
+
+    fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
+        let slots = *machine.config().slots();
+        let mut buffer = vec![0; self.room.buffer as usize];
+        self.code
+            .confirm(&mut machine.devices(), &slots, &mut buffer)
+    }
+
+    /// Everything that the application does to ask for an image.
+    fn upgrade(&self, machine: &mut Machine, image: &Image) -> Result<(), Error> {
+        let slots = *machine.config().slots();
+        let mut buffer = vec![0; self.room.buffer as usize];
+        self.code
+            .clean_up(&mut machine.devices(), &slots, &mut buffer)?;
+        download(machine, self.room, image)?;
+        // Either image may be the larger, and the first is as large as any.
+        let count = self.room.pages(machine.config()) as u32;
+        self.code
+            .request(&mut machine.devices(), &slots, count, &mut buffer)
+    }
+
+    /// Boot, and run whatever image is in the primary slot, until `run` says
+    /// that there is nothing left to do.
+    ///
+    /// A loss can make the bootloader revert an image before it is confirmed.
+    /// The old one then has to ask again, so this can take a few boots.
+    fn operate(
+        &self,
+        machine: &mut Machine,
+        run: impl Fn(&mut Machine) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        for _ in 0..8 {
+            self.boot(machine)?;
+            if run(machine)? {
+                // Leave the state as it is once the bootloader is satisfied.
+                return self.boot(machine);
+            }
+        }
+        panic!("the upgrade never finished");
+    }
 }
 
-fn install_and_confirm<'a>(
-    config: &Config,
-    implementation: &'a dyn Implementation,
-    images: &'a Images,
-    name: String,
-) -> Scenario<'a> {
+fn install_and_confirm<'a>(config: &Config, setup: &'a Setup, name: String) -> Scenario<'a> {
     let slots = *config.slots();
-    let Images { first, second, .. } = images;
+    let Setup { first, second, .. } = setup;
     Scenario::new(
         name,
         config,
-        move |machine| {
-            machine.load(slots.primary(), 0, first);
-            machine.load(slots.upgrade(), 1, second);
-        },
-        move |machine| {
-            operate(machine, implementation, |machine| {
-                if machine.check_image(slots.primary(), 0, second).is_ok() {
-                    implementation.confirm(&mut machine.devices(), &slots)?;
+        |machine| setup.load(machine),
+        |machine| {
+            setup.operate(machine, |machine| {
+                if setup.is_running(machine, second) {
+                    setup.confirm(machine)?;
                     return Ok(true);
                 }
-                implementation.request(&mut machine.devices(), &slots)?;
+                setup.upgrade(machine, second)?;
                 Ok(false)
             })
         },
@@ -125,30 +164,24 @@ fn install_and_confirm<'a>(
     )
 }
 
-fn install_and_revert<'a>(
-    config: &Config,
-    implementation: &'a dyn Implementation,
-    images: &'a Images,
-    name: String,
-) -> Scenario<'a> {
+fn install_and_revert<'a>(config: &Config, setup: &'a Setup, name: String) -> Scenario<'a> {
     let slots = *config.slots();
-    let Images { first, second, .. } = images;
+    let Setup { first, second, .. } = setup;
     Scenario::new(
         name,
         config,
-        move |machine| {
-            machine.load(slots.primary(), 0, first);
-            machine.load(slots.upgrade(), 1, second);
+        |machine| {
+            setup.load(machine);
             // Losses here are covered by the other scenarios. Once this is
             // done, nothing asks for the image again.
-            implementation
-                .request(&mut machine.devices(), &slots)
+            setup
+                .upgrade(machine, second)
                 .expect("the request should succeed");
         },
-        move |machine| {
+        |machine| {
             // The new image runs after the first of these, and does nothing.
             for _ in 0..3 {
-                implementation.boot(&mut machine.devices(), &slots)?;
+                setup.boot(machine)?;
             }
             Ok(())
         },
@@ -159,38 +192,25 @@ fn install_and_revert<'a>(
     )
 }
 
-fn second_upgrade<'a>(
-    config: &Config,
-    implementation: &'a dyn Implementation,
-    images: &'a Images,
-    name: String,
-) -> Scenario<'a> {
+fn second_upgrade<'a>(config: &Config, setup: &'a Setup, name: String) -> Scenario<'a> {
     let slots = *config.slots();
-    let Images {
-        first,
-        second,
-        third,
-    } = images;
+    let Setup { second, third, .. } = setup;
     Scenario::new(
         name,
         config,
-        move |machine| {
-            machine.load(slots.primary(), 0, first);
-            machine.load(slots.upgrade(), 1, second);
-        },
-        move |machine| {
-            operate(machine, implementation, |machine| {
-                if machine.check_image(slots.primary(), 0, third).is_ok() {
-                    implementation.confirm(&mut machine.devices(), &slots)?;
+        |machine| setup.load(machine),
+        |machine| {
+            setup.operate(machine, |machine| {
+                if setup.is_running(machine, third) {
+                    setup.confirm(machine)?;
                     return Ok(true);
                 }
-                if machine.check_image(slots.primary(), 0, second).is_ok() {
-                    implementation.confirm(&mut machine.devices(), &slots)?;
-                    implementation.clean_up(&mut machine.devices(), &slots)?;
-                    let slot = slots.upgrade();
-                    download(machine.devices()[slot.device()], slot, third)?;
+                if setup.is_running(machine, second) {
+                    setup.confirm(machine)?;
+                    setup.upgrade(machine, third)?;
+                } else {
+                    setup.upgrade(machine, second)?;
                 }
-                implementation.request(&mut machine.devices(), &slots)?;
                 Ok(false)
             })
         },
@@ -201,17 +221,26 @@ fn second_upgrade<'a>(
     )
 }
 
-type Upgrade = for<'a> fn(&Config, &'a dyn Implementation, &'a Images, String) -> Scenario<'a>;
+type Upgrade = for<'a> fn(&Config, &'a Setup, String) -> Scenario<'a>;
+
+/// The most losses that `docs/swap.md` promises to survive, or that are worth
+/// trying if there is no limit.
+pub fn most_losses(config: &Config) -> u32 {
+    if is_sectored(config) { 2 } else { 4 }
+}
 
 /// Run an upgrade on every configuration: without a loss, and then with a
 /// sample of losses.
-fn test(what: &str, upgrade: Upgrade, implementation: &dyn Implementation) {
+fn test(what: &str, upgrade: Upgrade, code: Code) {
     for (index, config) in Config::all().iter().enumerate() {
         let seed = index as u64 * 1000;
-        let images = Images::new(config, implementation, seed);
-        let name = format!("{what} in {}, image seed {seed}", implementation.name());
-        let scenario = upgrade(config, implementation, &images, name);
-        for search in [Search::single_loss(2), Search::further_losses(3, 2)] {
+        let setup = Setup::new(config, code, seed);
+        let name = format!("{what} in {}, image seed {seed}", code.name());
+        let scenario = upgrade(config, &setup, name).with_unstable_trailer(setup.room.trailer);
+        for search in [
+            Search::single_loss(2),
+            Search::further_losses(most_losses(config), 2),
+        ] {
             if let Err(failure) = search.sample(&scenario, seed..seed + 10) {
                 panic!("{failure}");
             }
@@ -225,7 +254,6 @@ macro_rules! upgrade_tests {
     ($($upgrade:ident: $rust:ident, $c:ident;)*) => {
         $(
             #[test]
-            #[ignore = "the Rust implementation is a stub"]
             fn $rust() {
                 test(stringify!($upgrade), $upgrade, &RustCode);
             }

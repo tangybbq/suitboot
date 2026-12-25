@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! That both stubs are built and called, and that both implementations reject
-//! the same slots.
+//! That the stubs in C are built and called, and that both implementations
+//! reject the same slots.
 
 use sim::{CCode, Config, Implementation, Machine, RustCode, Slots};
 use simflash::{Params, Unstable};
@@ -17,22 +17,23 @@ fn machine(config: &Config) -> Machine {
 #[test]
 fn stubs_are_not_implemented() {
     for config in Config::all() {
-        for implementation in BOTH {
-            for operation in [
-                Implementation::boot,
-                Implementation::request,
-                Implementation::confirm,
-                Implementation::clean_up,
+        let mut machine = machine(&config);
+        let slots = config.slots();
+        let result = machine.run(None, |machine| {
+            let devices = &mut machine.devices();
+            let buffer = &mut [];
+            for result in [
+                CCode.boot(devices, slots, buffer),
+                CCode.request(devices, slots, 1, buffer),
+                CCode.confirm(devices, slots, buffer),
+                CCode.clean_up(devices, slots, buffer),
             ] {
-                let mut machine = machine(&config);
-                let result = machine.run(None, |machine| {
-                    operation(implementation, &mut machine.devices(), config.slots())
-                });
-                let name = implementation.name();
-                assert_eq!(result, Ok(Err(Error::NotImplemented)), "{name}: {config}");
-                assert_eq!(machine.board().points(), 0);
+                assert_eq!(result, Err(Error::NotImplemented), "{config}");
             }
-        }
+            Ok(())
+        });
+        assert_eq!(result, Ok(Ok(())));
+        assert_eq!(machine.board().points(), 0);
     }
 }
 
@@ -43,7 +44,7 @@ fn assert_rejected(config: &Config, expected: Error) {
         let mut machine = machine(config);
         let result = implementation.trailers(&mut machine.devices(), config.slots());
         assert_eq!(result, Err(expected), "{name}: {config}");
-        let result = implementation.boot(&mut machine.devices(), config.slots());
+        let result = implementation.boot(&mut machine.devices(), config.slots(), &mut []);
         assert_eq!(result, Err(expected), "{name}: {config}");
     }
 }

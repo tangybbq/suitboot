@@ -36,12 +36,15 @@ pub(crate) struct Interruption {
 ///
 /// Ranges can have thousands of units. If each were chosen separately, the
 /// range as a whole would never appear to be intact, or to be complete. Those
-/// are the cases that mislead recovery.
+/// are the cases that mislead recovery. The same applies to each of several
+/// records in one erase sector, so some can be intact while others are not.
 enum Appearance {
     Old,
     New,
     /// Each part of the range is chosen separately, using these values.
     Mixed(Draw),
+    /// Mixed in one stretch of write units, and old everywhere else.
+    Hole(Draw),
 }
 
 impl Interruption {
@@ -79,7 +82,10 @@ impl Interruption {
         match self.appearance(board) {
             Appearance::Old => self.read_old(offset, unit),
             Appearance::New => Ok(()),
-            Appearance::Mixed(draw) if params.has_ecc() => {
+            Appearance::Hole(draw) if !self.is_in_hole(draw, offset, unit.len()) => {
+                self.read_old(offset, unit)
+            }
+            Appearance::Mixed(draw) | Appearance::Hole(draw) if params.has_ecc() => {
                 // The data and its ECC only agree if the unit is consistently
                 // one thing or another.
                 match (
@@ -95,7 +101,7 @@ impl Interruption {
                     _ => Err(Error::Ecc),
                 }
             }
-            Appearance::Mixed(draw) => {
+            Appearance::Mixed(draw) | Appearance::Hole(draw) => {
                 let start = (offset - self.offset) as usize;
                 for ((byte, &old), at) in unit.iter_mut().zip(&self.old[start..]).zip(offset..) {
                     let value = draw.branch(at.into()).value();
@@ -116,7 +122,7 @@ impl Interruption {
         let Some(boot) = board.varies(self.moment) else {
             return match self.point {
                 Point::Started => Appearance::Old,
-                Point::Partial => Appearance::Mixed(draw),
+                Point::Partial => Self::partial(draw),
                 Point::ApparentlyDone | Point::Finished => Appearance::New,
             };
         };
@@ -126,8 +132,31 @@ impl Interruption {
         match draw.value() % 4 {
             0 => Appearance::Old,
             1 => Appearance::New,
-            _ => Appearance::Mixed(draw),
+            _ => Self::partial(draw),
         }
+    }
+
+    /// Something between the old data and the new.
+    fn partial(draw: Draw) -> Appearance {
+        // These bits are not used to choose between the other appearances.
+        if draw.value() >> 32 & 1 == 0 {
+            Appearance::Mixed(draw)
+        } else {
+            Appearance::Hole(draw)
+        }
+    }
+
+    /// Whether a write unit is in the stretch that is damaged. It has at least
+    /// one unit, so a range of only one is always in it.
+    fn is_in_hole(&self, draw: Draw, offset: u32, unit_size: usize) -> bool {
+        // These keys are past the end of any device.
+        let choose =
+            |key: u64, count: usize| (draw.branch(u64::MAX - key).value() % count as u64) as usize;
+        let units = self.old.len() / unit_size;
+        let start = choose(0, units);
+        let len = 1 + choose(1, units - start);
+        let unit = (offset - self.offset) as usize / unit_size;
+        (start..start + len).contains(&unit)
     }
 
     fn read_old(&self, offset: u32, unit: &mut [u8]) -> Result<(), Error> {

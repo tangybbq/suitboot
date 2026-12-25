@@ -28,7 +28,7 @@ static uint32_t get_le32(const uint8_t bytes[4])
 	return value;
 }
 
-static void encode_header(uint8_t header[SB_TABLE_HEADER_SIZE], uint32_t id,
+static void encode_header(uint8_t header[SB_TABLE_HEADER_SIZE],
 			  uint32_t count)
 {
 	for (size_t i = 0; i < SB_TABLE_HEADER_SIZE; i++) {
@@ -36,19 +36,16 @@ static void encode_header(uint8_t header[SB_TABLE_HEADER_SIZE], uint32_t id,
 	}
 	header[0] = VERSION;
 	header[1] = SB_HASH_FUNCTION;
-	put_le32(&header[4], id);
 	put_le32(&header[8], count);
 }
 
 /*
- * Get the upgrade ID and the number of pages, neither of which has been
- * checked.  This is false if the header is not from this version, with this
- * hash function.
+ * Get the number of pages, which has not been checked.  This is false if the
+ * header is not from this version, with this hash function.
  */
 static bool decode_header(const uint8_t header[SB_TABLE_HEADER_SIZE],
-			  uint32_t *id, uint32_t *count)
+			  uint32_t *count)
 {
-	*id = get_le32(&header[4]);
 	*count = get_le32(&header[8]);
 	return header[0] == VERSION && header[1] == SB_HASH_FUNCTION;
 }
@@ -115,11 +112,12 @@ static enum sb_error check_hash(const struct sb_flash *flash, uint32_t offset,
 
 /*
  * Check the table at `offset`, for images of at most `most` pages, and give
- * its ID and its number of pages.
+ * its hash, which is the ID, and its number of pages.
  */
 static enum sb_error check_table(const struct sb_flash *flash,
 				 uint32_t offset, uint32_t most,
-				 const struct sb_buffer *buffer, uint32_t *id,
+				 const struct sb_buffer *buffer,
+				 uint8_t id[SB_PAGE_HASH_SIZE],
 				 uint32_t *count)
 {
 	uint8_t header[SB_TABLE_HEADER_SIZE];
@@ -128,20 +126,18 @@ static enum sb_error check_table(const struct sb_flash *flash,
 	if (error != SB_OK) {
 		return error;
 	}
-	uint8_t expected[SB_PAGE_HASH_SIZE];
 	error = sb_flash_read_unstable(flash, offset + SB_TABLE_HEADER_SIZE,
-				       expected, sizeof(expected));
+				       id, SB_PAGE_HASH_SIZE);
 	if (error != SB_OK) {
 		return error;
 	}
 
 	/* The size can only be calculated once the count is known to fit. */
-	if (!decode_header(header, id, count) || *count == 0 ||
-	    *count > most) {
+	if (!decode_header(header, count) || *count == 0 || *count > most) {
 		return SB_ERROR_INVALID_TABLE;
 	}
-	return check_hash(flash, offset, sb_table_size(*count), header,
-			  expected, buffer);
+	return check_hash(flash, offset, sb_table_size(*count), header, id,
+			  buffer);
 }
 
 enum sb_error sb_table_open(struct sb_table *table,
@@ -158,15 +154,17 @@ enum sb_error sb_table_open(struct sb_table *table,
 
 	const struct sb_slot *slot = sb_pages_upgrade_slot(&pages);
 	uint32_t offset = sb_slot_offset(slot) + sb_table_space_offset(&space);
-	uint32_t id;
+	uint8_t id[SB_PAGE_HASH_SIZE];
 	uint32_t count;
 	error = check_table(&devices[sb_slot_device(slot)], offset,
-			    sb_pages_largest_count(&pages), buffer, &id,
+			    sb_pages_largest_count(&pages), buffer, id,
 			    &count);
 	if (error == SB_OK) {
 		table->pages = pages;
 		table->offset = offset;
-		table->id = id;
+		for (size_t i = 0; i < SB_PAGE_HASH_SIZE; i++) {
+			table->id[i] = id[i];
+		}
 		table->count = count;
 	}
 	sb_pages_deinit(&pages);
@@ -180,7 +178,7 @@ void sb_table_deinit(struct sb_table *table)
 	sb_pages_deinit(&table->pages);
 }
 
-uint32_t sb_table_id(const struct sb_table *table)
+const uint8_t *sb_table_id(const struct sb_table *table)
 {
 	return table->id;
 }
@@ -404,7 +402,7 @@ static enum sb_error write_table(const struct sb_flash *devices,
 static enum sb_error replace_table(struct sb_flash *devices,
 				   const struct sb_pages *pages,
 				   const struct sb_table_space *space,
-				   uint32_t id, uint32_t count,
+				   uint32_t count,
 				   const struct sb_buffer *buffer)
 {
 	if (count == 0 || count > sb_pages_largest_count(pages)) {
@@ -423,7 +421,7 @@ static enum sb_error replace_table(struct sb_flash *devices,
 
 	uint8_t header[SB_TABLE_HEADER_SIZE];
 	uint8_t hash[SB_PAGE_HASH_SIZE];
-	encode_header(header, id, count);
+	encode_header(header, count);
 	if (error == SB_OK) {
 		error = hash_table(devices, pages, header, count, buffer,
 				   hash);
@@ -443,8 +441,8 @@ static enum sb_error replace_table(struct sb_flash *devices,
 }
 
 enum sb_error sb_table_write(struct sb_flash *devices,
-			     const struct sb_layout *layout, uint32_t id,
-			     uint32_t count, struct sb_buffer *buffer)
+			     const struct sb_layout *layout, uint32_t count,
+			     struct sb_buffer *buffer)
 {
 	struct sb_pages pages;
 	struct sb_table_space space;
@@ -452,7 +450,7 @@ enum sb_error sb_table_write(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return error;
 	}
-	error = replace_table(devices, &pages, &space, id, count, buffer);
+	error = replace_table(devices, &pages, &space, count, buffer);
 	sb_pages_deinit(&pages);
 	return error;
 }

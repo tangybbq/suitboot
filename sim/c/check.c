@@ -66,10 +66,9 @@ void sb_buffer_deinit(struct sb_buffer *);
 enum sb_error sb_table_open(struct sb_table *, const struct sb_flash *,
 			    const struct sb_layout *, struct sb_buffer *);
 void sb_table_deinit(struct sb_table *);
-uint32_t sb_table_id(const struct sb_table *);
 uint32_t sb_table_count(const struct sb_table *);
 enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
-			     uint32_t, uint32_t, struct sb_buffer *);
+			     uint32_t, struct sb_buffer *);
 enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
 		      enum sb_direction, struct sb_buffer *);
 enum sb_error sb_boot(struct sb_flash *, size_t, const struct sb_layout *);
@@ -129,6 +128,7 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_NOT_ERASED:
 	case SB_ERROR_INVALID_TABLE:
 	case SB_ERROR_PAGE_MISMATCH:
+	case SB_ERROR_UPGRADE_IN_PROGRESS:
 		return true;
 	}
 	return false;
@@ -173,6 +173,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_NOT_ERASED,
 		SB_ERROR_INVALID_TABLE,
 		SB_ERROR_PAGE_MISMATCH,
+		SB_ERROR_UPGRADE_IN_PROGRESS,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),

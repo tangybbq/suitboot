@@ -12,6 +12,12 @@
 const struct sb_pages *sb_table_pages(const struct sb_table *table);
 
 /*
+ * The ID of the upgrade that the table is for, which is the hash of the table.
+ * It has SB_PAGE_HASH_SIZE bytes.
+ */
+const uint8_t *sb_table_id(const struct sb_table *table);
+
+/*
  * Read the hash of a page of the old or the new image, which must be less
  * than the number of pages in the table.  If this fails, the contents of
  * `hash` are unspecified.

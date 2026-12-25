@@ -119,7 +119,8 @@ Recovery treats it as a page with bad contents.
 
 Every use of the unstable read is then easy to find and review, and there
 should be very few. For hash swap, they are the scan that finds how far the
-swap got, the source of an operation being redone, and the state marks.
+swap got, the source of an operation being redone, the hash table, and the
+state marks.
 After further losses, the sources of later operations may be unstable as
 well, so each one is read this way and checked against its hash.
 
