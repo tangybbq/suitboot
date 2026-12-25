@@ -49,6 +49,12 @@ This relies on global inlining (LTO) to make accessors cheap. If that is
 insufficient, it is an argument for promoting the Rust implementation, not
 for reaching into the struct.
 
+### Errors are returned
+
+A function that can fail returns its error, and the caller passes it up.
+`setjmp` and `longjmp` are not used, in the tests either. They would skip
+the deinit calls on the way out.
+
 ## Still to settle
 
 - **Enforcing privacy.** Without a heap, callers must know a type's size to
@@ -57,8 +63,8 @@ for reaching into the struct.
 - **Moves.** Rust can move a value freely. A C struct that has been
   initialized in place may not be safe to copy, so we need a rule for when
   assignment is allowed.
-- **Errors.** How C functions return errors and results, and how that
-  corresponds to `Result` in Rust.
+- **Errors.** The form of a returned error, how a result is returned along
+  with it, and how that corresponds to `Result` in Rust.
 - **Failure in deinit.** Closing a resource can fail, but Rust's `Drop`
   cannot return an error.
 - **Large buffers.** With no static data, sector and crypto buffers need an

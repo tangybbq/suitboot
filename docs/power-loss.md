@@ -116,7 +116,11 @@ suitboot's simulated flash needs to:
 - report any page still unstable when the upgrade finishes, even if it
   reads correctly
 - keep a range unstable until it has been erased by an erase that completes
-- reject a write to an unstable range
+- limit writing again without an erase, as a parameter of the device. NOR
+  generally allows the same data to be written again, often only a limited
+  number of times, including after an interrupted write. Paged flash
+  generally needs an erase first. Different data is always rejected, as is
+  any write after an interrupted erase.
 - reject a normal read of an unstable range, and allow an unstable read, as
   described above
 
@@ -145,4 +149,7 @@ separate from the code that performs the flash operations.
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
 - How read errors from ECC are reported through the flash interface.
+- Whether writing the same data again, where the device allows it, makes an
+  interrupted write stable. The simulator assumes not, until this is
+  settled.
 - What applies to memory that needs no erase, such as RRAM and MRAM.

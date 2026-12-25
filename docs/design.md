@@ -28,6 +28,11 @@ This records what has been decided and what has not. Paths starting with
   image in the primary slot is authenticated on every boot, and this is not
   a build option. A malicious change to the upgrade slot may still leave a
   device unable to boot. See [security.md](security.md).
+- **C returns errors, and never uses `longjmp`.** This includes a power
+  loss in the simulator, which is an error from the flash operation.
+- **The trailer's encoding is hidden from the simulator.** One query, the
+  same in both languages, gives the number of pages in the trailer, whether
+  the earliest can also contain image data, and at what offset.
 - **Recovery does not rely on interrupted flash.** As far as possible, a
   write or erase counts as complete only on evidence that the next one
   started. See [power-loss.md](power-loss.md).

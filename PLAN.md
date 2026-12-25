@@ -1,0 +1,170 @@
+# Development plan
+
+This covers the first step in [docs/design.md](docs/design.md): the new
+swap, with images in the MCUboot format. SUIT comes after it. Items marked
+**Decide** settle something that is open in the docs. Move each to decided
+in `docs/design.md` in the same commit.
+
+## 1. Flash simulator
+
+- [ ] **Flash interface.** This is used by the bootloader as well as the
+      simulator, so it belongs in the `no_std` core, not in the simulator.
+  - Similar to the `NorFlash` trait in `embedded-storage`, but the erase
+    and write sizes are queried instead of being constants. It should work
+    as a trait object, so one build of the tests can cover every device.
+  - Also query the erased value, and whether the part has ECC. Blank pages
+    are handled differently with ECC.
+  - `read` claims that the data is stable. `read_unstable` accepts data
+    that may be wrong, may change, or may give a read error.
+  - **Decide** the name `read_unstable`, and how it reports ECC errors. The
+    earlier name, `safe_read`, suggests that it is the one to prefer, when
+    it should be rare.
+- [ ] **Flash constraints.** Breaking one is a bug in the caller, so it
+      panics.
+  - The write size is the same as the erase size, or smaller and divides
+    it. Operations are aligned to these, and within the device.
+  - How often a write unit can be written again without an erase is a
+    parameter of the device. NOR generally allows it if the data is the
+    same, often only a limited number of times. Paged flash generally needs
+    an erase, so its limit is zero. Writing different data is always
+    rejected.
+  - A part with varying sector sizes is presented with a single erase size,
+    that of its largest sector.
+  - When the slots are on different devices, the layout requires the same
+    logical erase size for both. The write sizes may still differ.
+- [ ] **Power loss.** A counter limits how far a run gets, similar to
+      MCUboot's simflash. Each erase or write call adds four to it, one for
+      each point where it can be interrupted:
+
+  | Point | Reads as | Stable |
+  |---|---|---|
+  | started | old data | no |
+  | partial | old, new, erased and bad data mixed, or a read error | no |
+  | apparently done | new data | no |
+  | finished | new data | yes |
+
+  - The whole range of the call becomes unstable, and stays so until an
+    erase that covers it completes.
+  - The mixture comes from a seed, which is reported when a test fails.
+  - A restart operation keeps the contents and sets a new limit, so that
+    recovery can be interrupted too.
+  - There are two modes for unstable data. Either it may read differently
+    on each boot, or it keeps its first value until the upgrade finishes.
+    The first is for a single loss, the second for further losses.
+  - `read` of an unstable range panics, even if the data is correct.
+  - A query reports any range that is still unstable, for checking when the
+    upgrade finishes.
+- [ ] **Writing to an unstable range** follows the same parameter. After an
+      interrupted write, the same data may be written again, up to the
+      limit. After an interrupted erase, only an erase is allowed.
+  - **Decide** whether a repeated write that completes makes the range
+    stable. Until then it stays unstable, as `docs/power-loss.md` says.
+- [ ] **Errors after a power loss.** The operation that reaches the limit
+      returns a distinct error. Any flash operation after that, until the
+      restart, fails the test, since the code handled the error instead of
+      returning it.
+- [ ] **Errors in C** are returned, as in Rust. There is no `longjmp`.
+  - A Rust panic cannot unwind through a plain `extern "C"` function; it
+    aborts the process. For C, the simulator records the violation and
+    returns an error, and the harness panics once C has returned.
+  - A caller that retries forever never returns, so abort after some
+    number of further calls.
+- [ ] **Unit tests** for each constraint, each interruption point, both
+      modes, and operations after a power loss.
+
+## 2. Trailer
+
+- [ ] **Layout query.** One API, the same in Rust and C, is all that the
+      simulator knows about the trailer. Given a layout, it returns for
+      each slot:
+  - the number of pages in the trailer
+  - whether the earliest of them can also contain image data, and the
+    offset in that page where the image data has to end
+
+  The encoding, the hashes and the marks are hidden from the simulator. It
+  allows separately for the extra page that the swap needs in the upgrade
+  slot. The stubs can return fixed values, so the framework does not wait
+  for the encoding.
+- [ ] The hash size is one global constant. Its value can stay open until
+      the hash function is chosen.
+- [ ] **On hold: how marks are encoded**, both paged and sectored. First
+      look for something we have missed that survives several losses with
+      fewer pages. Nothing is chosen until then. Starting points:
+  - In the model, write-once marks always leave something to boot, but take
+    up to five pages. Alternating marks take three, and can fail at the
+    third loss. Find exactly which sequence fails, and what would stop it.
+  - Two pages used in turn, padded with hashes that are the same in both.
+  - Dropping "started" and "revert", which make no difference in the model
+    under the assumption about interrupted flash.
+  - On NOR, writing the same mark again instead of using several units. The
+    limit on rewrites matters, since the bootloader cannot count them
+    across resets.
+  - Try each candidate in `model/` before changing `docs/swap.md`.
+
+## 3. Simulation framework
+
+- [ ] **One suite for both implementations.** The tests use a Rust trait
+      with the bootloader's entry point, the layout query, and the
+      application's operations: request, confirm and clean up. One
+      implementation is the Rust code, and the other calls C.
+- [ ] **Device configurations.** Cover the kinds of parts in MCUboot's sim,
+      taken from the parts' own documentation:
+  - uniform 4 KB sectors, and mixed sectors up to 128 KB or more
+  - slots on two devices, including ones with different sector sizes, which
+    must either be given one logical size or be rejected
+  - slots of different sizes
+  - paged devices, where the write size equals the erase size. 512 bytes is
+    a known setup. MCUboot's `SmallPages` has 512-byte erases, but does not
+    require whole-page writes.
+  - each write size, erased value and rewrite limit, and with and without
+    ECC
+  - the smallest case: three 128 KB sectors
+- [ ] **Stubs** in Rust and C that just fail, to prove that both build and
+      are called. Mark their tests as expected to fail.
+- [ ] **Basic tests**, extended as the implementations come along:
+  - install and confirm, install and revert, then a second upgrade
+  - images of different sizes, with repeated, unchanged and blank pages
+  - a loss at every interruption point, in the bootloader and in the
+    application's operations
+  - further losses during recovery: every combination for small images, and
+    seeded samples for larger ones
+- [ ] **Checks after each run**: the right image is in the primary slot,
+      the other image is intact where it should be, nothing is left
+      unstable, and the next boot does what it should. The marks are not
+      examined.
+- [ ] **A check of the simulator itself**: a deliberately wrong swap, such
+      as one without the redo step in recovery, has to fail.
+
+## 4. Rust implementation
+
+Each part is done when the suite passes on every configuration it supports.
+
+- [ ] Hash table and operation list, treating both as hostile input. Bounds
+      are checked before any operation is attempted.
+- [ ] Install, revert and recovery, given the table and the direction.
+- [ ] State marks and the boot decision, with the application's side. This
+      waits for the encoding.
+- [ ] MCUboot image format, and authenticating the primary slot on every
+      boot. **Decide** the interface to it first, in `docs/commands.md`,
+      and which signature algorithms are supported.
+- [ ] **Decide** whether to authenticate the resulting image before writing
+      any page, as `docs/security.md` proposes. It affects recovery.
+- [ ] Tampering tests: forged tables and marks, damaged images, and changes
+      made while a swap is interrupted. Nothing unauthenticated may start.
+      The simulator does not know the encoding, so it damages bytes, or
+      replays trailers saved from earlier runs.
+- [ ] Build the core for a bare metal target, to keep it `no_std`.
+
+## 5. C implementation
+
+The same parts, in the same order, and tested by the same suite. Start each
+one soon after its Rust version works, instead of after all of the Rust.
+Problems with `docs/constrained-c.md`, or with keeping the two alike, then
+show up while they are cheap to fix.
+
+- [ ] Settle the rules that the first part needs: the form of returned
+      errors, failure in deinit, who owns large buffers, and naming.
+- [ ] Hash table and operation list.
+- [ ] Install, revert and recovery.
+- [ ] State marks and the boot decision.
+- [ ] MCUboot image format and authentication.
