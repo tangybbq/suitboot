@@ -37,7 +37,8 @@ This records what has been decided and what has not. Paths starting with
 
 This is what replaces MCUboot's trailer. [swap.md](swap.md) proposes the
 states, a trailer in each slot, and an encoding that depends on whether the
-flash is paged or sectored. It also lists its open questions. An earlier
+flash is paged or sectored. Marks are tagged with an upgrade ID, so that
+old ones need no erasing. It also lists its open questions. An earlier
 idea is to store most of the state as CBOR, possibly with updatable state
 at a fixed location. To work out:
 

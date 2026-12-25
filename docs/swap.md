@@ -68,8 +68,15 @@ page in 32 for 512-byte pages, and one in 256 for 4 KB pages.
 
 The application builds the table and writes it at the end of the upgrade
 slot, which marks the upgrade as in progress. From then on, progress is
-recovered entirely from the contents of the rest of flash. For a revert,
-the table is in the primary slot, since the upgrade slot may be erased.
+recovered from the contents of the rest of flash.
+
+A concern was that a revert would erase the table while restoring the
+upgrade slot, and so would need a copy in the primary slot. It appears that
+it does not. The only page a table could share with the image is `U[k]`,
+which a revert does not need to write, as described above. One table, in
+the upgrade slot, then serves both directions. The primary slot would be
+the worse place: both directions write `P[k-1]`, and a revert does so in
+its first real step.
 
 The table only guides recovery. It does not authenticate anything: the
 images are still verified through their SUIT manifests.
@@ -80,143 +87,233 @@ The code calculates the list of flash operations from the table. Each one
 copies a page to another, as an erase followed by one or more writes.
 
 An operation that would not change the destination is removed from the
-list. Otherwise there is no way to tell whether it has happened.
+list, so that page is not touched at all during the upgrade. Otherwise
+there is no way to tell whether the operation has happened.
 
 The list has to come out the same on every boot, so it is calculated from
 the table alone and not from what flash currently holds. The table does not
 cover the initial contents of `U[0]`, so the first operation of an install
 always stays in the list.
 
+### Blank pages
+
+On parts without ECC, if a page consists entirely of the erased value, the
+write must not be attempted. The operation is then only an erase. This does
+not apply to parts with ECC.
+
+This does not change recovery. An erase that was interrupted may read as
+blank, and so look like a finished blank page, but it is then the last
+correct destination and is redone like any other.
+
+## Assumption about interrupted flash
+
+> After a restart, a location whose erase or write was interrupted keeps
+> reading the way it first reads, until the upgrade finishes.
+
+It does not hold after that. Recovery must therefore erase and rewrite
+everything that might have been interrupted, even if it reads correctly,
+before the upgrade is complete.
+
+"Until the upgrade finishes" includes any time spent without power. For
+that reason, recovering from a single loss does not rely on this
+assumption, beyond a page reading the same way twice within one boot. It is
+used to recover from further losses.
+
 ## Recovery
 
 1. Calculate the operation list.
 2. Check each operation's destination against its expected hash, in order,
-   to find the last one that is correct.
-3. Check the source of that operation:
-   - **It is still valid.** The operation may have been only partly
-     complete, even though its destination now reads correctly. Redo it,
-     then continue.
-   - **It is not valid.** Its source is the destination of the next
-     operation, so that one had started, which proves that this one
-     completed. Continue with the next operation. Its own source has not
-     been touched.
-4. If no destination is correct, start from the first operation.
+   to find the last one that is correct before the first that is not. If
+   there is none, start from the first operation.
+3. Check the destination of the next operation:
+   - **It still holds its old contents**, or there is no next operation.
+     The last correct operation may have been only partly complete. Redo
+     it, then continue.
+   - **It holds anything else.** The next operation had started, which
+     proves that the last correct one completed. Continue with the next.
 
-So recovery is mostly a matter of finding the best source that is still
-valid.
+The test in step 3 is on the next operation's destination, not on whether
+the last operation's source is valid. These are often the same page, but
+not always. When an operation has been dropped because its page does not
+change, the operations on either side of it no longer share a page. The
+source is then valid whether or not the next operation had started.
 
 A write that nearly finished, and now reads correctly, is always the last
 correct destination, so it is always redone.
 
-An erase that had barely started is the difficult case. The page still
-reads correctly now, but may not later. Recovery uses it as a source,
-relying on this assumption:
-
-> A page that has just read correctly will read correctly again within a
-> similar timeframe.
-
-The hash is verified again as the data is used. If a page fits in RAM, it
-can be read and verified before anything is erased, and the assumption is
-not needed beyond that one read. A large sector has to be reread while it
-is copied, when its destination has already been erased.
+An erase that had barely started leaves a page that still reads correctly.
+It is used as a source, and then rewritten by its own operation. The hash
+is verified again as the data is used. If a page fits in RAM, it can be
+verified there before anything is erased.
 
 ## Why A, B, A is acceptable here
 
 [power-loss.md](power-loss.md) does not allow returning to a location
 without a specific argument. This swap does so at every step: copy A to B,
-then overwrite A. The argument for a single power loss is:
+then overwrite A. The argument is:
 
-- If A no longer reads correctly, the overwrite had started, so the copy in
-  B is complete.
-- If A still reads correctly, it is a valid source for redoing the copy.
+- If A no longer holds its old contents, the overwrite had started, so the
+  copy in B is complete.
+- If A still holds its old contents, it is a valid source for redoing the
+  copy.
 
-Either way there is a good copy, and every page that may be marginal is
-written again. A small exhaustive model of these steps agrees. It covered
-images of up to 3 pages, including repeated contents, for both install and
-revert, with an interruption at each erase and write. Every case recovered
-from one loss. Without the redo in step 3, nearly all of them failed.
+Either way there is a good copy, and every page that may be suspect is
+written again.
 
-This does not replace the simulator, or a proof. The model assumed that the
-direction and the table were read correctly.
+Under the assumption above, this also covers further losses. If A reads
+correctly it stays that way, so the copy can be redone from it any number
+of times. Without the assumption, two losses can fail: A barely starts to
+be erased, recovery erases B to redo the copy, and power is lost again. A
+may then no longer read correctly, when B does not either.
 
-### A second loss
+## State
 
-A second loss, during recovery, is not always recoverable:
+The hashes show how far a swap got. They do not show which way it was
+going, since an install and a revert pass through the same intermediate
+states. They also cannot show that the last operation completed, because
+nothing follows it. The marks supply what the hashes cannot.
 
-1. Power is lost just as A starts to be erased. A still reads correctly.
-2. Recovery redoes the copy, and starts by erasing B, the good copy.
-3. Power is lost again, just as that starts.
+This is a proposal, for an upgrade with the ID `x`:
 
-Both copies are now marginal, and there are two ways to fail. Neither may
-read correctly, so the page is lost. Or only B does, which looks like proof
-that B is complete. The swap then finishes, but leaves a page that may go
-bad later.
+| Mark | Written by | When | Needed because |
+|---|---|---|---|
+| requested | application | after the table | shows that the table is complete |
+| started | bootloader | before the first page changes | makes the request firm |
+| testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
+| confirmed | application | once it is satisfied | decides against a revert |
+| revert | bootloader | before the first revert step | makes the decision firm |
+| finished | either | after confirming, or after the last revert step | shows that nothing is left to do |
 
-This needs both losses to fall in the short time when an erase has started
-but the page still reads correctly. Ways to do better:
+"Confirmed" and "revert" are alternatives. On paged flash they share one
+page, so writing "revert" also removes an interrupted "confirmed".
 
-- **A spare page.** When both copies read correctly, recovery first copies
-  the data to a spare page, then redoes the operation from there. In the
-  model this survived two losses when all pages were different, but not
-  three, and not always when contents were repeated. It needs more work.
-- **A progress record** between the copy and the overwrite. This is the
-  general solution, but costs a page write per operation on paged flash.
+At boot, the first of these that applies decides what to do:
 
-## Marking
+1. There is no valid table, or "finished" is present: boot the primary
+   slot.
+2. "Revert" is present, or "testing" without "confirmed": write "revert",
+   run or resume the revert, write "finished", and boot.
+3. "Confirmed" is present: write it again, write "finished", and boot.
+4. "Started" or "requested" is present: write "started", run or resume the
+   install, write "testing", and boot.
+5. Otherwise the request was not completed: boot the primary slot.
 
-The hashes show how far a swap got, but not which way it was going. The
-intermediate states of an install and a revert are the same. The direction
-must therefore come from recorded state, and that state must be firm before
-the first page is changed.
+A mark found at boot may have been interrupted, which is why it is written
+again before it is acted on.
 
-Each slot has a trailer that holds its state. The states so far are:
+A test boot that loses power before the new image runs is reverted. That
+cannot be avoided with a single attempt, because the mark has to come
+before the boot.
 
-| State | Slot | Meaning |
+### Upgrade ID
+
+Each upgrade has an ID, stored in the table and in every mark. A mark
+counts only if its ID matches the table. This has two effects:
+
+- Old marks do not have to be erased. A new table makes them all stale.
+- A finished revert leaves the new image and its table where an install
+  expects them. "Finished", with the same ID, stops it from starting again.
+
+The ID must differ even when the same image is installed twice, so it
+cannot be only a hash of the image.
+
+### Cleaning up
+
+After "finished", the application may erase the upgrade slot. On paged
+flash it has to erase the table first. "Finished" is in the primary slot so
+that it survives this. If it were erased along with the table, an
+interrupted erase could leave the table readable and "finished" not, and a
+confirmed image would be reverted.
+
+### Paged encoding
+
+Each mark is one page, containing the state, the ID and a hash. Two layouts
+are possible:
+
+- **Write-once:** four pages in the upgrade slot (requested, started,
+  testing, and confirmed or revert), and one in the primary slot
+  (finished). Each is written once per upgrade, except when redone, and
+  writing one never puts another at risk.
+- **Alternating:** two pages in the upgrade slot, used in turn (requested,
+  started, testing, then confirmed or revert), and one in the primary slot.
+  Each write replaces a mark that has already been superseded.
+
+### Sectored encoding
+
+Marks are written to blank units, without an erase. The table and all the
+marks but "finished" are in the last sector of the upgrade slot, which
+neither an install nor a revert erases. "Finished" is in the last sector of
+the primary slot, which is only written by the swap before "finished" is.
+
+A unit that reads as blank may have had a write interrupted, so it cannot
+be trusted, and there is no way to tell. Skipping a unit does not help,
+since the next boot cannot tell which one was skipped. Instead:
+
+- Each mark has a fixed set of at least two units, and all of them are
+  written, in order. The mark is present if any of them is valid.
+- A write to a suspect unit is allowed to fail, or not to hold.
+- "Confirmed" and "revert" have separate units, and "revert" takes
+  precedence.
+
+If the image fills the primary slot, "finished" shares the sector of
+`P[k-1]`. Its units are erased when an install writes that sector. If that
+page does not change, the operation is dropped, and units left from earlier
+upgrades eventually fill up.
+
+## What has been checked
+
+A small exhaustive model supports the rules above. It tries an interruption
+at every erase and write, for images of one to three pages, including
+repeated and blank contents. It is not in this repository, and does not
+replace the simulator or a proof.
+
+Page swap only, with the table and direction taken as given, up to five
+losses (six for a few larger cases):
+
+| | 1 loss | 2 or more |
 |---|---|---|
-| in progress | upgrade | The table is written; install the upgrade |
-| testing | primary | The install is complete, and not yet confirmed |
-| verified | primary | The new image booted and was confirmed |
-| revert | primary | Marked instead of verified; undo the install |
+| Without the assumption | recovers | can fail |
+| With the assumption | recovers | recovers |
 
-A mark can be interrupted like any other write. If it reads one way on one
-boot and another way on the next, a swap could change direction part way
-through. Recovery has to rewrite a suspect mark before acting on it.
+Whole upgrade, including the marks, a confirm or revert, cleaning up, and a
+second upgrade, for images of one or two pages:
+
+| Encoding | Without the assumption, 1 loss | With: 1 | With: 2 | With: 3 |
+|---|---|---|---|---|
+| Paged, write-once | recovers | recovers | recovers | recovers |
+| Paged, alternating | recovers | recovers | recovers | can fail |
+| Sectored, two units per mark | recovers | recovers | not known | not known |
+
+Leaving out "started" or "revert" fails with a single loss without the
+assumption, but not with it. If the assumption were relied on for a single
+loss, they might not be needed.
+
+The model does not cover the contents of the table or marks, hash
+collisions, images of different sizes, or read errors from ECC.
 
 ## Flash types
 
-How a trailer is encoded depends on the flash.
+How the table and marks are encoded depends on the flash. Each slot has a
+trailer at its end for them.
 
 ### Paged
 
 Erase regions are relatively small, typically 512 to 4096 bytes, and writes
-are generally of an entire region.
-
-- The last `j` pages hold the hash table.
-- A pair of pages at the end could be used in turn for the state, so that
-  the previous state survives an interrupted update.
+are generally of an entire region. The last `j` pages of the upgrade slot
+hold the hash table, followed by the pages for the marks.
 
 ### Sectored
 
 Erase regions are relatively large, typically 4 KB to 128 KB, and the write
-size is much smaller, 1 to 32 bytes.
-
-- A state update writes one or more writable units, without an erase.
-- The table and state can share a sector with the end of the image. This is
-  needed for small devices, with as few as three 128 KB sectors.
-
-There may be more situations here that cannot be recovered. Copying a page
-into a shared sector erases the table and state along with it. Some of this
-is avoided by the sequence itself: install never writes `U[k]`, and a
-revert normally does not need to, so a table there survives both. In the
-primary slot, though, the first real step of a revert erases `P[k-1]`, and
-with it a table or revert mark in that sector.
+size is much smaller, 1 to 32 bytes. The table and marks can share a sector
+with the end of the image. This is needed for small devices, with as few as
+three 128 KB sectors. There may be more situations here that cannot be
+recovered.
 
 ## Open questions
 
 ### Sequencing and recovery
 
-- Is the best-source rule above sufficient in all cases, and what is the
-  best way to survive more than one loss?
 - When the two images differ in size, can the operations on pages beyond
   the smaller one be dropped?
 - What to do when flash matches no valid point in the sequence.
@@ -227,20 +324,18 @@ with it a table or revert mark in that sector.
 
 ### State
 
-- When is the table copied to the primary slot? It has to be complete
-  before the upgrade slot's copy can be lost.
-- When may the application erase the upgrade slot? A revert needs the old
-  image there, so apparently only after the new image is verified.
-- After a revert, the upgrade slot again holds the new image where an
-  install expects it. What stops the old table from starting it again?
-  In the same way, what tells a new upgrade from one that is complete?
-- What marks that the test boot was attempted? If power is lost after
-  marking "testing" but before the image runs, should that revert?
-- The order of precedence when the two trailers disagree.
-- For sectored flash, how a suspect state unit is replaced, given that it
-  may not be possible to write the same unit twice.
-- How trailers that share a sector with the image survive it being
-  rewritten, and how those bytes are left out of the page's hash.
+- Which paged encoding to use: the pages saved by alternating, against
+  surviving a third loss.
+- Whether to keep "started" and "revert", given the assumption.
+- For sectored flash, whether more units per mark are enough to survive
+  further losses, and whether writing to a suspect unit is acceptable,
+  particularly on parts with ECC.
+- What to do about "finished" units filling up when `P[k-1]` does not
+  change.
+- Where the ID comes from.
+- Whether to allow more than one test boot before reverting.
+- How bytes of a trailer that share a sector with the image are left out of
+  the page's hash.
 - Whether any of this is CBOR, as first suggested for boot state.
 
 ### Hash

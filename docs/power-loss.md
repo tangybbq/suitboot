@@ -58,8 +58,8 @@ and should be challenged as it is worked out.
 Swapping two slots in place inherently returns to locations it has already
 used, so points 4 and 5 are broken at every step of the swap. Hash swap
 does this without a record, so point 6 does not hold for it either.
-[swap.md](swap.md) gives the argument for why that is safe for a single
-loss, and where it fails for a second.
+[swap.md](swap.md) gives the argument for why that is safe, and the
+assumption it needs to survive more than one loss.
 
 Points 2 and 6 constrain how records are stored. Several records that share
 an erase sector cannot be restarted one at a time, because the erase would
@@ -73,11 +73,14 @@ is good for rejecting a torn or unwritten record. To rely on the data
 afterwards, recovery also has to rewrite it or establish it some other way.
 
 Hash swap uses hashes to work out how far a swap got, so it does read data
-that may have been interrupted. It limits the risk in two ways: the last
-operation that appears complete is redone when its source is still valid,
-and otherwise the invalid source is the evidence that it completed. It also
-assumes that data which has just read correctly will do so again within a
-similar timeframe, and verifies the hash again when the data is used.
+that may have been interrupted. It limits the risk by redoing the last
+operation that appears complete, unless there is evidence that the next one
+had started.
+
+To survive further losses, it also assumes that interrupted flash keeps
+reading the same way after a restart, until the upgrade finishes. Anything
+that might have been interrupted must still be rewritten before then. See
+[swap.md](swap.md).
 
 ## Reading unstable flash
 
@@ -107,8 +110,11 @@ suitboot's simulated flash needs to:
 - interrupt any write or erase, including those made during recovery
 - mark the affected range as unstable, so that each boot may see old, new,
   erased or mixed data, or a read error
-- optionally let it change between reads in the same boot, to test how much
-  a design depends on data reading the same way twice in a short time
+- have a mode for the assumption in swap.md, where the first value read
+  after a restart stays the same until the upgrade finishes. A single loss
+  is tested without it, and further losses with it.
+- report any page still unstable when the upgrade finishes, even if it
+  reads correctly
 - keep a range unstable until it has been erased by an erase that completes
 - reject a write to an unstable range
 - reject a normal read of an unstable range, and allow an unstable read, as
@@ -125,8 +131,8 @@ The rules above are meant to be precise enough to become such a model: a
 sequence of operations, an interruption at any point, and unstable reads
 that may return anything. The main property to prove is that, after a
 single interruption at any point, recovery ends with both images intact and
-in the intended slots, and with no page left unstable. For further
-interruptions, a model can show exactly which cases are not recoverable.
+in the intended slots, and with no page left unstable. The same should be
+shown for further interruptions under the assumption in swap.md.
 
 Keeping this possible favors a swap whose sequence of steps is simple, and
 separate from the code that performs the flash operations.
