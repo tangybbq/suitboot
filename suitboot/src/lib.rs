@@ -9,7 +9,15 @@
 
 pub mod application;
 pub mod boot;
+pub mod buffer;
 pub mod error;
 pub mod flash;
+pub mod hash;
 pub mod layout;
+mod operations;
+mod pages;
+pub mod swap;
+pub mod table;
+#[cfg(test)]
+mod test_flash;
 pub mod trailer;

@@ -2,8 +2,11 @@
 
 //! What an implementation under test provides.
 
+use suitboot::buffer::Buffer;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Layout;
+use suitboot::swap::{self, Direction};
+use suitboot::table::{self, Table};
 use suitboot::{application, boot, trailer};
 
 use crate::config::Slots;
@@ -20,6 +23,44 @@ pub trait Implementation {
     /// room for any image.
     fn trailers(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error>;
 
+    /// The size of the smallest buffer that the operations below that take one
+    /// can use.
+    fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error>;
+
+    /// Write the hash table for the images in the slots, where the larger one
+    /// has `count` pages, as the application.
+    ///
+    /// If the earliest page of the trailer can hold image data, or a page of
+    /// it holds more than the table, the pages of the trailer have to be
+    /// erased first. As the tests cannot tell, they always do that.
+    fn write_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        id: UpgradeId,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
+
+    /// Check the hash table, as the bootloader, and give its ID and its number
+    /// of pages.
+    fn check_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(UpgradeId, u32), Error>;
+
+    /// Check the hash table, and then start or resume a swap, as the
+    /// bootloader.
+    fn swap(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        direction: Direction,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
+
     /// Run the bootloader.
     fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
 
@@ -32,6 +73,9 @@ pub trait Implementation {
     /// Clean up after an upgrade, as the application.
     fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error>;
 }
+
+/// Which upgrade a table is for.
+pub type UpgradeId = u32;
 
 /// The space that the trailer takes in one slot, which is all that the tests
 /// may know about it.
@@ -79,6 +123,48 @@ impl Implementation for RustCode {
             primary: convert(trailers.primary()),
             upgrade: convert(trailers.upgrade()),
         })
+    }
+
+    fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error> {
+        Ok(Buffer::minimum_size(&Self::layout(devices, slots)?))
+    }
+
+    fn write_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        id: UpgradeId,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        let layout = Self::layout(devices, slots)?;
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        table::write(devices, &layout, id, count, &mut buffer)
+    }
+
+    fn check_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(UpgradeId, u32), Error> {
+        let layout = Self::layout(devices, slots)?;
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        let table = Table::open(devices, &layout, &mut buffer)?;
+        Ok((table.id(), table.count()))
+    }
+
+    fn swap(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        direction: Direction,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        let layout = Self::layout(devices, slots)?;
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        let table = Table::open(devices, &layout, &mut buffer)?;
+        swap::swap(devices, &table, direction, &mut buffer)
     }
 
     fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {

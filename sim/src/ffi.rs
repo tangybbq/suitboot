@@ -17,9 +17,10 @@ use std::ptr;
 
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
+use suitboot::swap::Direction;
 
 use crate::config::Slots;
-use crate::implementation::{Implementation, Trailer, Trailers};
+use crate::implementation::{Implementation, Trailer, Trailers, UpgradeId};
 
 /// The declarations from the C headers, with the same names.
 #[allow(non_camel_case_types)]
@@ -145,7 +146,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 10] = [
+const ERRORS: [Error; 15] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -156,6 +157,11 @@ const ERRORS: [Error; 10] = [
     Error::EraseSizeMismatch,
     Error::SlotOverlap,
     Error::SlotTooSmall,
+    Error::BufferTooSmall,
+    Error::PageCount,
+    Error::NotErased,
+    Error::InvalidTable,
+    Error::PageMismatch,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -172,6 +178,11 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::EraseSizeMismatch => 8,
         Error::SlotOverlap => 9,
         Error::SlotTooSmall => 10,
+        Error::BufferTooSmall => 11,
+        Error::PageCount => 12,
+        Error::NotErased => 13,
+        Error::InvalidTable => 14,
+        Error::PageMismatch => 15,
     }
 }
 
@@ -471,6 +482,46 @@ impl Implementation for CCode {
                 Ok(result)
             }
         })?
+    }
+
+    // There is no C yet for the table or the swap.
+
+    fn minimum_buffer(
+        &self,
+        _devices: &mut [&mut dyn Flash],
+        _slots: &Slots,
+    ) -> Result<u32, Error> {
+        Err(Error::NotImplemented)
+    }
+
+    fn write_table(
+        &self,
+        _devices: &mut [&mut dyn Flash],
+        _slots: &Slots,
+        _id: UpgradeId,
+        _count: u32,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
+
+    fn check_table(
+        &self,
+        _devices: &mut [&mut dyn Flash],
+        _slots: &Slots,
+        _buffer: &mut [u8],
+    ) -> Result<(UpgradeId, u32), Error> {
+        Err(Error::NotImplemented)
+    }
+
+    fn swap(
+        &self,
+        _devices: &mut [&mut dyn Flash],
+        _slots: &Slots,
+        _direction: Direction,
+        _buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        Err(Error::NotImplemented)
     }
 
     fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {

@@ -46,4 +46,21 @@ pub enum Error {
     /// The slots are too small for any image, once the trailer and the page
     /// that the swap needs are left out, or a page is too small for a mark.
     SlotTooSmall,
+
+    /// The buffer is smaller than the minimum.
+    BufferTooSmall,
+
+    /// An image has no pages, or more than the slots have room for.
+    PageCount,
+
+    /// The place for the hash table is not blank, and it cannot be erased
+    /// without losing what shares its pages.
+    NotErased,
+
+    /// There is no hash table, or it is not one that this code can use.
+    InvalidTable,
+
+    /// A page does not match its hash in the table, so it was not copied, or
+    /// the copy is wrong.
+    PageMismatch,
 }

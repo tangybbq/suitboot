@@ -3,16 +3,16 @@
 #include "suitboot/trailer.h"
 
 /*
- * All of these sizes are provisional, until the encodings are written.  They
- * have to be the same in suitboot/src/trailer.rs.
+ * The sizes of the marks are provisional, until they are written.  All of
+ * these have to be the same in suitboot/src/trailer.rs.
  */
 
 /* The hash of one page of an image. */
 #define PAGE_HASH_SIZE UINT32_C(8)
 
 /*
- * The start of the hash table: its version, the upgrade ID, the number of
- * pages, and some reserved space.
+ * The start of the hash table: its version, the hash function, the upgrade
+ * ID, the number of pages, and some reserved space.
  */
 #define TABLE_HEADER_SIZE UINT32_C(16)
 

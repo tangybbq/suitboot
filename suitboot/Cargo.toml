@@ -10,3 +10,11 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["hash-sha256"]
+# The hash of the pages of an image. Exactly one of these has to be selected.
+hash-sha256 = ["dep:sha2"]
+
+[dependencies]
+sha2 = { version = "0.11.3", default-features = false, optional = true }

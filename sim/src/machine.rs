@@ -69,19 +69,43 @@ impl Machine {
             .collect()
     }
 
-    /// Put an image in a slot, starting at `page`, as a programmer would. The
-    /// rest of its last page becomes blank.
+    /// Put an image in a slot, starting at `page`, as a programmer would.
+    ///
+    /// This only writes the units that the image covers, as the rest of its
+    /// last page may be part of the trailer. If the image ends within a unit,
+    /// the rest of that unit becomes blank.
     pub fn load(&mut self, slot: Slot, page: u32, image: &Image) {
-        let page_size = self.config.page_size();
-        let pages = image.data().len().div_ceil(page_size as usize);
-        let data = image.pages(pages).concat();
+        let start = page * self.config.page_size();
+        let flash = self.devices[slot.device()].flash_mut();
+        let mut data = image.data().to_vec();
+        let padded = data.len().next_multiple_of(flash.write_size() as usize);
+        data.resize(padded, flash.erased_value().unwrap_or(0));
         assert!(
-            page * page_size + data.len() as u32 <= slot.size(),
+            start + data.len() as u32 <= slot.size(),
             "the image does not fit"
         );
-        self.devices[slot.device()]
-            .flash_mut()
-            .load(slot.offset() + page * page_size, &data);
+        flash.load(slot.offset() + start, &data);
+    }
+
+    /// Change one byte of a slot behind the back of the code under test, by
+    /// inverting the bits that are set in `bits`.
+    pub fn corrupt(&mut self, slot: Slot, offset: u32, bits: u8) {
+        let flash = self.devices[slot.device()].flash_mut();
+        let write_size = flash.write_size();
+        let within = offset % write_size;
+        let start = slot.offset() + offset - within;
+        let mut unit = flash
+            .inspect(start, write_size)
+            .expect("the flash should be readable");
+        unit[within as usize] ^= bits;
+        flash.load(start, &unit);
+    }
+
+    /// Part of a slot, as the current boot sees it. This fails if it has bad
+    /// ECC.
+    pub fn inspect(&self, slot: Slot, offset: u32, len: u32) -> Result<Vec<u8>, Error> {
+        let flash = self.devices[slot.device()].flash();
+        flash.inspect(slot.offset() + offset, len)
     }
 
     /// Check that a slot holds an image, starting at `page`.

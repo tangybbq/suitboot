@@ -49,7 +49,11 @@ impl Case {
         let slots = *config.slots();
         let (primary, upgrade) = (slots.primary(), slots.upgrade());
         let count = self.old.len().max(self.new.len());
-        let image = |pages: &str| Image::new(config, self.image_seed, pages).truncated(self.len);
+        let image = |pages: &str| {
+            let image = Image::new(config, self.image_seed, pages).truncated(self.len);
+            // This swap copies whole pages, and ignores the trailer.
+            image.whole_pages()
+        };
         let (old, new) = (image(&self.old), image(&self.new));
 
         // Pages after the end of the shorter image are blank.
@@ -57,10 +61,10 @@ impl Case {
         let whole_old = image(&padded(&self.old));
         let whole_new = image(&padded(&self.new));
         let last_new = Image::new(config, self.image_seed, &padded(&self.new)[count - 1..]);
-        let last_new = last_new.truncated(
-            self.len
-                .saturating_sub((count as u32 - 1) * config.page_size()),
-        );
+        let last_len = self
+            .len
+            .saturating_sub((count as u32 - 1) * config.page_size());
+        let last_new = last_new.truncated(last_len).whole_pages();
         let spare = Image::new(config, self.image_seed, &self.spare.to_string());
 
         let table = Table::new(&old.pages(count), &new.pages(count));
@@ -105,13 +109,14 @@ impl Case {
     }
 }
 
-/// Every case with `count` pages in both images. Those that only differ in
-/// the names of the pages are left out, as in `model/swap_model.py`.
-fn cases(count: u32) -> Vec<Case> {
+/// Every pair of images with `count` pages, as for [`Image::new`]. Those that
+/// only differ in the names of the pages are left out, as in
+/// `model/swap_model.py`.
+pub fn image_pairs(count: u32) -> Vec<(String, String)> {
     let contents: &[u8] = if count == 2 { b"abcd-" } else { b"ab-" };
     let kinds = contents.len();
     let mut seen = HashSet::new();
-    let mut cases = Vec::new();
+    let mut pairs = Vec::new();
     for number in 0..kinds.pow(2 * count) {
         let mut names = Vec::new();
         let pages: String = (0..2 * count)
@@ -131,18 +136,27 @@ fn cases(count: u32) -> Vec<Case> {
             continue;
         }
         let (old, new) = pages.split_at(count as usize);
+        pairs.push((old.into(), new.into()));
+    }
+    pairs
+}
+
+/// Every case with `count` pages in both images.
+fn cases(count: u32) -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (old, new) in image_pairs(count) {
         for spare in ['a', 'z', '-'] {
-            let mut case = Case::new(Direction::Install, old, new);
+            let mut case = Case::new(Direction::Install, &old, &new);
             case.spare = spare;
             cases.push(case);
         }
-        cases.push(Case::new(Direction::Revert, old, new));
+        cases.push(Case::new(Direction::Revert, &old, &new));
     }
     cases
 }
 
 /// Configurations that are cheap enough for an exhaustive search.
-fn tiny() -> Vec<Config> {
+pub fn tiny() -> Vec<Config> {
     Config::all()
         .into_iter()
         .filter(|config| config.page_size() <= 32)

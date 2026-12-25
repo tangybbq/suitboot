@@ -87,6 +87,24 @@ impl Config {
         Self::single("tiny paged", 16, 16, 4, 13)
     }
 
+    /// Sectored flash with tiny pages, and the fewest of them that have room
+    /// for an image of `count` pages, which is one or two. The last page of the
+    /// image is limited, as it shares a page of the upgrade slot with the
+    /// trailer.
+    pub fn tiny_shared(count: u32) -> Self {
+        Self::single("tiny shared", 32, 8, count, count + 8)
+    }
+
+    /// The same, but the primary slot has a larger write size, and a different
+    /// erased value.
+    pub fn tiny_shared_pair(count: u32) -> Self {
+        Self::pair(
+            "tiny shared, two devices",
+            params(count * 32, 32, 16).with_erased_value(0),
+            params((count + 8) * 32, 32, 8),
+        )
+    }
+
     /// Two devices with different erase sizes, which is not supported.
     pub fn mismatched() -> Self {
         Self::pair(
@@ -229,6 +247,14 @@ impl Config {
             .erased_value()
             .or(upgrade_device.erased_value())
             .unwrap_or(0xa5)
+    }
+
+    /// The same for the upgrade slot, which only differs if the slots have
+    /// different erased values.
+    pub fn upgrade_blank_value(&self) -> u8 {
+        self.devices[self.slots.upgrade.device()]
+            .erased_value()
+            .unwrap_or(self.blank_value())
     }
 
     /// The size in bytes of the largest image that can be swapped, or zero if

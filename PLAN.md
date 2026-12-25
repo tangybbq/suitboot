@@ -132,10 +132,8 @@ in `docs/design.md` in the same commit.
     than one sector, and five for a larger one
 - [x] **Stubs** in Rust and C that just fail, to prove that both build and
       are called. Mark their tests as expected to fail.
-- [ ] **Loading images in the simulator** pads the last page with the blank
-      value of the primary slot. If the slots have different erased values,
-      that writes over the trailer. Fix it before enabling the tests of
-      whole upgrades.
+- [x] **Loading images in the simulator** writes only what the image
+      covers, so that it leaves the trailer alone.
 - [ ] **Basic tests**, extended as the implementations come along:
   - install and confirm, install and revert, then a second upgrade
   - images of different sizes, with repeated, unchanged and blank pages
@@ -159,9 +157,9 @@ in `docs/design.md` in the same commit.
 
 Each part is done when the suite passes on every configuration it supports.
 
-- [ ] Hash table and operation list, treating both as hostile input. Bounds
+- [x] Hash table and operation list, treating both as hostile input. Bounds
       are checked before any operation is attempted.
-- [ ] Install, revert and recovery, given the table and the direction.
+- [x] Install, revert and recovery, given the table and the direction.
 - [ ] State marks and the boot decision, with the application's side.
 - [ ] MCUboot image format, and authenticating the primary slot on every
       boot. **Decide** the interface to it first, in `docs/commands.md`,

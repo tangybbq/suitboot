@@ -57,6 +57,27 @@ enum sb_error {
 	 * mark.
 	 */
 	SB_ERROR_SLOT_TOO_SMALL = 10,
+
+	/* The buffer is smaller than the minimum. */
+	SB_ERROR_BUFFER_TOO_SMALL = 11,
+
+	/* An image has no pages, or more than the slots have room for. */
+	SB_ERROR_PAGE_COUNT = 12,
+
+	/*
+	 * The place for the hash table is not blank, and it cannot be erased
+	 * without losing what shares its pages.
+	 */
+	SB_ERROR_NOT_ERASED = 13,
+
+	/* There is no hash table, or it is not one that this code can use. */
+	SB_ERROR_INVALID_TABLE = 14,
+
+	/*
+	 * A page does not match its hash in the table, so it was not copied,
+	 * or the copy is wrong.
+	 */
+	SB_ERROR_PAGE_MISMATCH = 15,
 };
 
 #endif

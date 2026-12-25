@@ -3,26 +3,25 @@
 //! How much of each slot the trailer takes.
 //!
 //! This is the only thing that is public about the trailer. Its contents are
-//! described in `docs/swap.md`.
+//! described in `docs/swap.md`. The rest of the crate also gets the place of
+//! the hash table from here.
 
 use crate::error::Error;
+use crate::hash::PAGE_HASH_SIZE;
 use crate::layout::Layout;
 
-// All of these sizes are provisional, until the encodings are written. They
-// have to be the same in c/src/trailer.c.
+// The sizes of the marks are provisional, until they are written. All of
+// these have to be the same in c/src/trailer.c.
 
-/// The hash of one page of an image.
-const PAGE_HASH_SIZE: u32 = 8;
-
-/// The start of the hash table: its version, the upgrade ID, the number of
-/// pages, and some reserved space.
-const TABLE_HEADER_SIZE: u32 = 16;
+/// The start of the hash table: its version, the hash function, the upgrade
+/// ID, the number of pages, and some reserved space.
+pub(crate) const TABLE_HEADER_SIZE: u32 = 16;
 
 /// The hash that covers the header and every entry of the table.
-const TABLE_HASH_SIZE: u32 = 8;
+pub(crate) const TABLE_HASH_SIZE: u32 = PAGE_HASH_SIZE as u32;
 
 /// What the table has for each page: a hash for each of the two images.
-const TABLE_ENTRY_SIZE: u32 = 2 * PAGE_HASH_SIZE;
+pub(crate) const TABLE_ENTRY_SIZE: u32 = 2 * PAGE_HASH_SIZE as u32;
 
 /// A mark: its state, the upgrade ID, and a hash.
 const MARK_SIZE: u32 = 16;
@@ -35,7 +34,7 @@ const MARK_PAGES: u32 = 2;
 const MARK_UNITS: u32 = 6 * 2;
 
 /// The size of the hash table for images of `count` pages.
-fn table_size(count: u32) -> u32 {
+pub(crate) fn table_size(count: u32) -> u32 {
     TABLE_HEADER_SIZE + TABLE_HASH_SIZE + count * TABLE_ENTRY_SIZE
 }
 
@@ -100,8 +99,76 @@ impl Trailer {
         }
     }
 
-    /// The trailer of an upgrade slot that is paged, or needs no erase. The
-    /// table and the marks have pages of their own.
+    /// The number of pages that the trailer takes, which are the last ones in
+    /// the slot. This is zero if the slot has no trailer.
+    pub fn pages(&self) -> u32 {
+        self.pages
+    }
+
+    /// Where image data has to end in the earliest of the pages, as an
+    /// offset in that page, or `None` if the page cannot hold image data.
+    pub fn image_end(&self) -> Option<u32> {
+        self.image_end
+    }
+}
+
+/// The space in the upgrade slot that is set aside for the hash table.
+///
+/// It has room for the table of the largest image. The table is always at its
+/// start, so it can be found before the number of pages is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TableSpace {
+    offset: u32,
+    size: u32,
+    own_pages: bool,
+}
+
+impl TableSpace {
+    /// Where the table starts in the upgrade slot.
+    pub(crate) fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// The size of the space, which is in whole pages if it has pages of its
+    /// own, and in whole write units if not.
+    pub(crate) fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// Whether it has pages of its own. If not, the marks are in the last of
+    /// its pages, and the end of an image can be in the first.
+    pub(crate) fn has_own_pages(&self) -> bool {
+        self.own_pages
+    }
+}
+
+/// The trailers of both slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trailers {
+    primary: Trailer,
+    upgrade: Trailer,
+    largest_count: u32,
+    table: TableSpace,
+}
+
+impl Trailers {
+    /// Find the space that the trailers take in `layout`. They have room for
+    /// the largest image that can be swapped, and this fails with
+    /// [`Error::SlotTooSmall`] if there is none.
+    pub fn new(layout: &Layout) -> Result<Self, Error> {
+        // Only the upgrade slot has a trailer, so its device decides on the
+        // encoding.
+        let paged =
+            !layout.upgrade_needs_erase() || layout.upgrade_write_size() == layout.page_size();
+        if paged {
+            Self::paged(layout)
+        } else {
+            Self::sectored(layout)
+        }
+    }
+
+    /// The trailers if the upgrade slot is paged, or needs no erase. The table
+    /// and the marks have pages of their own.
     fn paged(layout: &Layout) -> Result<Self, Error> {
         let page_size = layout.page_size();
         if page_size < MARK_SIZE {
@@ -111,13 +178,23 @@ impl Trailer {
         let fixed = u64::from(1 + MARK_PAGES) * u64::from(page_size);
         let count = largest_count(layout, fixed)?;
 
-        let pages = table_size(count).div_ceil(page_size) + MARK_PAGES;
-        Ok(Self::separate(layout, count, pages))
+        let table_pages = table_size(count).div_ceil(page_size);
+        let pages = table_pages + MARK_PAGES;
+        Ok(Trailers {
+            primary: Trailer::empty(),
+            upgrade: Trailer::separate(layout, count, pages),
+            largest_count: count,
+            table: TableSpace {
+                offset: layout.upgrade().size() - pages * page_size,
+                size: table_pages * page_size,
+                own_pages: true,
+            },
+        })
     }
 
-    /// The trailer of an upgrade slot that is sectored. The marks are at the
-    /// very end, and the table is just before them. The image can use the
-    /// rest of the page where the table starts.
+    /// The trailers if the upgrade slot is sectored. The marks are at the very
+    /// end, and the table is just before them. The image can use the rest of
+    /// the page where the table starts.
     fn sectored(layout: &Layout) -> Result<Self, Error> {
         let size = layout.upgrade().size();
         let page_size = layout.page_size();
@@ -134,53 +211,35 @@ impl Trailer {
         let page = start / page_size;
         let pages = size / page_size - page;
         // The image starts at page 1, so `count` is also its last page.
-        if page != count {
-            return Ok(Self::separate(layout, count, pages));
-        }
-        Ok(Trailer {
-            pages,
-            image_end: Some(start % page_size),
-        })
-    }
-
-    /// The number of pages that the trailer takes, which are the last ones in
-    /// the slot. This is zero if the slot has no trailer.
-    pub fn pages(&self) -> u32 {
-        self.pages
-    }
-
-    /// Where image data has to end in the earliest of the pages, as an
-    /// offset in that page, or `None` if the page cannot hold image data.
-    pub fn image_end(&self) -> Option<u32> {
-        self.image_end
-    }
-}
-
-/// The trailers of both slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Trailers {
-    primary: Trailer,
-    upgrade: Trailer,
-}
-
-impl Trailers {
-    /// Find the space that the trailers take in `layout`. They have room for
-    /// the largest image that can be swapped, and this fails with
-    /// [`Error::SlotTooSmall`] if there is none.
-    pub fn new(layout: &Layout) -> Result<Self, Error> {
-        // Only the upgrade slot has a trailer, so its device decides on the
-        // encoding.
-        let paged =
-            !layout.upgrade_needs_erase() || layout.upgrade_write_size() == layout.page_size();
-        let upgrade = if paged {
-            Trailer::paged(layout)?
+        let upgrade = if page == count {
+            Trailer {
+                pages,
+                image_end: Some(start % page_size),
+            }
         } else {
-            Trailer::sectored(layout)?
+            Trailer::separate(layout, count, pages)
         };
         Ok(Trailers {
             primary: Trailer::empty(),
             upgrade,
+            largest_count: count,
+            table: TableSpace {
+                offset: start,
+                size: table,
+                own_pages: false,
+            },
         })
+    }
+
+    /// How many pages the largest image has, including one that it only uses
+    /// part of.
+    pub(crate) fn largest_count(&self) -> u32 {
+        self.largest_count
+    }
+
+    /// The space for the hash table.
+    pub(crate) fn table(&self) -> &TableSpace {
+        &self.table
     }
 
     /// The trailer in the primary slot, which is always empty.
@@ -361,6 +420,22 @@ mod tests {
             let page_size = u64::from(self.upgrade.page_size);
             assert!(!self.fits(largest + page_size), "{self:?}: {trailers:?}");
 
+            // The table has the space between the image and the marks.
+            let table = trailers.table();
+            let count = trailers.largest_count();
+            assert_eq!(u64::from(count), largest.div_ceil(page_size), "{self:?}");
+            assert!(table.size() >= table_size(count), "{self:?}: {trailers:?}");
+            let mark = if self.is_paged() {
+                2 * page_size
+            } else {
+                12 * 16u64.next_multiple_of(u64::from(self.upgrade.write_size))
+            };
+            let end = u64::from(table.offset()) + u64::from(table.size());
+            assert_eq!(end + mark, u64::from(self.upgrade.size), "{self:?}");
+            assert!(u64::from(table.offset()) >= page_size + largest, "{self:?}");
+            assert!(u64::from(table.offset()).is_multiple_of(step), "{self:?}");
+            assert_eq!(table.has_own_pages(), self.is_paged());
+
             // The trailer fits in what it takes. If the primary slot is the
             // limit, it also takes no more pages than it needs. If not, that
             // was checked above, as there would be room for a larger image.
@@ -382,11 +457,9 @@ mod tests {
 
     /// Check a result that was worked out by hand.
     fn assert_case(case: Case, pages: u32, image_end: Option<u32>, largest: u32) {
-        let expected = Trailers {
-            primary: Trailer::empty(),
-            upgrade: Trailer { pages, image_end },
-        };
-        assert_eq!(case.trailers(), Ok(expected), "{case:?}");
+        let trailers = case.trailers().unwrap();
+        let expected = Trailer { pages, image_end };
+        assert_eq!(*trailers.upgrade(), expected, "{case:?}");
         assert_eq!(case.check(), u64::from(largest), "{case:?}");
     }
 

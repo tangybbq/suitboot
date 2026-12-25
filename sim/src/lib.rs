@@ -21,7 +21,7 @@ mod trace;
 pub use config::{Config, Slots};
 pub use ffi::{CCode, through_c};
 pub use image::{Image, random_pages};
-pub use implementation::{Implementation, RustCode, Trailer, Trailers};
+pub use implementation::{Implementation, RustCode, Trailer, Trailers, UpgradeId};
 pub use machine::Machine;
 pub use rng::Rng;
 pub use search::{Failure, Scenario, Search, Stats, Step, WithinPage};

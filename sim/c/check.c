@@ -97,6 +97,11 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_ERASE_SIZE_MISMATCH:
 	case SB_ERROR_SLOT_OVERLAP:
 	case SB_ERROR_SLOT_TOO_SMALL:
+	case SB_ERROR_BUFFER_TOO_SMALL:
+	case SB_ERROR_PAGE_COUNT:
+	case SB_ERROR_NOT_ERASED:
+	case SB_ERROR_INVALID_TABLE:
+	case SB_ERROR_PAGE_MISMATCH:
 		return true;
 	}
 	return false;
@@ -125,6 +130,11 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_ERASE_SIZE_MISMATCH,
 		SB_ERROR_SLOT_OVERLAP,
 		SB_ERROR_SLOT_TOO_SMALL,
+		SB_ERROR_BUFFER_TOO_SMALL,
+		SB_ERROR_PAGE_COUNT,
+		SB_ERROR_NOT_ERASED,
+		SB_ERROR_INVALID_TABLE,
+		SB_ERROR_PAGE_MISMATCH,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),

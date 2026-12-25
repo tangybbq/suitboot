@@ -14,7 +14,9 @@ const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// character for each one. The same letter always stands for the same
 /// contents, so it can be used again for a page that is repeated, or in two
 /// images for a page that they share. A `-` is a page that is blank, or that has
-/// one value throughout if the devices need no erase.
+/// one value throughout if the devices need no erase. If the slots have
+/// different erased values, that is blank in the primary slot, and a `_` is
+/// blank in the upgrade slot. Otherwise the two are the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     data: Vec<u8>,
@@ -28,14 +30,19 @@ impl Image {
     ///
     /// # Panics
     ///
-    /// If `pages` has anything but letters and `-`.
+    /// If `pages` has anything but letters, `-` and `_`.
     pub fn new(config: &Config, seed: u64, pages: &str) -> Self {
         let page_size = config.page_size() as usize;
         let blank = config.blank_value();
         let mut data = Vec::with_capacity(pages.len() * page_size);
         for page in pages.bytes() {
-            if page == b'-' {
-                data.resize(data.len() + page_size, blank);
+            let uniform = match page {
+                b'-' => Some(blank),
+                b'_' => Some(config.upgrade_blank_value()),
+                _ => None,
+            };
+            if let Some(value) = uniform {
+                data.resize(data.len() + page_size, value);
                 continue;
             }
             assert!(page.is_ascii_alphabetic(), "bad page in {pages:?}");
@@ -54,6 +61,13 @@ impl Image {
     /// page incomplete.
     pub fn truncated(mut self, len: u32) -> Self {
         self.data.truncate(len as usize);
+        self
+    }
+
+    /// Extend the image to a whole number of pages, with blank data.
+    pub fn whole_pages(mut self) -> Self {
+        let len = self.data.len().next_multiple_of(self.page_size);
+        self.data.resize(len, self.blank);
         self
     }
 
@@ -83,7 +97,7 @@ pub fn random_pages(rng: &mut Rng, old: usize, new: usize) -> (String, String) {
         // Where this page would be in the old image, if it is unchanged.
         let unchanged = index.checked_sub(old).and_then(|index| first.get(index));
         let page = match (rng.below(6), unchanged) {
-            (0, _) => b'-',
+            (0, _) => b"-_"[rng.below(2)],
             (1, _) if !used.is_empty() => used[rng.below(used.len())],
             (2, Some(&page)) => page,
             _ => {

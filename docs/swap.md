@@ -114,11 +114,11 @@ the upgrade slot, then serves both directions. The primary slot would be
 the worse place: both directions write `P[k-1]`, and a revert does so in
 its first real step.
 
-The table starts with a header: the version of its format, the upgrade ID
-and the number of pages. A hash covers the header and every entry, and
-nothing in the table is used unless it matches. The version is there
-because the application writes the table and the bootloader reads it, and
-they may not be updated together.
+The table starts with a header: the version of its format, the hash
+function, the upgrade ID and the number of pages. A hash covers the header
+and every entry, and nothing in the table is used unless it matches. The
+version is there because the application writes the table and the bootloader
+reads it, and they may not be updated together.
 
 A matching hash does not prove that the table was completely written. The
 "requested" mark does, since it is only written afterwards. If the
@@ -349,15 +349,25 @@ The table and all the marks are in the last sector of the upgrade slot,
 which neither an install nor a revert erases, or in the last few if the
 table is large. The primary slot has no trailer.
 
-The marks are at the very end, and the table is just before them. The image
-can use the rest of the sector, up to the last write unit before the table.
-That limit is worked out for the largest image that fits, since the table
-grows with the image. The page that shares the sector is hashed and copied
-only up to the limit, in both slots.
+The marks are at the very end, and the space for the table is just before
+them. It has room for the table of the largest image that fits, since the
+table grows with the image. The table is at the start of that space, so
+that it can be found before the number of pages is known. The image can use
+the rest of the sector, up to the last write unit before the space.
+
+In the page that shares the sector, and the one it is swapped with in the
+primary slot, only the part up to this limit is read or copied. A hash
+still covers a whole page: the part past the limit counts as erased, with
+the erased value of the upgrade slot. Hashing only the part that is used
+would be wrong. The last page of the old image is copied over a page of the
+new one that is used in full. If that page happened to start with the same
+data, the copy would look complete before it had started, and recovery
+would not redo the one before it. The simulator finds this with a single
+loss. The model does not cover limited pages.
 
 The limit is a multiple of the write size of the upgrade device. If the
 primary slot is on a device with a larger one, the end of that copy is
-padded to a whole write unit. The padding is not part of the hash.
+padded to a whole write unit.
 
 Marks are written to blank units, without an erase:
 
