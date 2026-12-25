@@ -20,6 +20,41 @@ point:
 - **Recovering from further losses**, during recovery itself, is highly
   desired.
 
+## What it survives
+
+This is what the design handles. It is what the implementations are tested
+against, and more than this is not a goal.
+
+| Situation | Paged, or no erase | Sectored |
+|---|---|---|
+| One loss, at any point | survives | survives |
+| More losses, if interrupted flash keeps reading the same way | any number | two |
+| More losses, if it does not | not guaranteed | not guaranteed |
+
+"Survives" means that the upgrade ends with the right image in the primary
+slot, and that nothing which might have been interrupted is left there. It
+covers the whole upgrade: the request, the install, confirming or
+reverting, and cleaning up.
+
+- **What counts as a loss.** A reset between operations damages nothing,
+  and does not count. The exception is a reset after a page is erased and
+  before it is written, while other flash is unstable.
+- **Interrupted flash that keeps reading the same way** is the
+  [assumption](#assumption-about-interrupted-flash) below. It is only
+  needed until the upgrade finishes.
+- **Repeated writes.** On sectored flash, a write that is interrupted has
+  to complete when it is repeated. Interrupting the same write again may
+  exceed what the device allows, which cannot be detected.
+- **A test boot that loses power** before the image is confirmed is
+  reverted. This is intended.
+- **Losing data is not the same as running it.** Past these limits a device
+  may be left unable to boot, but the image is still authenticated before
+  it is started. See [security.md](security.md).
+
+These results come from a model of small images, described in [What has
+been checked](#what-has-been-checked). The implementations have yet to
+confirm them.
+
 ## Sequence
 
 `k` is the number of pages in whichever image is larger. The primary slot

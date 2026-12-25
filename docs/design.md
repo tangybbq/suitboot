@@ -48,8 +48,8 @@ This records what has been decided and what has not. Paths starting with
   [swap.md](swap.md).
 - **On sectored flash, the table and the marks are at the end of the
   upgrade slot**, and can share a sector with the end of the image. Each
-  mark has two units. Cleaning up first writes a "closed" mark to `U[0]`, which
-  costs one more erase for each upgrade. See [swap.md](swap.md).
+  mark has two units. Cleaning up first writes a "closed" mark to `U[0]`,
+  which costs one more erase for each upgrade. See [swap.md](swap.md).
 - **The primary slot has no trailer**, on any kind of memory.
 - **An interrupted write can be repeated**, where the device allows the
   same data to be written again. It is stable once the repeat completes.
@@ -60,6 +60,7 @@ This records what has been decided and what has not. Paths starting with
   may be `0x00` as well as `0xff`, so code always has to query it.
 - **A single power loss at any point is recoverable.** Recovering from
   further losses during recovery is highly desired, but not required.
+  [swap.md](swap.md#what-it-survives) lists what the design handles.
 - **Swap-offset is the only swap algorithm.** MCUboot is the reference for
   the algorithm, not for its implementation. The others survive there
   because swap-offset lacks some of their capabilities. suitboot fixes
