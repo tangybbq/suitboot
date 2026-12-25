@@ -43,8 +43,9 @@ in `docs/design.md` in the same commit.
   | apparently done | new data | no |
   | finished | new data | yes |
 
-  - The whole range of the call becomes unstable, and stays so until an
-    erase that covers it completes.
+  - The whole range of the call becomes unstable. It stays so until an
+    erase that covers it completes or, where the device allows it, an
+    interrupted write is repeated and completes.
   - The mixture comes from a seed, which is reported when a test fails.
   - A restart operation keeps the contents and sets a new limit, so that
     recovery can be interrupted too.
@@ -57,8 +58,11 @@ in `docs/design.md` in the same commit.
 - [ ] **Writing to an unstable range** follows the same parameter. After an
       interrupted write, the same data may be written again, up to the
       limit. After an interrupted erase, only an erase is allowed.
-  - **Decide** whether a repeated write that completes makes the range
-    stable. Until then it stays unstable, as `docs/power-loss.md` says.
+  - Once the repeated write completes, the range is stable.
+  - Repeated losses can push a unit past its limit, which the code has no
+    way to detect. Runs with several losses must avoid this, by not
+    interrupting a write once its unit has no rewrites left. Going past the
+    limit for any other reason is still a failure.
 - [ ] **Errors after a power loss.** The operation that reaches the limit
       returns a distinct error. Any flash operation after that, until the
       restart, fails the test, since the code handled the error instead of
@@ -96,9 +100,10 @@ in `docs/design.md` in the same commit.
   - Two pages used in turn, padded with hashes that are the same in both.
   - Dropping "started" and "revert", which make no difference in the model
     under the assumption about interrupted flash.
-  - On NOR, writing the same mark again instead of using several units. The
-    limit on rewrites matters, since the bootloader cannot count them
-    across resets.
+  - On NOR, writing the same mark again until it completes, instead of
+    using several units. The number of losses survived is then bounded by
+    the device's limit on rewrites. Parts with a limit of zero still need
+    something else.
   - Try each candidate in `model/` before changing `docs/swap.md`.
 
 ## 3. Simulation framework

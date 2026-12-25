@@ -36,6 +36,10 @@ This records what has been decided and what has not. Paths starting with
 - **Recovery does not rely on interrupted flash.** As far as possible, a
   write or erase counts as complete only on evidence that the next one
   started. See [power-loss.md](power-loss.md).
+- **An interrupted write can be repeated**, where the device allows the
+  same data to be written again. It is stable once the repeat completes.
+  Exceeding the device's limit through repeated losses cannot be detected,
+  and is an accepted limitation. See [power-loss.md](power-loss.md).
 - **A single power loss at any point is recoverable.** Recovering from
   further losses during recovery is highly desired, but not required.
 - **Swap-offset is the only swap algorithm.** MCUboot is the reference for

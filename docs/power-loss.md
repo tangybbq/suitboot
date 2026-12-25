@@ -35,7 +35,9 @@ and should be challenged as it is worked out.
 2. **Erase and write are usually one operation.** Recovery treats erasing a
    location and writing its new contents as a unit. If any part of it was
    interrupted, the whole unit is restarted from the erase. This also means
-   that flash that merely reads as erased is never trusted.
+   that flash that merely reads as erased is never trusted. The exception
+   is an interrupted write on flash that can be written again, described
+   [below](#writing-again-without-an-erase).
 3. **Recovery usually redoes the previous operation.** The evidence that an
    operation completed is the start of the next, which may itself be the
    one that was interrupted. That evidence may be seen on one boot and not
@@ -63,7 +65,19 @@ assumption it needs to survive more than one loss.
 
 Points 2 and 6 constrain how records are stored. Several records that share
 an erase sector cannot be restarted one at a time, because the erase would
-destroy the earlier ones.
+destroy the earlier ones, unless the flash allows them to be written again.
+
+## Writing again without an erase
+
+NOR flash generally allows the same data to be written again without an
+erase, though often only a limited number of times. After an interrupted
+write, writing the same data again makes it stable, once that write
+completes. This does not help after an interrupted erase, which has to be
+erased again. Paged flash generally does not allow it at all.
+
+The code cannot detect how many times a location has been written. If the
+same write is interrupted repeatedly, it can exceed the device's limit.
+This is an accepted limitation, and it only arises with several losses.
 
 ## Hashes
 
@@ -115,12 +129,15 @@ suitboot's simulated flash needs to:
   is tested without it, and further losses with it.
 - report any page still unstable when the upgrade finishes, even if it
   reads correctly
-- keep a range unstable until it has been erased by an erase that completes
+- keep a range unstable until an erase of it completes, or until an
+  interrupted write of it is repeated and completes
 - limit writing again without an erase, as a parameter of the device. NOR
   generally allows the same data to be written again, often only a limited
   number of times, including after an interrupted write. Paged flash
   generally needs an erase first. Different data is always rejected, as is
   any write after an interrupted erase.
+- avoid exceeding that limit through repeated interruptions, when testing
+  several losses, since the code cannot detect it
 - reject a normal read of an unstable range, and allow an unstable read, as
   described above
 
@@ -149,7 +166,4 @@ separate from the code that performs the flash operations.
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
 - How read errors from ECC are reported through the flash interface.
-- Whether writing the same data again, where the device allows it, makes an
-  interrupted write stable. The simulator assumes not, until this is
-  settled.
 - What applies to memory that needs no erase, such as RRAM and MRAM.
