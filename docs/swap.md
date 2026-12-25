@@ -117,8 +117,8 @@ its first real step.
 The table starts with a header: the version of its format, the hash
 function, the upgrade ID and the number of pages. A hash covers the header
 and every entry, and nothing in the table is used unless it matches. The
-version is there because the application writes the table and the bootloader
-reads it, and they may not be updated together.
+version is there because the application writes the table and the
+bootloader reads it, and they may not be updated together.
 
 A matching hash does not prove that the table was completely written. The
 "requested" mark does, since it is only written afterwards. If the

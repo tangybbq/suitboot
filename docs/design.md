@@ -53,6 +53,10 @@ This records what has been decided and what has not. Paths starting with
 - **The primary slot has no trailer**, on any kind of memory.
 - **The page hash is chosen at compile time**, starting with SHA-256, which
   is needed for images anyway.
+- **The C implementation uses the PSA Crypto API**, for hashes as well as
+  signatures. This makes its size easier to compare with MCUboot, and
+  reducing it can come later. The switch is made when signature checking is
+  added. Until then, C has a small SHA-256 of its own.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).
