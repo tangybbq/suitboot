@@ -16,9 +16,8 @@ in `docs/design.md` in the same commit.
     are handled differently with ECC.
   - `read` claims that the data is stable. `read_unstable` accepts data
     that may be wrong, may change, or may give a read error.
-  - **Decide** the name `read_unstable`, and how it reports ECC errors. The
-    earlier name, `safe_read`, suggests that it is the one to prefer, when
-    it should be rare.
+  - An ECC failure is its own error, separate from a power loss. Recovery
+    treats it as a bad page, but always passes a power loss up.
 - [ ] **Flash constraints.** Breaking one is a bug in the caller, so it
       panics.
   - The write size is the same as the erase size, or smaller and divides
@@ -26,7 +25,9 @@ in `docs/design.md` in the same commit.
   - How often a write unit can be written again without an erase is a
     parameter of the device. NOR generally allows it if the data is the
     same, often only a limited number of times. Paged flash generally needs
-    an erase, so its limit is zero. Writing different data is always
+    an erase. The limits are rarely documented and cannot be tested, so
+    assume one for all devices that are not paged, and zero for paged ones.
+    Writing different data is always
     rejected.
   - A part with varying sector sizes is presented with a single erase size,
     that of its largest sector.
@@ -61,7 +62,8 @@ in `docs/design.md` in the same commit.
   - Once the repeated write completes, the range is stable.
   - Repeated losses can push a unit past its limit, which the code has no
     way to detect. Runs with several losses must avoid this, by not
-    interrupting a write once its unit has no rewrites left. Going past the
+    interrupting a write once its unit has no rewrites left. This assumes
+    that a device makes some progress between losses. Going past the
     limit for any other reason is still a failure.
 - [ ] **Errors after a power loss.** The operation that reaches the limit
       returns a distinct error. Any flash operation after that, until the
@@ -73,6 +75,8 @@ in `docs/design.md` in the same commit.
     returns an error, and the harness panics once C has returned.
   - A caller that retries forever never returns, so abort after some
     number of further calls.
+- [ ] **ECC behavior** is also poorly documented, but can be tested on
+      hardware. Start with generic devices, and refine them from results.
 - [ ] **Unit tests** for each constraint, each interruption point, both
       modes, and operations after a power loss.
 

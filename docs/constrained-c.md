@@ -55,6 +55,10 @@ A function that can fail returns its error, and the caller passes it up.
 `setjmp` and `longjmp` are not used, in the tests either. They would skip
 the deinit calls on the way out.
 
+The error is an enum with zero for success, and is the function's return
+value. Any result goes through an out-parameter. The values correspond one
+to one to the variants of the error type in Rust.
+
 ## Still to settle
 
 - **Enforcing privacy.** Without a heap, callers must know a type's size to
@@ -63,8 +67,6 @@ the deinit calls on the way out.
 - **Moves.** Rust can move a value freely. A C struct that has been
   initialized in place may not be safe to copy, so we need a rule for when
   assignment is allowed.
-- **Errors.** The form of a returned error, how a result is returned along
-  with it, and how that corresponds to `Result` in Rust.
 - **Failure in deinit.** Closing a resource can fail, but Rust's `Drop`
   cannot return an error.
 - **Large buffers.** With no static data, sector and crypto buffers need an

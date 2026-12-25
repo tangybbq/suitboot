@@ -79,6 +79,11 @@ The code cannot detect how many times a location has been written. If the
 same write is interrupted repeatedly, it can exceed the device's limit.
 This is an accepted limitation, and it only arises with several losses.
 
+The limits are rarely documented, and cannot be found by testing. We assume
+that flash that is not paged allows one repeat, and that paged flash allows
+none. We also assume that a device makes some progress between losses, so
+that the same write is not interrupted over and over.
+
 ## Hashes
 
 A matching hash shows that the data read correctly this time. It does not
@@ -105,8 +110,12 @@ normal one, in both C and Rust:
 - **Normal read.** The caller claims that the data is stable. The simulator
   rejects it, failing the test, if any of the range is unstable. This
   applies even if the data happens to read correctly.
-- **Unstable read.** The caller accepts that the data may be wrong, may
-  differ next time, or may give a read error. The simulator allows it.
+- **Unstable read**, called `read_unstable`. The caller accepts that the
+  data may be wrong, may differ next time, or may give a read error. The
+  simulator allows it.
+
+An ECC failure is reported as its own error, separate from a power loss.
+Recovery treats it as a page with bad contents.
 
 Every use of the unstable read is then easy to find and review, and there
 should be very few. For hash swap, they are the scan that finds how far the
@@ -162,8 +171,6 @@ separate from the code that performs the flash operations.
 
 - How the state marks are laid out, so that an interrupted one can be
   redone without losing the previous state. See [swap.md](swap.md).
-- The name of the unstable read, and what it returns.
 - Whether to use formal verification, with which tool, and how the model is
   tied to the C and Rust code.
-- How read errors from ECC are reported through the flash interface.
 - What applies to memory that needs no erase, such as RRAM and MRAM.
