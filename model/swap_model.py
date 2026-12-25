@@ -24,7 +24,8 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-BLANK = "-"     # erased; also the contents of a blank page
+BLANK = "-"     # erased; also the contents of a blank page.  Without an
+                # erase, this is a value like any other.
 BAD = "#"       # reads as neither valid nor blank
 
 
@@ -57,12 +58,19 @@ class Config:
     # until the upgrade finishes.  Otherwise it may change at every boot.
     assume: bool = False
     units: int = 2                  # units per mark, sectored only
+    # Memory such as MRAM, where an erase does nothing and a write replaces
+    # whatever was there.  Each mark is overwritten, as on paged flash.
+    no_erase: bool = False
     # Also fail if a valid but wrong image is booted: a confirmed image is
     # reverted, a reverted one comes back, or a request is ignored.
     # Otherwise, only fail if there is nothing valid to boot.
     outcomes: bool = True
     # Rules left out, to show that they are needed.
     without: frozenset = field(default_factory=frozenset)
+
+    def __post_init__(self):
+        if self.no_erase and self.sectored:
+            raise ValueError("sectored marks need an erase")
 
     @property
     def sectored(self):
@@ -131,9 +139,32 @@ class Boot:
 
     def replace(self, locs, loc, value):
         """Erase, then write one cell: a single operation."""
+        if self.cfg.no_erase:
+            assert locs == [loc]
+            if value != BLANK or "write-blank" not in self.cfg.without:
+                self.overwrite(loc, value)
+            return
         self.erase(locs)
         if value != BLANK:          # a blank page is never written
             self.write(loc, value, continued=True)
+
+    def overwrite(self, loc, value):
+        """Write to memory that needs no erase, whatever it holds."""
+        self.cut(0)
+        old = self.cells[loc].values
+        if self.cfg.assume:
+            if len(old) == 1:
+                old = frozenset({self.read(loc)})
+            for values in (frozenset({value}), frozenset({BAD}), old):
+                if str(value).startswith(("confirmed", "finished")) \
+                        and value in values:
+                    # Not rewritten, so these outlive the assumption.
+                    values |= {BAD}
+                self.cut(1, {**self.cells, loc: Cell(values, True)})
+        else:
+            self.cut(1, {**self.cells,
+                         loc: Cell(old | {value, BAD}, True)})
+        self.set(loc, firm(value))
 
     def write(self, loc, value, continued=False):
         """Write to a cell that should be blank."""
@@ -407,8 +438,12 @@ class Upgrade:
             run.outcome = "confirmed"
             self.mark(run, "finished")
         elif choice == "clean up" and finished:
-            run.erase([last, self.table] + self.beside_table
-                      if self.cfg.sectored else [self.table])
+            if self.cfg.no_erase:
+                # Erasing would leave the table valid.
+                run.overwrite(self.table, BLANK)
+            else:
+                run.erase([last, self.table] + self.beside_table
+                          if self.cfg.sectored else [self.table])
         elif choice == "request" and not table \
                 and run.outcome in (None, "reverted") \
                 and run.read(self.count) < UPGRADES:
@@ -479,13 +514,14 @@ class Check:
                     yield check_upgrade, (self.cfg, old, new, self.limit)
 
 
-def without(*rules, encoding="write-once", assume=False, outcomes=True):
-    return Config(encoding, assume, outcomes=outcomes,
+def without(*rules, encoding="write-once", assume=False, outcomes=True,
+            no_erase=False):
+    return Config(encoding, assume, outcomes=outcomes, no_erase=no_erase,
                   without=frozenset(rules))
 
 
-def held(encoding, units=2, outcomes=False):
-    return Config(encoding, True, units, outcomes)
+def held(encoding, units=2, outcomes=False, no_erase=False):
+    return Config(encoding, True, units, no_erase, outcomes)
 
 
 SECTIONS = {
@@ -512,8 +548,32 @@ SECTIONS = {
         Check("alternating", held("alternating", outcomes=True), 2, 2),
         Check("sectored, 2 units", held("sectored", outcomes=True), 1),
     ],
+    "No erase: swap only": [
+        Check("no assumption", Config(no_erase=True), None, 2, True,
+              (1, 2, 3)),
+        Check("assumption", Config(assume=True, no_erase=True), None, None,
+              True, (1, 2, 3)),
+    ],
+    "No erase: whole upgrade, no assumption, any wrong result": [
+        Check("write-once", Config("write-once", no_erase=True), 2, 2),
+        Check("alternating", Config("alternating", no_erase=True), 2, 2),
+    ],
+    "No erase: whole upgrade, assumption, nothing valid to boot": [
+        Check("write-once", held("write-once", no_erase=True), None),
+        Check("alternating", held("alternating", no_erase=True), 3, 3),
+    ],
+    "No erase: whole upgrade, assumption, any wrong result": [
+        Check("write-once",
+              held("write-once", outcomes=True, no_erase=True), 2, 2),
+        Check("alternating",
+              held("alternating", outcomes=True, no_erase=True), 2, 2),
+    ],
     "Controls: a rule left out, which should fail sooner": [
         Check("swap: no redo", without("redo"), 1, 1, True),
+        Check("swap: no redo, no erase", without("redo", no_erase=True), 1,
+              1, True),
+        Check("swap: blank not written, no erase",
+              without("write-blank", no_erase=True), 0, 0, True),
         Check("no upgrade ID", without("id"), 0, 0),
         Check('no "started"', without("started"), 1, 1),
         Check('no "revert"', without("revert"), 1, 1),

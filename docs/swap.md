@@ -241,10 +241,11 @@ cannot be only a hash of the image.
 ### Cleaning up
 
 After "finished", the application may erase the upgrade slot. On paged
-flash it has to erase the table first. "Finished" is in the primary slot so
-that it survives this. If it were erased along with the table, an
-interrupted erase could leave the table readable and "finished" not, and a
-confirmed image would be reverted.
+flash it has to erase the table first. Where an erase does nothing, it has
+to overwrite the table instead. "Finished" is in the primary slot so that
+it survives this. If it were erased along with the table, an interrupted
+erase could leave the table readable and "finished" not, and a confirmed
+image would be reverted.
 
 ### Paged encoding
 
@@ -312,6 +313,16 @@ valid image still boots. The number of losses survived is:
 For sectored flash, surviving `n` losses appears to take `n + 1` units per
 mark, since each loss can spoil one. The last column was only checked with
 one-page images for sectored flash.
+
+**Memory that needs no erase** gives the same results as paged flash, for
+the swap alone and for both paged encodings, where each mark is overwritten
+in place. The argument for recovery still holds, since it only needs to
+know whether the next operation had started, and not whether that was an
+erase or a write. Two differences matter:
+
+- A page that looks blank has to be written. Leaving it out fails without
+  any power loss.
+- Cleaning up has to overwrite the table, since erasing it does nothing.
 
 ## Flash types
 

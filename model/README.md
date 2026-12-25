@@ -6,13 +6,17 @@ images can reach, with power lost during any erase or write, and finds the
 fewest losses that cause a failure.
 
 ```
-python3 swap_model.py        # check everything, in a minute or so
+python3 swap_model.py        # check everything, in a minute or two
 python3 swap_model.py -v     # also show a failing case for each failure
 ```
 
 It needs only the Python standard library. It exits with an error if a
 result differs from what is expected, so when a rule in the design changes,
 change it here too, along with the expected results in `SECTIONS`.
+
+It covers flash that has to be erased, and memory such as MRAM that does
+not. For the second, only the paged encodings of the marks are modeled,
+with each mark overwritten in place.
 
 This is a check on the design, not on any code. It is meant to inform the
 simulator, and any formal proof, and not to replace them. It does not
