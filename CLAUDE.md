@@ -2,8 +2,9 @@
 
 suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
 manifests. The first step is a new swap algorithm with the current MCUboot
-image format, and SUIT comes after that. It is at the design stage: there
-is no code or build yet, apart from a model of the swap.
+image format, and SUIT comes after that. So far there is a design, a model
+of the swap, and a test framework. The bootloader itself is only stubs, in
+Rust and C. `PLAN.md` has the order of the work.
 
 ## Read first
 
@@ -27,6 +28,17 @@ is no code or build yet, apart from a model of the swap.
   worked manifest per MCUboot feature. Read before working on metadata. The
   SUIT drafts and related RFCs are there as text; check them rather than
   relying on memory for encodings and codepoints, and do not edit them.
+
+## Code
+
+- `suitboot/`: the Rust implementation, `no_std`
+- `c/`: the C implementation, with the same modules
+- `simflash/`: simulated flash that loses power
+- `sim/`: the test framework, which also builds the C
+
+`cargo test` runs everything, in about 30 seconds. Also check
+`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and
+`cargo build -p suitboot --target thumbv7em-none-eabi`.
 
 ## References
 

@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* The error type, which everything shares. */
+
+#ifndef SUITBOOT_ERROR_H
+#define SUITBOOT_ERROR_H
+
+/*
+ * Why an operation failed.  Every function that can fail returns this, and
+ * gives any result through an out-parameter, which is only set on success.
+ *
+ * The values after SB_OK correspond one to one to the variants of `Error`
+ * in Rust.  Change both together.
+ */
+enum sb_error {
+	SB_OK = 0,
+
+	/*
+	 * Power was lost during the operation.  Only simulated flash returns
+	 * this.  It stands for the code no longer running, so it must always
+	 * be passed up to the caller, and never handled.  No flash operation
+	 * may follow it.
+	 */
+	SB_ERROR_POWER_LOSS = 1,
+
+	/*
+	 * The data could not be corrected by the part's ECC.  This says that
+	 * the contents are bad, and not that the device is faulty.  Recovery
+	 * treats it like any other wrong contents.
+	 */
+	SB_ERROR_ECC = 2,
+
+	/* The device failed in some other way. */
+	SB_ERROR_DEVICE = 3,
+
+	/* The operation is a stub. */
+	SB_ERROR_NOT_IMPLEMENTED = 4,
+
+	/* A slot names a device that does not exist. */
+	SB_ERROR_UNKNOWN_DEVICE = 5,
+
+	/* A slot is empty, or is not made up of whole pages. */
+	SB_ERROR_SLOT_ALIGNMENT = 6,
+
+	/* A slot goes past the end of its device. */
+	SB_ERROR_SLOT_BOUNDS = 7,
+
+	/* The devices holding the slots differ in erase size. */
+	SB_ERROR_ERASE_SIZE_MISMATCH = 8,
+
+	/* The slots overlap. */
+	SB_ERROR_SLOT_OVERLAP = 9,
+};
+
+#endif

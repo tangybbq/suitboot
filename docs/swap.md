@@ -172,7 +172,10 @@ Under the assumption above, this also covers further losses. If A reads
 correctly it stays that way, so the copy can be redone from it any number
 of times. Without the assumption, two losses can fail: A barely starts to
 be erased, recovery erases B to redo the copy, and power is lost again. A
-may then no longer read correctly, when B does not either.
+may then no longer read correctly, when B does not either. The second loss
+does not have to interrupt anything: it is enough for it to come after B is
+erased and before it is written. Memory that needs no erase does not have
+this gap, since writing the same data again never leaves B without it.
 
 ## State
 

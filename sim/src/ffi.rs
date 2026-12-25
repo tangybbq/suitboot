@@ -1,0 +1,763 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The boundary with C, and the only unsafe code.
+//!
+//! The declarations here are written by hand. The tests at the end, together
+//! with `c/check.c`, check that they match the headers.
+//!
+//! A panic cannot unwind through C, so nothing that C calls may panic. The
+//! simulated flash is set to record violations, and mistakes that C makes at
+//! this boundary are recorded in the [`Context`]. Both are raised once C has
+//! returned.
+
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::ptr;
+
+use suitboot::flash::{Error, Flash};
+use suitboot::layout::Slot;
+
+use crate::config::Slots;
+use crate::implementation::{Implementation, Trailer, Trailers};
+
+/// The declarations from the C headers, with the same names.
+#[allow(non_camel_case_types)]
+mod c {
+    use std::ffi::{c_uint, c_void};
+
+    /// `enum sb_error`. This is not a Rust enum, as C could return a value
+    /// that is not in it.
+    pub type sb_error = c_uint;
+
+    #[repr(C)]
+    pub struct sb_flash {
+        pub context: *mut c_void,
+        pub size: unsafe extern "C" fn(*mut c_void) -> u32,
+        pub erase_size: unsafe extern "C" fn(*mut c_void) -> u32,
+        pub write_size: unsafe extern "C" fn(*mut c_void) -> u32,
+        pub erased_value: unsafe extern "C" fn(*mut c_void, *mut u8) -> bool,
+        pub has_ecc: unsafe extern "C" fn(*mut c_void) -> bool,
+        pub read: unsafe extern "C" fn(*mut c_void, u32, *mut u8, usize) -> sb_error,
+        pub read_unstable: unsafe extern "C" fn(*mut c_void, u32, *mut u8, usize) -> sb_error,
+        pub write: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> sb_error,
+        pub erase: unsafe extern "C" fn(*mut c_void, u32, u32) -> sb_error,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_slot {
+        pub device: usize,
+        pub offset: u32,
+        pub size: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_layout {
+        pub primary: sb_slot,
+        pub upgrade: sb_slot,
+        pub page_size: u32,
+        pub primary_write_size: u32,
+        pub upgrade_write_size: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_trailer {
+        pub pages: u32,
+        pub image_end: u32,
+        pub shared: bool,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_trailers {
+        pub primary: sb_trailer,
+        pub upgrade: sb_trailer,
+    }
+
+    /// The type that the entry points have in common.
+    pub type entry_point = unsafe extern "C" fn(*mut sb_flash, usize, *const sb_layout) -> sb_error;
+
+    // Repeat any change here in c/check.c, which checks it.
+    unsafe extern "C" {
+        pub fn sb_flash_size(flash: *const sb_flash) -> u32;
+        pub fn sb_flash_erase_size(flash: *const sb_flash) -> u32;
+        pub fn sb_flash_write_size(flash: *const sb_flash) -> u32;
+        pub fn sb_flash_erased_value(flash: *const sb_flash, value: *mut u8) -> bool;
+        pub fn sb_flash_has_ecc(flash: *const sb_flash) -> bool;
+        pub fn sb_flash_read(
+            flash: *const sb_flash,
+            offset: u32,
+            buf: *mut u8,
+            len: usize,
+        ) -> sb_error;
+        pub fn sb_flash_read_unstable(
+            flash: *const sb_flash,
+            offset: u32,
+            buf: *mut u8,
+            len: usize,
+        ) -> sb_error;
+        pub fn sb_flash_write(
+            flash: *mut sb_flash,
+            offset: u32,
+            data: *const u8,
+            len: usize,
+        ) -> sb_error;
+        pub fn sb_flash_erase(flash: *mut sb_flash, offset: u32, len: u32) -> sb_error;
+        pub fn sb_slot_init(slot: *mut sb_slot, device: usize, offset: u32, size: u32);
+        pub fn sb_slot_deinit(slot: *mut sb_slot);
+        pub fn sb_layout_init(
+            layout: *mut sb_layout,
+            devices: *const sb_flash,
+            count: usize,
+            primary: *const sb_slot,
+            upgrade: *const sb_slot,
+        ) -> sb_error;
+        pub fn sb_layout_deinit(layout: *mut sb_layout);
+        pub fn sb_trailers_init(trailers: *mut sb_trailers, layout: *const sb_layout);
+        pub fn sb_trailers_deinit(trailers: *mut sb_trailers);
+        pub fn sb_trailers_primary(trailers: *const sb_trailers) -> *const sb_trailer;
+        pub fn sb_trailers_upgrade(trailers: *const sb_trailers) -> *const sb_trailer;
+        pub fn sb_trailer_pages(trailer: *const sb_trailer) -> u32;
+        pub fn sb_trailer_image_end(trailer: *const sb_trailer, end: *mut u32) -> bool;
+        pub fn sb_boot(devices: *mut sb_flash, count: usize, layout: *const sb_layout) -> sb_error;
+        pub fn sb_request(
+            devices: *mut sb_flash,
+            count: usize,
+            layout: *const sb_layout,
+        ) -> sb_error;
+        pub fn sb_confirm(
+            devices: *mut sb_flash,
+            count: usize,
+            layout: *const sb_layout,
+        ) -> sb_error;
+        pub fn sb_clean_up(
+            devices: *mut sb_flash,
+            count: usize,
+            layout: *const sb_layout,
+        ) -> sb_error;
+    }
+}
+
+const OK: c::sb_error = 0;
+
+/// Every error, in the order of the values in C.
+const ERRORS: [Error; 9] = [
+    Error::PowerLoss,
+    Error::Ecc,
+    Error::Device,
+    Error::NotImplemented,
+    Error::UnknownDevice,
+    Error::SlotAlignment,
+    Error::SlotBounds,
+    Error::EraseSizeMismatch,
+    Error::SlotOverlap,
+];
+
+/// The value in C for an error. A new variant does not compile until it is
+/// added here, and it then has to be added to [`ERRORS`] as well.
+fn error_to_c(error: Error) -> c::sb_error {
+    match error {
+        Error::PowerLoss => 1,
+        Error::Ecc => 2,
+        Error::Device => 3,
+        Error::NotImplemented => 4,
+        Error::UnknownDevice => 5,
+        Error::SlotAlignment => 6,
+        Error::SlotBounds => 7,
+        Error::EraseSizeMismatch => 8,
+        Error::SlotOverlap => 9,
+    }
+}
+
+fn result_to_c(result: Result<(), Error>) -> c::sb_error {
+    result.map_or_else(error_to_c, |()| OK)
+}
+
+/// Convert what C returned. This may panic, so it is only for use once C has
+/// returned.
+fn result_from_c(value: c::sb_error) -> Result<(), Error> {
+    if value == OK {
+        return Ok(());
+    }
+    let error = ERRORS.into_iter().find(|&error| error_to_c(error) == value);
+    Err(error.unwrap_or_else(|| panic!("C returned {value}, which is not a known error")))
+}
+
+/// What the context pointer of a `struct sb_flash` refers to.
+struct Context<'a> {
+    flash: &'a mut dyn Flash,
+    /// The first mistake that C made in calling this device.
+    fault: Option<String>,
+}
+
+impl Context<'_> {
+    /// Check a buffer that C passed, and record it if it is wrong.
+    fn check_buffer(&mut self, call: &str, null: bool, len: usize) -> Result<(), Error> {
+        let problem = if null && len != 0 {
+            "a null pointer"
+        } else if len > self.flash.size() as usize {
+            // No call that is valid can be this long, and believing it could
+            // go outside the real buffer.
+            "a length greater than the device"
+        } else {
+            return Ok(());
+        };
+        self.fault
+            .get_or_insert_with(|| format!("C passed {problem} to {call} (length {len})"));
+        Err(Error::Device)
+    }
+
+    /// Read into a buffer from C, with either of the read operations.
+    ///
+    /// # Safety
+    ///
+    /// Unless it is null, `buf` must be valid for writing `len` bytes.
+    unsafe fn read(
+        &mut self,
+        call: &str,
+        buf: *mut u8,
+        len: usize,
+        read: impl FnOnce(&dyn Flash, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.check_buffer(call, buf.is_null(), len)?;
+        // The buffer may be uninitialized, so there cannot be a reference to
+        // it.
+        let mut data = vec![0; len];
+        read(self.flash, &mut data)?;
+        if len != 0 {
+            // SAFETY: the caller promises that `buf` is valid, and it is not
+            // null. It cannot overlap a new allocation.
+            unsafe { ptr::copy_nonoverlapping(data.as_ptr(), buf, len) };
+        }
+        Ok(())
+    }
+}
+
+/// Use the context that C passed to a callback.
+///
+/// # Safety
+///
+/// `context` must be the one from the `struct sb_flash` that the callback
+/// belongs to, and [`with_devices`] must not have returned yet.
+unsafe fn with_context<R>(context: *mut c_void, call: impl FnOnce(&mut Context<'_>) -> R) -> R {
+    if context.is_null() {
+        // There is nowhere to record this, and it cannot panic.
+        eprintln!("sim: C passed a null context to a flash callback");
+        std::process::abort();
+    }
+    // SAFETY: the pointer came from a `Context` in `with_devices`, which is
+    // still there. Nothing else is using it, as C is running and callbacks
+    // do not call each other.
+    call(unsafe { &mut *context.cast::<Context<'_>>() })
+}
+
+// The callbacks. They all have the same requirements.
+//
+// SAFETY: C passes the context of the device that the callback belongs to,
+// as `with_context` needs, and a buffer that is valid for the length it
+// gives. The simulated flash records violations instead of panicking.
+
+unsafe extern "C" fn size(context: *mut c_void) -> u32 {
+    unsafe { with_context(context, |context| context.flash.size()) }
+}
+
+unsafe extern "C" fn erase_size(context: *mut c_void) -> u32 {
+    unsafe { with_context(context, |context| context.flash.erase_size()) }
+}
+
+unsafe extern "C" fn write_size(context: *mut c_void) -> u32 {
+    unsafe { with_context(context, |context| context.flash.write_size()) }
+}
+
+unsafe extern "C" fn erased_value(context: *mut c_void, value: *mut u8) -> bool {
+    let call = |context: &mut Context<'_>| {
+        if context
+            .check_buffer("erased_value", value.is_null(), 1)
+            .is_err()
+        {
+            return false;
+        }
+        let Some(erased) = context.flash.erased_value() else {
+            return false;
+        };
+        unsafe { value.write(erased) };
+        true
+    };
+    unsafe { with_context(context, call) }
+}
+
+unsafe extern "C" fn has_ecc(context: *mut c_void) -> bool {
+    unsafe { with_context(context, |context| context.flash.has_ecc()) }
+}
+
+unsafe extern "C" fn read(
+    context: *mut c_void,
+    offset: u32,
+    buf: *mut u8,
+    len: usize,
+) -> c::sb_error {
+    let call = |context: &mut Context<'_>| unsafe {
+        context.read("read", buf, len, |flash, data| flash.read(offset, data))
+    };
+    result_to_c(unsafe { with_context(context, call) })
+}
+
+unsafe extern "C" fn read_unstable(
+    context: *mut c_void,
+    offset: u32,
+    buf: *mut u8,
+    len: usize,
+) -> c::sb_error {
+    let call = |context: &mut Context<'_>| unsafe {
+        context.read("read_unstable", buf, len, |flash, data| {
+            flash.read_unstable(offset, data)
+        })
+    };
+    result_to_c(unsafe { with_context(context, call) })
+}
+
+unsafe extern "C" fn write(
+    context: *mut c_void,
+    offset: u32,
+    data: *const u8,
+    len: usize,
+) -> c::sb_error {
+    let call = |context: &mut Context<'_>| {
+        context.check_buffer("write", data.is_null(), len)?;
+        let data = if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        context.flash.write(offset, data)
+    };
+    result_to_c(unsafe { with_context(context, call) })
+}
+
+unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb_error {
+    let call = |context: &mut Context<'_>| context.flash.erase(offset, len);
+    result_to_c(unsafe { with_context(context, call) })
+}
+
+/// Give `call` the devices as C sees them, as an array and its length. They
+/// are only valid until it returns.
+///
+/// # Panics
+///
+/// If C passed something invalid to a callback, once `call` has returned.
+fn with_devices<R>(
+    devices: &mut [&mut dyn Flash],
+    call: impl FnOnce(*mut c::sb_flash, usize) -> R,
+) -> R {
+    let mut contexts: Vec<Context<'_>> = devices
+        .iter_mut()
+        .map(|flash| Context {
+            flash: &mut **flash,
+            fault: None,
+        })
+        .collect();
+    let mut array: Vec<c::sb_flash> = contexts
+        .iter_mut()
+        .map(|context| c::sb_flash {
+            context: ptr::from_mut(context).cast(),
+            size,
+            erase_size,
+            write_size,
+            erased_value,
+            has_ecc,
+            read,
+            read_unstable,
+            write,
+            erase,
+        })
+        .collect();
+    let result = call(array.as_mut_ptr(), array.len());
+    if let Some(fault) = contexts.iter().find_map(|context| context.fault.as_ref()) {
+        panic!("{fault}");
+    }
+    result
+}
+
+/// The implementation in C.
+#[derive(Clone, Copy, Debug)]
+pub struct CCode;
+
+impl CCode {
+    /// Validate the slots in C, and give `call` the devices and the layout.
+    fn with_layout<R>(
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        call: impl FnOnce(*mut c::sb_flash, usize, *const c::sb_layout) -> R,
+    ) -> Result<R, Error> {
+        let slot = |slot: Slot| {
+            let mut value = c::sb_slot::default();
+            // SAFETY: the pointer is to a slot.
+            unsafe { c::sb_slot_init(&mut value, slot.device(), slot.offset(), slot.size()) };
+            value
+        };
+        let mut primary = slot(slots.primary());
+        let mut upgrade = slot(slots.upgrade());
+        let result = with_devices(devices, |array, count| {
+            let mut layout = c::sb_layout::default();
+            // SAFETY: the array has `count` devices, and the other pointers
+            // are to initialized slots, and to somewhere for the layout.
+            result_from_c(unsafe {
+                c::sb_layout_init(&mut layout, array, count, &primary, &upgrade)
+            })?;
+            let result = call(array, count, &layout);
+            // SAFETY: the layout was initialized, and is not used again.
+            unsafe { c::sb_layout_deinit(&mut layout) };
+            Ok(result)
+        });
+        // SAFETY: both were initialized, and neither is used again.
+        unsafe {
+            c::sb_slot_deinit(&mut upgrade);
+            c::sb_slot_deinit(&mut primary);
+        }
+        result
+    }
+
+    fn enter(
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        entry_point: c::entry_point,
+    ) -> Result<(), Error> {
+        // SAFETY: the entry points only need devices, and a layout that was
+        // initialized with them.
+        let value = Self::with_layout(devices, slots, |array, count, layout| unsafe {
+            entry_point(array, count, layout)
+        })?;
+        result_from_c(value)
+    }
+}
+
+impl Implementation for CCode {
+    fn name(&self) -> &'static str {
+        "C"
+    }
+
+    fn trailers(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error> {
+        /// # Safety
+        ///
+        /// `trailer` must be from an initialized `sb_trailers`.
+        unsafe fn convert(trailer: *const c::sb_trailer) -> Trailer {
+            let mut end = 0;
+            // SAFETY: the caller promises that `trailer` is valid.
+            unsafe {
+                Trailer {
+                    pages: c::sb_trailer_pages(trailer),
+                    image_end: c::sb_trailer_image_end(trailer, &mut end).then_some(end),
+                }
+            }
+        }
+
+        Self::with_layout(devices, slots, |_, _, layout| {
+            let mut trailers = c::sb_trailers::default();
+            // SAFETY: the layout is initialized, and then so are the
+            // trailers, until they are no longer used.
+            unsafe {
+                c::sb_trailers_init(&mut trailers, layout);
+                let result = Trailers {
+                    primary: convert(c::sb_trailers_primary(&trailers)),
+                    upgrade: convert(c::sb_trailers_upgrade(&trailers)),
+                };
+                c::sb_trailers_deinit(&mut trailers);
+                result
+            }
+        })
+    }
+
+    fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+        Self::enter(devices, slots, c::sb_boot)
+    }
+
+    fn request(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+        Self::enter(devices, slots, c::sb_request)
+    }
+
+    fn confirm(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+        Self::enter(devices, slots, c::sb_confirm)
+    }
+
+    fn clean_up(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
+        Self::enter(devices, slots, c::sb_clean_up)
+    }
+}
+
+/// Run Rust code on devices that it reaches through C: every operation is a
+/// call to the C interface, which calls back into Rust.
+///
+/// This tests the interface itself, before there is any C that uses it.
+pub fn through_c<R>(
+    devices: &mut [&mut dyn Flash],
+    call: impl FnOnce(&mut [&mut dyn Flash]) -> R,
+) -> R {
+    with_devices(devices, |array, count| {
+        let mut remote: Vec<Remote> = (0..count)
+            // SAFETY: the array has `count` devices.
+            .map(|index| Remote(unsafe { array.add(index) }))
+            .collect();
+        let mut remote: Vec<&mut dyn Flash> = remote
+            .iter_mut()
+            .map(|flash| flash as &mut dyn Flash)
+            .collect();
+        call(&mut remote)
+    })
+}
+
+/// A device that is reached through C. The pointer is valid for as long as
+/// this exists, because it does not leave [`through_c`].
+struct Remote(*mut c::sb_flash);
+
+// SAFETY, for every call here: the pointer is valid, as described above, and
+// buffers are passed with their own length.
+impl Flash for Remote {
+    fn size(&self) -> u32 {
+        unsafe { c::sb_flash_size(self.0) }
+    }
+
+    fn erase_size(&self) -> u32 {
+        unsafe { c::sb_flash_erase_size(self.0) }
+    }
+
+    fn write_size(&self) -> u32 {
+        unsafe { c::sb_flash_write_size(self.0) }
+    }
+
+    fn erased_value(&self) -> Option<u8> {
+        let mut value = 0;
+        unsafe { c::sb_flash_erased_value(self.0, &mut value) }.then_some(value)
+    }
+
+    fn has_ecc(&self) -> bool {
+        unsafe { c::sb_flash_has_ecc(self.0) }
+    }
+
+    fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        let (data, len) = (buf.as_mut_ptr(), buf.len());
+        result_from_c(unsafe { c::sb_flash_read(self.0, offset, data, len) })
+    }
+
+    fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        let (data, len) = (buf.as_mut_ptr(), buf.len());
+        result_from_c(unsafe { c::sb_flash_read_unstable(self.0, offset, data, len) })
+    }
+
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
+        result_from_c(unsafe { c::sb_flash_write(self.0, offset, data.as_ptr(), data.len()) })
+    }
+
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
+        result_from_c(unsafe { c::sb_flash_erase(self.0, offset, len) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::{align_of, offset_of, size_of};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use simflash::{Board, Params, Policy, SimFlash, Unstable};
+
+    use super::*;
+
+    unsafe extern "C" {
+        fn sb_check_abi(index: usize, value: *mut usize) -> usize;
+    }
+
+    /// The numbers that `sb_check_abi` gives, as Rust sees them, in the same
+    /// order.
+    fn expected() -> Vec<(String, usize)> {
+        let mut list = Vec::new();
+        macro_rules! add_type {
+            ($type:ty $(, $field:ident)*) => {
+                let name = stringify!($type);
+                list.push((format!("size of {name}"), size_of::<$type>()));
+                list.push((format!("alignment of {name}"), align_of::<$type>()));
+                $(
+                    let name = concat!(stringify!($type), ".", stringify!($field));
+                    list.push((format!("offset of {name}"), offset_of!($type, $field)));
+                    let size = field_size(|value: *const $type| unsafe {
+                        &raw const (*value).$field
+                    });
+                    list.push((format!("size of {name}"), size));
+                )*
+            };
+        }
+        add_type!(c::sb_error);
+        list.push(("SB_OK".into(), OK as usize));
+        for error in ERRORS {
+            list.push((format!("{error:?}"), error_to_c(error) as usize));
+        }
+        add_type!(
+            c::sb_flash,
+            context,
+            size,
+            erase_size,
+            write_size,
+            erased_value,
+            has_ecc,
+            read,
+            read_unstable,
+            write,
+            erase
+        );
+        add_type!(c::sb_slot, device, offset, size);
+        add_type!(
+            c::sb_layout,
+            primary,
+            upgrade,
+            page_size,
+            primary_write_size,
+            upgrade_write_size
+        );
+        add_type!(c::sb_trailer, pages, image_end, shared);
+        add_type!(c::sb_trailers, primary, upgrade);
+        list
+    }
+
+    /// The size of the field that `project` points to. It is only used for
+    /// its type, and never called.
+    fn field_size<T, F>(_project: impl Fn(*const T) -> *const F) -> usize {
+        size_of::<F>()
+    }
+
+    #[test]
+    fn matches_the_headers() {
+        let expected = expected();
+        for (index, (name, rust)) in expected.iter().enumerate() {
+            let mut value = usize::MAX;
+            // SAFETY: the declaration matches check.c, and the pointer is
+            // valid.
+            let count = unsafe { sb_check_abi(index, &mut value) };
+            assert_eq!(count, expected.len(), "the lists differ in length");
+            assert_eq!(value, *rust, "{name} differs: C has {value}, Rust {rust}");
+        }
+    }
+
+    #[test]
+    fn errors_survive_the_boundary() {
+        assert_eq!(result_from_c(result_to_c(Ok(()))), Ok(()));
+        for error in ERRORS {
+            assert_eq!(result_from_c(result_to_c(Err(error))), Err(error));
+        }
+        assert!(catch_unwind(|| result_from_c(1000)).is_err());
+    }
+
+    fn device(board: &Board) -> SimFlash {
+        SimFlash::new(Params::new(128, 64, 8).unwrap(), board)
+    }
+
+    fn board() -> Board {
+        let policy = Policy::Record {
+            calls_after_loss: 0,
+        };
+        Board::new(1, Unstable::Varying, policy)
+    }
+
+    /// Check that a call to C is caught, but only after C has returned.
+    fn assert_fault(call: impl FnOnce(*mut c::sb_flash) -> c::sb_error, expected: &str) {
+        let board = board();
+        let mut flash = device(&board);
+        let mut returned = None;
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            with_devices(&mut [&mut flash], |array, _| returned = Some(call(array)));
+        }))
+        .unwrap_err();
+        assert_eq!(returned, Some(error_to_c(Error::Device)));
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains(expected), "{message}");
+        // It did not get as far as the flash.
+        assert_eq!(board.violations(), 0);
+        assert_eq!(board.points(), 0);
+    }
+
+    #[test]
+    fn rejects_bad_buffers() {
+        let mut buf = [0; 8];
+        let buf = buf.as_mut_ptr();
+        let null = ptr::null_mut();
+        // SAFETY: the bad pointers and lengths are what is being tested. They
+        // are rejected before they are used.
+        unsafe {
+            assert_fault(|f| c::sb_flash_read(f, 0, null, 8), "null pointer to read");
+            assert_fault(
+                |f| c::sb_flash_read_unstable(f, 0, null, 8),
+                "null pointer to read_unstable",
+            );
+            assert_fault(
+                |f| c::sb_flash_write(f, 0, null, 8),
+                "null pointer to write",
+            );
+            assert_fault(
+                |f| c::sb_flash_read(f, 0, buf, usize::MAX),
+                "greater than the device to read",
+            );
+            assert_fault(
+                |f| c::sb_flash_read_unstable(f, 0, buf, 129),
+                "greater than the device to read_unstable",
+            );
+            assert_fault(
+                |f| c::sb_flash_write(f, 0, buf, 129),
+                "greater than the device to write",
+            );
+        }
+    }
+
+    #[test]
+    fn allows_null_if_empty() {
+        let mut flash = device(&board());
+        with_devices(&mut [&mut flash], |array, _| {
+            // SAFETY: there are no bytes, so the pointers are not used.
+            unsafe {
+                assert_eq!(c::sb_flash_read(array, 0, ptr::null_mut(), 0), OK);
+                assert_eq!(c::sb_flash_write(array, 0, ptr::null(), 0), OK);
+            }
+        });
+    }
+
+    #[test]
+    fn flash_works_through_c() {
+        let board = board();
+        let params = Params::new(256, 64, 8)
+            .unwrap()
+            .with_erased_value(0xa5)
+            .with_ecc(true);
+        let mut first = device(&board);
+        let mut second = SimFlash::new(params, &board);
+        through_c(&mut [&mut first, &mut second], |devices| {
+            assert!(!devices[0].has_ecc());
+            let flash = &mut *devices[1];
+            assert_eq!(flash.size(), 256);
+            assert_eq!(flash.erase_size(), 64);
+            assert_eq!(flash.write_size(), 8);
+            assert_eq!(flash.erased_value(), Some(0xa5));
+            assert!(flash.has_ecc());
+
+            flash.write(8, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+            let mut buf = [0; 4];
+            flash.read(10, &mut buf).unwrap();
+            assert_eq!(buf, [3, 4, 5, 6]);
+            flash.erase(0, 64).unwrap();
+            flash.read_unstable(10, &mut buf).unwrap();
+            assert_eq!(buf, [0xa5; 4]);
+        });
+        assert_eq!(first.inspect(0, 128), Ok(vec![0xff; 128]));
+        assert_eq!(board.first_violation(), None);
+    }
+
+    #[test]
+    fn violations_and_losses_return_through_c() {
+        let board = board();
+        let mut flash = device(&board);
+        through_c(&mut [&mut flash], |devices| {
+            assert_eq!(devices[0].erase(1, 64), Err(Error::Device));
+            board.restart(Some(0));
+            assert_eq!(devices[0].erase(0, 64), Err(Error::PowerLoss));
+        });
+        assert!(board.first_violation().unwrap().contains("not aligned"));
+    }
+}

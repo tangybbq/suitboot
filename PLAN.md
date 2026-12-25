@@ -18,7 +18,7 @@ in `docs/design.md` in the same commit.
     that may be wrong, may change, or may give a read error.
   - An ECC failure is its own error, separate from a power loss. Recovery
     treats it as a bad page, but always passes a power loss up.
-- [ ] **Flash constraints.** Breaking one is a bug in the caller, so it
+- [x] **Flash constraints.** Breaking one is a bug in the caller, so it
       panics.
   - The write size is the same as the erase size, or smaller and divides
     it. Operations are aligned to these, and within the device.
@@ -69,13 +69,13 @@ in `docs/design.md` in the same commit.
       returns a distinct error. Any flash operation after that, until the
       restart, fails the test, since the code handled the error instead of
       returning it.
-- [ ] **Errors in C** are returned, as in Rust. There is no `longjmp`.
+- [x] **Errors in C** are returned, as in Rust. There is no `longjmp`.
   - A Rust panic cannot unwind through a plain `extern "C"` function; it
     aborts the process. For C, the simulator records the violation and
     returns an error, and the harness panics once C has returned.
   - A caller that retries forever never returns, so abort after some
     number of further calls.
-- [ ] **Other kinds of memory.**
+- [x] **Other kinds of memory.**
   - The erased value is not always `0xff`. Some devices erase to `0x00`.
   - MRAM and similar devices are written without an erase. Their erase does
     nothing, and they have no erased value. They still have a page size,
@@ -89,7 +89,7 @@ in `docs/design.md` in the same commit.
 
 ## 2. Trailer
 
-- [ ] **Layout query.** One API, the same in Rust and C, is all that the
+- [x] **Layout query.** One API, the same in Rust and C, is all that the
       simulator knows about the trailer. Given a layout, it returns for
       each slot:
   - the number of pages in the trailer
@@ -119,11 +119,11 @@ in `docs/design.md` in the same commit.
 
 ## 3. Simulation framework
 
-- [ ] **One suite for both implementations.** The tests use a Rust trait
+- [x] **One suite for both implementations.** The tests use a Rust trait
       with the bootloader's entry point, the layout query, and the
       application's operations: request, confirm and clean up. One
       implementation is the Rust code, and the other calls C.
-- [ ] **Device configurations.** Cover the kinds of parts in MCUboot's sim,
+- [x] **Device configurations.** Cover the kinds of parts in MCUboot's sim,
       taken from the parts' own documentation:
   - uniform 4 KB sectors, and mixed sectors up to 128 KB or more
   - slots on two devices, including ones with different sector sizes, which
@@ -136,7 +136,7 @@ in `docs/design.md` in the same commit.
     ECC
   - devices that need no erase
   - the smallest case: three 128 KB sectors
-- [ ] **Stubs** in Rust and C that just fail, to prove that both build and
+- [x] **Stubs** in Rust and C that just fail, to prove that both build and
       are called. Mark their tests as expected to fail.
 - [ ] **Basic tests**, extended as the implementations come along:
   - install and confirm, install and revert, then a second upgrade
@@ -145,14 +145,16 @@ in `docs/design.md` in the same commit.
     application's operations
   - clean resets between operations, before and after a loss. These damage
     nothing, so they do not count as losses, but flash that is already
-    unstable may read differently after each one.
+    unstable may read differently after each one. The exception is a reset
+    between the erase of a page and the end of its writes, while other
+    flash is unstable. That does count, as `docs/swap.md` explains.
   - further losses during recovery: every combination for small images, and
     seeded samples for larger ones
-- [ ] **Checks after each run**: the right image is in the primary slot,
+- [x] **Checks after each run**: the right image is in the primary slot,
       the other image is intact where it should be, nothing is left
       unstable, and the next boot does what it should. The marks are not
       examined.
-- [ ] **A check of the simulator itself**: a deliberately wrong swap, such
+- [x] **A check of the simulator itself**: a deliberately wrong swap, such
       as one without the redo step in recovery, has to fail.
 
 ## 4. Rust implementation
