@@ -51,6 +51,11 @@ This records what has been decided and what has not. Paths starting with
   mark has two units. Cleaning up first writes a "closed" mark to `U[0]`,
   which costs one more erase for each upgrade. See [swap.md](swap.md).
 - **The primary slot has no trailer**, on any kind of memory.
+- **The page hash is chosen at compile time**, starting with SHA-256, which
+  is needed for images anyway.
+- **The swap does not need a buffer as large as a page.** The caller
+  provides one of at least a write unit, and at least 256 bytes or a page.
+  See [swap.md](swap.md#buffer).
 - **An interrupted write can be repeated**, where the device allows the
   same data to be written again. It is stable once the repeat completes.
   Exceeding the device's limit through repeated losses cannot be detected,

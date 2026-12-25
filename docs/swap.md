@@ -93,10 +93,11 @@ normally changes nothing.
 
 ## Hash table
 
-The table lists a hash of each page of both images. Hashes are perhaps 8 to
-12 bytes, long enough to make collisions very unlikely. The function is
-either a prefix of a cryptographic hash, or a robust non-cryptographic one
-with sufficient collision resistance.
+The table lists a hash of each page of both images. The hash function is
+chosen at compile time, and SHA-256 is the first one, cut to the length of
+an entry. The length is one constant, provisionally 8 bytes. The table's
+header says which function was used, as the application and the bootloader
+have to agree on it.
 
 The table takes `2 * k * hash size` bytes. With 8-byte hashes that is one
 page in 32 for 512-byte pages, and one in 256 for 4 KB pages.
@@ -158,6 +159,18 @@ This does not change recovery. An erase that was interrupted may read as
 blank, and so look like a finished blank page, but it is then the last
 correct destination and is redone like any other.
 
+### Buffer
+
+Pages can be larger than the available RAM, so they are copied in pieces,
+through a buffer that the caller provides. It has to hold at least one
+write unit of either device. It also has to be at least 256 bytes, or a
+page if that is smaller, since smaller pieces are slow. A larger one is
+used if it is provided.
+
+The source is hashed before the destination is erased, and again as it is
+copied. The first check is what protects the destination, and the second
+detects flash that reads differently the second time.
+
 ## Assumption about interrupted flash
 
 > After a restart, a location whose erase or write was interrupted keeps
@@ -197,8 +210,7 @@ correct destination, so it is always redone.
 
 An erase that had barely started leaves a page that still reads correctly.
 It is used as a source, and then rewritten by its own operation. The hash
-is verified again as the data is used. If a page fits in RAM, it can be
-verified there before anything is erased.
+is verified again as the data is used (see [Buffer](#buffer)).
 
 ## Why A, B, A is acceptable here
 
@@ -460,9 +472,13 @@ An image larger than one sector needs at least five, two and three.
 
 ### Hash
 
-- The hash length and function. Accidental collisions are negligible at 8
-  bytes. Deliberate ones are not: finding two pages with the same 64-bit
-  hash takes about 2^32 work, even with a cryptographic function. Two
-  different pages that appear equal would cause an operation to be dropped.
-  The result would not run, but might not be recoverable. See
+- The length of an entry. Accidental collisions are negligible at 8 bytes.
+  Finding a page that matches a given entry takes about 2^64 work. Finding
+  two pages that match each other takes about 2^32, but only helps someone
+  who can choose the contents of the same page in both signed images. The
+  operation would then be dropped, and the result would not run and might
+  not be recoverable. Longer entries would prevent that, or hashing the
+  upgrade ID along with each page if the ID cannot be predicted. Anyone who
+  can only write to the upgrade slot gains nothing from a collision, as
+  they can already do the same damage without one. See
   [security.md](security.md).
