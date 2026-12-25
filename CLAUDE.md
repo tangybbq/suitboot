@@ -36,7 +36,10 @@ project.
 - Tests are written in Rust and run against simulated flash.
 - Recovery code must not trust flash that may have been interrupted while
   being written or erased. A later operation having started is the evidence
-  that an earlier one completed.
+  that an earlier one completed. The few reads that must break this use the
+  separate unstable read operation.
+- Avoid A, B, A sequences of flash operations. Any exception needs its
+  safety argument written down.
 - Do not let the MCUboot code influence the design in any way, including
   its structure, types, interfaces and names. Use it only as a reference
   for how algorithms work, such as swap-offset. Design from the

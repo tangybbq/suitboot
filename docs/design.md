@@ -49,6 +49,11 @@ unchanged. That part of the note does not apply here.
 How swap-offset has to change to meet [power-loss.md](power-loss.md), and
 whether hash-based recovery is still possible.
 
+### Formal verification
+
+Whether to formally verify the swap and recovery, perhaps in Lean, rather
+than relying only on testing. See [power-loss.md](power-loss.md).
+
 ### Swap-offset gaps
 
 List what the other algorithms can do that swap-offset cannot, and decide

@@ -27,25 +27,35 @@ and should be challenged as it is worked out.
 1. **Operations are strictly ordered.** Each one completes before the next
    starts, including any driver or controller buffering. Otherwise the next
    one starting proves nothing.
-2. **The evidence can itself be unstable.** The operation that proves the
-   previous one complete may be the one that was interrupted, so it may be
-   seen on one boot and not on the next. Recovery must be correct either
-   way.
-3. **Evidence comes before destruction.** Suppose sector A is copied to B,
-   then A is erased. If the start of that erase is the only evidence that
-   the copy finished, an interrupted erase may go unnoticed, and recovery
-   would repeat the copy from a damaged A. A separate record has to be
-   written between the two. Until the erase starts, repeating the copy is
-   safe.
-4. **Recovery makes its evidence firm before continuing.** If that record
-   was itself interrupted, it may be seen now and not after the next reset.
-   Recovery must first complete an operation that establishes the same fact
-   reliably, and only then erase A.
-5. **Suspect flash is not reused as it is.** A location that reads as
-   erased may have an interrupted write or erase behind it. It has to be
-   erased again before it is written, or else skipped.
-6. **Recovery can be interrupted too**, at any point and repeatedly, under
-   the same rule.
+2. **Erase and write are usually one operation.** Recovery treats erasing a
+   location and writing its new contents as a unit. If any part of it was
+   interrupted, the whole unit is restarted from the erase. This also means
+   that flash that merely reads as erased is never trusted.
+3. **Recovery usually redoes the previous operation.** The evidence that an
+   operation completed is the start of the next, which may itself be the
+   one that was interrupted. That evidence may be seen on one boot and not
+   on the next, so the earlier operation is redone rather than assumed.
+   Redoing an operation must therefore always be safe.
+4. **An operation must not damage the inputs of the one before it.** This
+   is what makes redoing safe.
+5. **No A, B, A sequences.** Using location A, then B, then changing A
+   breaks the previous point. For example, if A is copied to B and then A
+   is erased, an interrupted erase may go unnoticed, and recovery would
+   redo the copy from a damaged A. Such a sequence is not allowed without a
+   specific argument for why it is safe. The likely form of one is a
+   separate record between the copy and the erase, giving A, B, record, A.
+6. **Evidence is firm before anything depends on it.** In that sequence, a
+   record that was interrupted may be seen now and not after the next
+   reset. Recovery must redo it before erasing A.
+7. **Recovery can be interrupted too**, at any point and repeatedly, under
+   the same rules.
+
+Swapping two slots in place inherently returns to locations it has already
+used, so point 5 applies at every step of the swap.
+
+Points 2 and 6 constrain how records are stored. Several records that share
+an erase sector cannot be restarted one at a time, because the erase would
+destroy the earlier ones.
 
 ## Hashes
 
@@ -58,6 +68,21 @@ This bears on hash-based swap recovery, meaning recovery that works out how
 far a swap got by hashing sector contents. It reads the very data that may
 have been interrupted, so the rule may preclude it as the main mechanism.
 Hashes would then be limited to checking the last operation. This is open.
+
+## Reading unstable flash
+
+The one place that has to read possibly interrupted flash says so
+explicitly. The flash interface has a separate read operation for this,
+distinct from the normal one, in both C and Rust:
+
+- **Normal read.** The caller claims that the data is stable. The simulator
+  rejects it, failing the test, if any of the range is unstable. This
+  applies even if the data happens to read correctly.
+- **Unstable read.** The caller accepts that the data may be wrong, may
+  differ next time, or may give a read error. The simulator allows it.
+
+Every use of the unstable read is then easy to find and review, and there
+should be very few.
 
 ## Simulator
 
@@ -72,17 +97,36 @@ suitboot's simulated flash needs to:
 - mark the affected range as unstable, so that each boot, and ideally each
   read, may see old, new, erased or mixed data, or a read error
 - keep a range unstable until it has been erased by an erase that completes
-- report a write to an unstable range as a failure
-- report where unstable data was read, so that tests can check that this
-  happens only in the check on the last operation
+- reject a write to an unstable range
+- reject a normal read of an unstable range, and allow an unstable read, as
+  described above
+
+## Formal verification
+
+We will consider formally verifying the swap and its recovery, perhaps in
+Lean, so that confidence in them does not rest on testing alone. Testing
+can only sample the combinations of interruption points, repeated resets
+and unstable values. A proof could cover all of them.
+
+The rules above are meant to be precise enough to become such a model: a
+sequence of operations, an interruption at any point, and unstable reads
+that may return anything. The main property to prove is that, from any
+sequence of interruptions, recovery ends with both images intact and in the
+intended slots, once it is allowed to finish.
+
+Keeping this possible favors a swap whose sequence of steps is simple, and
+separate from the code that performs the flash operations.
 
 ## Still to settle
 
 - What evidence the swap records, and where. This needs to be designed
   together with the boot state format.
-- How recovery makes evidence firm: a new record in a fresh location, an
-  erase and rewrite, or something else. This decides how much spare space
-  is needed for repeated resets.
+- How records are laid out so that an interrupted one can be redone without
+  losing the others: a fresh location, alternating sectors, or something
+  else. This decides how much spare space is needed for repeated resets.
+- The name of the unstable read, and what it returns.
+- Whether to use formal verification, with which tool, and how the model is
+  tied to the C and Rust code.
 - How the last operation is checked, given the limits of a hash above.
 - Whether hash-based recovery has any role beyond that.
 - How read errors from ECC are reported through the flash interface.
