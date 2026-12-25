@@ -1,0 +1,28 @@
+MCUboot image metadata
+
+Image header: 32 bytes (padded to hdr_size 0x200)
+  ih_load_addr        0x00000000
+  ih_hdr_size         0x200
+  ih_protect_tlv_size 0
+  ih_img_size         4096
+  ih_flags            0x00000004 ENCRYPTED_AES128
+  ih_ver              1.2.3+4
+
+Protected TLV area: absent
+
+Unprotected TLV area: 267 bytes (info magic 0x6907, 4-byte info header)
+  0x0010 SHA256             len  32  (+4 header)
+      7b2361a32660d55eed997541041da62d271e1a802ee4b476ba09cee3eeabd4d7
+  0x0001 KEYHASH            len  32  (+4 header)
+      e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6
+  0x0022 ECDSA_SIG          len  70  (+4 header)
+      3044022007c84317a922ca2eea2e4663e3947472f390572535ef9a2e9ae1762a
+      40599f15022061156beb421d738aba659dd696f7076ef43a0c58f36ad6a6f69c
+      aa4be18b1a96
+  0x0032 ENC_EC256          len 113  (+4 header)
+      04bf7fc22db3634f512e5d7faccadfdbd406bdce903f2e50aa0da3d5a540b5a2
+      17a3f668db5386deb53a696dafefdc7072f6e663beca5017b724e14cf37debf8
+      20b1a55c83354853f6f6171f6f6dc7468fab01653db8389704247891b6dd6c06
+      cc3e055306421527f4a7b993df34aaebaf
+
+Total metadata: 299 bytes (32 header + 0 protected + 267 unprotected)

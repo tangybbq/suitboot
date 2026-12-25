@@ -1,0 +1,47 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'7275fe1d40b81059e638fd53ab8caae86f63bc4ea71e9c025c5005a69af65797'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                fd15a19647ca5eefe1b1ae117b62ff0b9c62d55ca29f582a0cb4b81f4073ecbd
+                3b062d4070555d6abc7832e98741e75e7038f8b26633ebd9950dd6860a3f1f97'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / vendor-id / 1: h'cfbff0d193755685968c48ce8b15ae17' / UUID5(DNS, "example.com") /,
+                    / class-id / 2: h'a80bb2f46438551591317d69f880f025' / UUID5(vendor-id, "board-x") /,
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                },
+                / condition-vendor-identifier / 1, 15,
+                / condition-class-identifier / 2, 15
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

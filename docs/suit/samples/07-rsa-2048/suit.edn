@@ -1,0 +1,49 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'd20cdc5217d2d8b4660d8232628d5c979a484bd0483547d80ee56d94488c1924'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -37 / "PS256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'fc5701dc6135e1323847bdc40f04d2e5bee5833b23c29f93593d00018cfa9994' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                3674c05872c97afc341f18f4dd8399cff27303264681da706c6db65e345e5888
+                b9aab91d5ce7ce4a699b0d6af7af788e84201fae20808f6232affe068767c8c4
+                72e41d05fe2bed81d233c8bc1171c9b7e74f37cffe10b74e3a90a64cb61befc3
+                0d879bb02567cf1d8542a130da3c08f22040d493105b6ee9555a17b0522072dd
+                7998929b5725ca6a5134317192f671c9ccee85b01ed074818499fba8353be588
+                e4331231e05d16a848f7d2e466cc8b89debc44ec0c6664251b0cdf0e974b3f62
+                07c2c012a65f2dd7f032771ed8a03b9e65338043af48373e492891fe9e8acb3b
+                4174fcb1de04e5bc8ce362d2e84b362a2ce8f27fdf7cd33882a67f2ff4c639c6'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

@@ -1,0 +1,9 @@
+Proposed SUIT slot image
+
+  0x00000     12  suit_image_header: magic 0x96f3b83e, hdr_size 0x200, img_size 4096
+  0x0000c    500  padding
+  0x00200   4096  image body
+  0x01200      8  suit_envelope_info: magic 0x54495553, len 329
+  0x01208    329  SUIT_Envelope
+
+Total: 4945 bytes

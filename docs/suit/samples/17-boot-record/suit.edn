@@ -1,0 +1,68 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'2b92594369d67b8ab78ffa6df284cccdbd80b606fa4275d4ad148e5c7fb12414'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                a89aa32e8a7d7e573d9b5d5a9922c5c29aef7ffcff7774b6b8458bde07475fbe
+                d2426dfaf9772a0630a195bddc70940dfe59807d75d4f61075f19b692b3f33f0'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>,
+        / coswid / 14: << {
+            / tag-id / 0: h'38046ce11f5618502c4394f84740a489' / any unique id /,
+            / software-name / 1: "app" / boot record sw_type /,
+            / entity / 2: {
+                / entity-name / 31: "Example signer",
+                / role / 33: 1 / tag-creator /,
+                / thumbprint / 34: [
+                    1 / sha-256 /,
+                    h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6'
+                ] / boot record signer-id /
+            },
+            / payload / 6: {
+                / file / 17: {
+                    / hash / 7: [
+                        1 / sha-256 /,
+                        h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] / boot record measurement /,
+                    / size / 20: 4096,
+                    / fs-name / 24: "image0.bin"
+                }
+            },
+            / tag-version / 12: 0,
+            / software-version / 13: "1.2.3" / boot record version /,
+            / version-scheme / 14: 16384 / semver /
+        } >>
+    } >>
+})

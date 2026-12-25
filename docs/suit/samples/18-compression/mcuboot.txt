@@ -1,0 +1,31 @@
+MCUboot image metadata
+
+Image header: 32 bytes (padded to hdr_size 0x200)
+  ih_load_addr        0x00000000
+  ih_hdr_size         0x200
+  ih_protect_tlv_size 122
+  ih_img_size         3753
+  ih_flags            0x00000400 COMPRESSED_LZMA2
+  ih_ver              1.2.3+4
+
+Protected TLV area: 122 bytes (info magic 0x6908, 4-byte info header)
+  0x0070 DECOMP_SIZE        len   4  (+4 header)
+      00100000
+  0x0071 DECOMP_SHA         len  32  (+4 header)
+      bcc10655c81ada17791e918401b7b4de1d9cfddc788b269dde0263e11546db49
+  0x0072 DECOMP_SIGNATURE   len  70  (+4 header)
+      3044022025d23ab633bf20dee9ef926f03df7099740aa7b23bad46d0141589d7
+      0ad1f61e022062820391dc313d6532b22984a4eb7ba8c3aa677cdcd332dbc772
+      35522ad44a9d
+
+Unprotected TLV area: 151 bytes (info magic 0x6907, 4-byte info header)
+  0x0010 SHA256             len  32  (+4 header)
+      dbb6a7cd4b72db206e03b6ef4e49c792de61c3a9584567fee9c4fdbf7b2bd1a4
+  0x0001 KEYHASH            len  32  (+4 header)
+      e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6
+  0x0022 ECDSA_SIG          len  71  (+4 header)
+      3045022007a6d2989f45087b9f8fc0a6eee2a1877bd94ce5aa2a3b4e13b05c78
+      03df166e022100b43150e151caa582a664936db20db91abc9b260d256c26839e
+      fd5ddaf390d0ef
+
+Total metadata: 305 bytes (32 header + 122 protected + 151 unprotected)

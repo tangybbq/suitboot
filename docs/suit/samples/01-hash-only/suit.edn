@@ -1,0 +1,31 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'd20cdc5217d2d8b4660d8232628d5c979a484bd0483547d80ee56d94488c1924'
+        ] >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

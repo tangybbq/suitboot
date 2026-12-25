@@ -1,0 +1,1027 @@
+; ---- sample root (not from any spec) ----
+suit-sample-root = SUIT_Envelope_Tagged
+; ---- manifest ----
+SUIT_start = SUIT_Envelope_Tagged / SUIT_Manifest_Tagged / start
+SUIT_Envelope_Tagged = #6.107(SUIT_Envelope)
+SUIT_Envelope = {
+  suit-authentication-wrapper => bstr .cbor SUIT_Authentication,
+  suit-manifest  => bstr .cbor SUIT_Manifest,
+  SUIT_Severable_Manifest_Members,
+  * SUIT_Integrated_Payload,
+  * $$SUIT_Envelope_Extensions,
+}
+
+SUIT_Authentication = [
+    bstr .cbor SUIT_Digest,
+    * bstr .cbor SUIT_Authentication_Block
+]
+
+SUIT_Digest = [
+  suit-digest-algorithm-id : suit-cose-hash-algs,
+  suit-digest-bytes : bstr,
+  * $$SUIT_Digest-extensions
+]
+
+SUIT_Authentication_Block /= COSE_Mac_Tagged
+SUIT_Authentication_Block /= COSE_Sign_Tagged
+SUIT_Authentication_Block /= COSE_Mac0_Tagged
+SUIT_Authentication_Block /= COSE_Sign1_Tagged
+
+SUIT_Severable_Manifest_Members = (
+  ? suit-payload-fetch => bstr .cbor SUIT_Command_Sequence,
+  ? suit-install => bstr .cbor SUIT_Command_Sequence,
+  ? suit-text => bstr .cbor SUIT_Text_Map,
+  * $$SUIT_severable-members-extensions,
+)
+
+SUIT_Integrated_Payload = (suit-integrated-payload-key => bstr)
+suit-integrated-payload-key = tstr
+
+SUIT_Manifest_Tagged = #6.1070(SUIT_Manifest)
+
+SUIT_Manifest = {
+    suit-manifest-version         => 1,
+    suit-manifest-sequence-number => uint,
+    suit-common                   => bstr .cbor SUIT_Common,
+    ? suit-reference-uri          => tstr,
+    SUIT_Unseverable_Members,
+    SUIT_Severable_Members_Choice,
+    * $$SUIT_Manifest_Extensions,
+}
+
+
+
+
+
+
+
+
+SUIT_Unseverable_Members = (
+  ? suit-validate => bstr .cbor SUIT_Command_Sequence,
+  ? suit-load => bstr .cbor SUIT_Command_Sequence,
+  ? suit-invoke => bstr .cbor SUIT_Command_Sequence,
+  * $$unseverable-manifest-member-extensions,
+)
+
+SUIT_Severable_Members_Choice = (
+  ? suit-payload-fetch => SUIT_Digest /
+      bstr .cbor SUIT_Command_Sequence,
+  ? suit-install => SUIT_Digest / bstr .cbor SUIT_Command_Sequence,
+  ? suit-text => SUIT_Digest / bstr .cbor SUIT_Text_Map,
+  * $$severable-manifest-members-choice-extensions
+)
+
+SUIT_Common = {
+    ? suit-components             => SUIT_Components,
+    ? suit-shared-sequence        => bstr .cbor SUIT_Shared_Sequence,
+    * $$SUIT_Common-extensions,
+}
+
+SUIT_Components           = [ + SUIT_Component_Identifier ]
+
+;REQUIRED to implement:
+suit-cose-hash-algs /= cose-alg-sha-256
+
+;OPTIONAL to implement:
+suit-cose-hash-algs /= cose-alg-shake128
+suit-cose-hash-algs /= cose-alg-sha-384
+suit-cose-hash-algs /= cose-alg-sha-512
+suit-cose-hash-algs /= cose-alg-shake256
+
+SUIT_Component_Identifier =  [* bstr]
+
+SUIT_Shared_Sequence = [
+    + ( SUIT_Condition // SUIT_Shared_Commands )
+]
+
+SUIT_Shared_Commands //= (suit-directive-set-component-index,  IndexArg)
+SUIT_Shared_Commands //= (suit-directive-run-sequence,
+    bstr .cbor SUIT_Shared_Sequence)
+SUIT_Shared_Commands //= (suit-directive-try-each,
+    SUIT_Directive_Try_Each_Argument_Shared)
+SUIT_Shared_Commands //= (suit-directive-override-parameters,
+    {+ $$SUIT_Parameters})
+
+IndexArg /= uint
+IndexArg /= true
+
+
+
+
+
+
+
+IndexArg /= [+uint]
+
+
+SUIT_Directive_Try_Each_Argument_Shared = [
+    2* bstr .cbor SUIT_Shared_Sequence,
+    ?nil
+]
+
+SUIT_Command_Sequence = [ + (
+    SUIT_Condition // SUIT_Directive // SUIT_Command_Custom
+) ]
+
+SUIT_Command_Custom = (suit-command-custom, bstr/tstr/int/nil)
+SUIT_Condition //= (suit-condition-vendor-identifier, SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-class-identifier,  SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-device-identifier, SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-image-match,       SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-component-slot,    SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-check-content,     SUIT_Rep_Policy)
+SUIT_Condition //= (suit-condition-abort,             SUIT_Rep_Policy)
+
+SUIT_Directive //= (suit-directive-write,             SUIT_Rep_Policy)
+SUIT_Directive //= (suit-directive-set-component-index,  IndexArg)
+SUIT_Directive //= (suit-directive-run-sequence,
+    bstr .cbor SUIT_Command_Sequence)
+SUIT_Directive //= (suit-directive-try-each,
+    SUIT_Directive_Try_Each_Argument)
+SUIT_Directive //= (suit-directive-override-parameters,
+    {+ $$SUIT_Parameters})
+SUIT_Directive //= (suit-directive-fetch,             SUIT_Rep_Policy)
+SUIT_Directive //= (suit-directive-copy,              SUIT_Rep_Policy)
+SUIT_Directive //= (suit-directive-swap,              SUIT_Rep_Policy)
+SUIT_Directive //= (suit-directive-invoke,            SUIT_Rep_Policy)
+
+SUIT_Directive_Try_Each_Argument = [
+    2* bstr .cbor SUIT_Command_Sequence,
+    ?nil
+]
+
+SUIT_Rep_Policy = uint .bits suit-reporting-bits
+
+suit-reporting-bits = &(
+    suit-send-record-on-success : 0,
+    suit-send-record-on-failure : 1,
+    suit-send-sysinfo-success : 2,
+    suit-send-sysinfo-failure : 3
+)
+
+
+
+
+
+
+
+
+$$SUIT_Parameters //= (suit-parameter-vendor-identifier =>
+    (RFC4122_UUID / cbor-pen))
+
+cbor-pen = #6.112(bstr)
+
+$$SUIT_Parameters //= (suit-parameter-class-identifier => RFC4122_UUID)
+$$SUIT_Parameters //= (suit-parameter-image-digest
+    => bstr .cbor SUIT_Digest)
+$$SUIT_Parameters //= (suit-parameter-image-size => uint)
+$$SUIT_Parameters //= (suit-parameter-component-slot => uint)
+
+$$SUIT_Parameters //= (suit-parameter-uri => tstr)
+$$SUIT_Parameters //= (suit-parameter-fetch-arguments => bstr)
+$$SUIT_Parameters //= (suit-parameter-source-component => uint)
+$$SUIT_Parameters //= (suit-parameter-invoke-args => bstr)
+
+$$SUIT_Parameters //= (suit-parameter-device-identifier => RFC4122_UUID)
+
+$$SUIT_Parameters //= (suit-parameter-custom => int/bool/tstr/bstr)
+
+$$SUIT_Parameters //= (suit-parameter-content => bstr)
+$$SUIT_Parameters //= (suit-parameter-strict-order => bool)
+$$SUIT_Parameters //= (suit-parameter-soft-failure => bool)
+
+RFC4122_UUID = bstr .size 16
+
+tag38-ltag = text .regexp "[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*"
+SUIT_Text_Map = {
+    + tag38-ltag => SUIT_Text_LMap
+}
+SUIT_Text_LMap = {
+    SUIT_Text_Keys,
+    * SUIT_Component_Identifier => {
+        SUIT_Text_Component_Keys
+    }
+}
+
+SUIT_Text_Component_Keys = (
+    ? suit-text-vendor-name           => tstr,
+    ? suit-text-model-name            => tstr,
+    ? suit-text-vendor-domain         => tstr,
+    ? suit-text-model-info            => tstr,
+    ? suit-text-component-description => tstr,
+    ? suit-text-component-version     => tstr,
+    * $$suit-text-component-key-extensions
+)
+
+SUIT_Text_Keys = (
+
+
+
+
+
+
+
+    ? suit-text-manifest-description => tstr,
+    ? suit-text-update-description   => tstr,
+    ? suit-text-manifest-json-source => tstr,
+    ? suit-text-manifest-yaml-source => tstr,
+    * $$suit-text-key-extensions
+)
+
+suit-authentication-wrapper = 2
+suit-manifest = 3
+
+;REQUIRED to implement:
+cose-alg-sha-256 = -16
+
+;OPTIONAL to implement:
+cose-alg-shake128 = -18
+cose-alg-sha-384 = -43
+cose-alg-sha-512 = -44
+cose-alg-shake256 = -45
+
+;Unseverable, recipient-necessary
+suit-manifest-version = 1
+suit-manifest-sequence-number = 2
+suit-common = 3
+suit-reference-uri = 4
+suit-validate = 7
+suit-load = 8
+suit-invoke = 9
+;Severable, recipient-necessary
+suit-payload-fetch = 16
+suit-install = 20
+;Severable, recipient-unnecessary
+suit-text = 23
+
+suit-components = 2
+suit-shared-sequence = 4
+
+suit-command-custom = nint
+
+suit-condition-vendor-identifier = 1
+suit-condition-class-identifier  = 2
+suit-condition-image-match       = 3
+suit-condition-component-slot    = 5
+suit-condition-check-content     = 6
+
+suit-condition-abort                    = 14
+suit-condition-device-identifier        = 24
+
+suit-directive-set-component-index      = 12
+
+
+
+
+
+
+
+suit-directive-try-each                 = 15
+suit-directive-write                    = 18
+suit-directive-override-parameters      = 20
+suit-directive-fetch                    = 21
+suit-directive-copy                     = 22
+suit-directive-invoke                   = 23
+
+suit-directive-swap                     = 31
+suit-directive-run-sequence             = 32
+
+suit-parameter-vendor-identifier = 1
+suit-parameter-class-identifier  = 2
+suit-parameter-image-digest      = 3
+suit-parameter-component-slot    = 5
+
+suit-parameter-strict-order      = 12
+suit-parameter-soft-failure      = 13
+suit-parameter-image-size        = 14
+suit-parameter-content           = 18
+
+suit-parameter-uri               = 21
+suit-parameter-source-component  = 22
+suit-parameter-invoke-args       = 23
+
+suit-parameter-device-identifier = 24
+suit-parameter-fetch-arguments   = 25
+
+suit-parameter-custom = nint
+
+suit-text-manifest-description  = 1
+suit-text-update-description    = 2
+suit-text-manifest-json-source  = 3
+suit-text-manifest-yaml-source  = 4
+
+suit-text-vendor-name           = 1
+suit-text-model-name            = 2
+suit-text-vendor-domain         = 3
+suit-text-model-info            = 4
+suit-text-component-description = 5
+suit-text-component-version     = 6
+
+; ---- update-management ----
+$$unseverable-manifest-member-extensions //= (
+    suit-set-version =>
+        bstr .cbor SUIT_Condition_Version_Comparison_Value
+)
+$$SUIT_severable-members-extensions //= (
+    suit-coswid => bstr .cbor concise-swid-tag)
+
+$$severable-manifest-members-choice-extensions //= (
+    suit-coswid => bstr .cbor concise-swid-tag / SUIT_Digest
+)
+
+SUIT_Condition //= (
+    suit-condition-image-not-match,   SUIT_Rep_Policy)
+SUIT_Condition //= (
+    suit-condition-use-before,        SUIT_Rep_Policy)
+SUIT_Condition //= (
+    suit-condition-minimum-battery,   SUIT_Rep_Policy)
+SUIT_Condition //= (
+    suit-condition-update-authorized, SUIT_Rep_Policy)
+SUIT_Condition //= (
+    suit-condition-version,           SUIT_Rep_Policy)
+
+SUIT_Directive //= (
+    suit-directive-wait,              SUIT_Rep_Policy)
+
+SUIT_Directive //= (
+    suit-directive-override-multiple, SUIT_Override_Mult_Arg)
+SUIT_Directive //=(
+    suit-directive-copy-params,       SUIT_Directive_Copy_Params)
+
+
+SUIT_Override_Mult_Arg = {
+    + uint => {+ $$SUIT_Parameters}
+
+
+
+
+
+
+
+}
+SUIT_Directive_Copy_Params = {
+    + uint => [+ int]
+}
+
+SUIT_Wait_Event = { + SUIT_Wait_Events }
+
+SUIT_Wait_Events //= (suit-wait-event-authorization => int)
+SUIT_Wait_Events //= (suit-wait-event-power => int)
+SUIT_Wait_Events //= (suit-wait-event-network => int)
+SUIT_Wait_Events //= (suit-wait-event-other-device-version
+    => SUIT_Wait_Event_Argument_Other_Device_Version)
+SUIT_Wait_Events //= (suit-wait-event-time => uint); Timestamp
+SUIT_Wait_Events //= (suit-wait-event-time-of-day
+    => uint); Time of Day (seconds since 00:00:00)
+SUIT_Wait_Events //= (suit-wait-event-day-of-week
+    => uint); Days since Sunday
+SUIT_Wait_Events //= (suit-wait-event-time-of-day-utc
+    => uint); Time of Day UTC (seconds since 00:00:00)
+SUIT_Wait_Events //= (suit-wait-event-day-of-week-utc
+    => uint); Days since Sunday UTC
+
+SUIT_Wait_Event_Argument_Other_Device_Version = [
+    other-device: bstr,
+    other-device-version: [ + SUIT_Parameter_Version_Match ]
+]
+
+$$SUIT_Parameters //= (suit-parameter-use-before => uint)
+$$SUIT_Parameters //= (suit-parameter-minimum-battery => uint)
+$$SUIT_Parameters //= (suit-parameter-update-priority => int)
+$$SUIT_Parameters //= (suit-parameter-version =>
+    bstr .cbor SUIT_Parameter_Version_Match)
+$$SUIT_Parameters //= (suit-parameter-wait-info =>
+    bstr .cbor SUIT_Wait_Event)
+$$SUIT_Parameters //= (suit-parameter-component-metadata =>
+    bstr .cbor SUIT_Component_Metadata)
+
+SUIT_Parameter_Version_Match = [
+    suit-condition-version-comparison-type:
+        SUIT_Condition_Version_Comparison_Types,
+    suit-condition-version-comparison-value:
+        SUIT_Condition_Version_Comparison_Value
+]
+SUIT_Condition_Version_Comparison_Types /=
+    suit-condition-version-comparison-greater
+SUIT_Condition_Version_Comparison_Types /=
+    suit-condition-version-comparison-greater-equal
+SUIT_Condition_Version_Comparison_Types /=
+
+
+
+
+
+
+
+    suit-condition-version-comparison-equal
+SUIT_Condition_Version_Comparison_Types /=
+    suit-condition-version-comparison-lesser-equal
+SUIT_Condition_Version_Comparison_Types /=
+    suit-condition-version-comparison-lesser
+
+suit-condition-version-comparison-greater = 1
+suit-condition-version-comparison-greater-equal = 2
+suit-condition-version-comparison-equal = 3
+suit-condition-version-comparison-lesser-equal = 4
+suit-condition-version-comparison-lesser = 5
+
+SUIT_Condition_Version_Comparison_Value = [+int]
+
+
+SUIT_Component_Metadata = {
+    ? suit-meta-default-permissions => SUIT_meta_permissions,
+    ? suit-meta-user-permissions => SUIT_meta_permission_map,
+    ? suit-meta-group-permissions => SUIT_meta_permission_map,
+    ? suit-meta-role-permissions => SUIT_meta_permission_map,
+    ? suit-meta-file-type => SUIT_Filetype,
+    ? suit-meta-modification-time => #6.1(uint),
+    ? suit-meta-creation-time => #6.1(uint),
+    ? suit-meta-creator => SUIT_meta_actor_id,
+    * $$SUIT_Component_Metadata_Extensions
+}
+
+suit-meta-default-permissions = 1
+suit-meta-user-permissions = 2
+suit-meta-group-permissions = 3
+suit-meta-role-permissions = 4
+suit-meta-file-type = 5
+suit-meta-modification-time = 6
+suit-meta-creation-time = 7
+suit-meta-creator = 8
+
+SUIT_meta_permissions = uint .bits SUIT_meta_permission_bits
+SUIT_meta_permission_bits = &(
+    write_attr_ex: 13,
+    read_attr_ex: 12,
+    sync: 11,
+    delete: 10,
+    recurse_delete: 9,
+    write_attr: 8,
+    change_owner: 7,
+    change_perm: 6,
+    read_perm: 5,
+    read_attr: 4,
+
+
+
+
+
+
+
+    createdir_append: 3,
+    list_read: 2,
+    create_write: 1,
+    traverse_exec: 0,
+    * $$SUIT_meta_permission_bits_extensions
+)
+
+SUIT_meta_permission_map = {
+    + SUIT_meta_actor_id => SUIT_meta_permissions
+}
+
+SUIT_meta_actor_id = UUID_Tagged / bstr / tstr / int
+UUID_Tagged = #6.37(bstr)
+
+SUIT_Filetype /= suit-filetype-regular
+SUIT_Filetype /= suit-filetype-directory
+SUIT_Filetype /= suit-filetype-symlink
+
+suit-filetype-regular = 1
+suit-filetype-directory = 2
+suit-filetype-symlink = 3
+
+
+
+$$suit-text-component-key-extensions //= (
+    suit-text-version-required => tstr)
+$$suit-text-component-key-extensions //= (
+    suit-text-current-version => tstr)
+
+suit-set-version = 6
+suit-coswid = 14
+suit-condition-use-before        = 4
+suit-condition-image-not-match          = 25
+suit-condition-minimum-battery          = 26
+suit-condition-update-authorized        = 27
+suit-condition-version                  = 28
+
+suit-directive-wait                     = 29
+suit-directive-override-multiple        = 34
+suit-directive-copy-params              = 35
+
+suit-wait-event-authorization        = 1
+suit-wait-event-power                = 2
+suit-wait-event-network              = 3
+suit-wait-event-other-device-version = 4
+suit-wait-event-time                 = 5
+suit-wait-event-time-of-day          = 6
+suit-wait-event-day-of-week          = 7
+
+
+
+
+
+
+
+suit-wait-event-time-of-day-utc      = 8
+suit-wait-event-day-of-week-utc      = 9
+
+suit-parameter-use-before         = 4
+suit-parameter-minimum-battery    = 26
+suit-parameter-update-priority    = 27
+suit-parameter-version            = 28
+suit-parameter-wait-info          = 29
+suit-parameter-component-metadata = 30
+
+suit-text-version-required      = 7
+suit-text-current-version       = 8
+
+; ---- trust-domains ----
+$$SUIT_Envelope_Extensions //= (
+    suit-integrated-dependency-key => bstr .cbor SUIT_Envelope)
+
+$$SUIT_Manifest_Extensions //=
+    (suit-manifest-component-id => SUIT_Component_Identifier)
+
+$$SUIT_severable-members-extensions //=
+    (suit-dependency-resolution => bstr .cbor SUIT_Command_Sequence)
+
+$$SUIT_severable-members-extensions //=
+    (suit-candidate-verification => bstr .cbor SUIT_Command_Sequence)
+
+$$unseverable-manifest-member-extensions //=
+    (suit-uninstall => bstr .cbor SUIT_Command_Sequence)
+
+suit-integrated-dependency-key = tstr
+
+$$severable-manifest-members-choice-extensions //= (
+    suit-dependency-resolution =>
+        bstr .cbor SUIT_Command_Sequence / SUIT_Digest)
+
+$$SUIT_Common-extensions //= (
+    suit-dependencies => SUIT_Dependencies
+)
+SUIT_Dependencies = {
+    + uint => SUIT_Dependency_Metadata
+}
+SUIT_Dependency_Metadata = {
+    ? suit-dependency-prefix => SUIT_Component_Identifier
+    * $$SUIT_Dependency_Extensions
+}
+
+
+
+
+
+
+
+
+SUIT_Condition //= (
+    suit-condition-dependency-integrity, SUIT_Rep_Policy)
+SUIT_Condition //= (
+    suit-condition-is-dependency, SUIT_Rep_Policy)
+
+SUIT_Directive //= (
+    suit-directive-process-dependency, SUIT_Rep_Policy)
+SUIT_Directive //= (suit-directive-set-parameters,
+    {+ $$SUIT_Parameters})
+SUIT_Directive //= (
+    suit-directive-unlink, SUIT_Rep_Policy)
+
+suit-manifest-component-id = 5
+
+suit-delegation = 1
+suit-dependency-resolution = 15
+suit-candidate-verification = 18
+suit-uninstall = 24
+
+suit-dependencies = 1
+
+suit-dependency-prefix = 1
+
+suit-condition-dependency-integrity     = 7
+suit-condition-is-dependency            = 8
+suit-directive-process-dependency       = 11
+suit-directive-set-parameters           = 19
+suit-directive-unlink                   = 33
+
+; ---- firmware-encryption ----
+SUIT_Encryption_Info = #6.96(COSE_Encrypt)
+
+$$SUIT_Parameters //= (suit-parameter-encryption-info =>
+    bstr .cbor SUIT_Encryption_Info)
+
+suit-parameter-encryption-info = 19
+
+; ---- cose ----
+start = COSE_Messages / COSE_Key / COSE_KeySet / Internal_Types
+
+Internal_Types = Sig_structure / Enc_structure / MAC_structure
+
+COSE_Messages = COSE_Untagged_Message / COSE_Tagged_Message
+
+COSE_Untagged_Message = COSE_Sign / COSE_Sign1 /
+    COSE_Encrypt / COSE_Encrypt0 /
+    COSE_Mac / COSE_Mac0
+
+COSE_Tagged_Message = COSE_Sign_Tagged / COSE_Sign1_Tagged /
+    COSE_Encrypt_Tagged / COSE_Encrypt0_Tagged /
+    COSE_Mac_Tagged / COSE_Mac0_Tagged
+
+COSE_Encrypt0_Tagged = #6.16(COSE_Encrypt0)
+
+COSE_Encrypt0 = [
+    Headers,
+    ciphertext : bstr / nil,
+]
+
+Sig_structure = [
+    context : "Signature" / "Signature1",
+    body_protected : empty_or_serialized_map,
+    ? sign_protected : empty_or_serialized_map,
+    external_aad : bstr,
+    payload : bstr
+]
+
+Enc_structure = [
+    context : "Encrypt" / "Encrypt0" / "Enc_Recipient" /
+        "Mac_Recipient" / "Rec_Recipient",
+    protected : empty_or_serialized_map,
+    external_aad : bstr
+]
+
+MAC_structure = [
+     context : "MAC" / "MAC0",
+     protected : empty_or_serialized_map,
+     external_aad : bstr,
+     payload : bstr
+]
+
+COSE_KeySet = [+COSE_Key]
+
+label = int / tstr
+
+values = any
+
+Headers = (
+    protected : empty_or_serialized_map,
+    unprotected : header_map
+)
+
+header_map = {
+    Generic_Headers,
+    * label => values
+}
+
+empty_or_serialized_map = bstr .cbor header_map / bstr .size 0
+
+Generic_Headers = (
+    ? 1 => int / tstr,  ; algorithm identifier
+    ? 2 => [+label],    ; criticality
+    ? 3 => tstr / int,  ; content type
+    ? 4 => bstr,        ; key identifier
+    ? ( 5 => bstr //    ; IV
+        6 => bstr )     ; Partial IV
+)
+
+COSE_Sign_Tagged = #6.98(COSE_Sign)
+
+COSE_Sign = [
+    Headers,
+    payload : bstr / nil,
+    signatures : [+ COSE_Signature]
+]
+
+COSE_Signature =  [
+    Headers,
+    signature : bstr
+]
+
+COSE_Sign1_Tagged = #6.18(COSE_Sign1)
+
+COSE_Sign1 = [
+    Headers,
+    payload : bstr / nil,
+    signature : bstr
+]
+
+COSE_Encrypt_Tagged = #6.96(COSE_Encrypt)
+
+COSE_Encrypt = [
+    Headers,
+    ciphertext : bstr / nil,
+    recipients : [+COSE_recipient]
+]
+
+COSE_recipient = [
+    Headers,
+    ciphertext : bstr / nil,
+    ? recipients : [+COSE_recipient]
+]
+
+COSE_Mac_Tagged = #6.97(COSE_Mac)
+
+COSE_Mac = [
+   Headers,
+   payload : bstr / nil,
+   tag : bstr,
+   recipients : [+COSE_recipient]
+]
+
+COSE_Mac0_Tagged = #6.17(COSE_Mac0)
+
+COSE_Mac0 = [
+   Headers,
+   payload : bstr / nil,
+   tag : bstr,
+]
+
+COSE_Key = {
+    1 => tstr / int,          ; kty
+    ? 2 => bstr,              ; kid
+    ? 3 => tstr / int,        ; alg
+    ? 4 => [+ (tstr / int) ], ; key_ops
+    ? 5 => bstr,              ; Base IV
+    * label => values
+}
+
+; ---- coswid ----
+concise-swid-tag = {
+  tag-id => text / bstr .size 16,
+  tag-version => integer,
+  ? corpus => bool,
+  ? patch => bool,
+  ? supplemental => bool,
+  software-name => text,
+  ? software-version => text,
+  ? version-scheme => $version-scheme,
+  ? media => text,
+  ? software-meta => one-or-more<software-meta-entry>,
+  entity => one-or-more<entity-entry>,
+  ? link => one-or-more<link-entry>,
+  ? payload-or-evidence,
+  * $$coswid-extension,
+  global-attributes,
+}
+
+payload-or-evidence //= ( payload => payload-entry )
+payload-or-evidence //= ( evidence => evidence-entry )
+
+any-uri = uri
+coswid-label = text / int
+
+$version-scheme /= multipartnumeric
+$version-scheme /= multipartnumeric-suffix
+$version-scheme /= alphanumeric
+$version-scheme /= decimal
+$version-scheme /= semver
+$version-scheme /= int / text
+
+any-attribute = (
+  coswid-label => one-or-more<text> / one-or-more<int>
+)
+
+one-or-more<T> = T / [ 2* T ]
+
+global-attributes = (
+  ? lang => text,
+  * any-attribute,
+)
+
+hash-entry = [
+  hash-alg-id: int,
+  hash-value: bytes,
+]
+
+entity-entry = {
+  entity-name => text,
+  ? reg-id => any-uri,
+  role => one-or-more<$role>,
+  ? thumbprint => hash-entry,
+  * $$entity-extension,
+  global-attributes,
+}
+
+$role /= tag-creator
+$role /= software-creator
+$role /= aggregator
+$role /= distributor
+$role /= licensor
+$role /= maintainer
+$role /= int / text
+
+link-entry = {
+  ? artifact => text,
+  href => any-uri,
+  ? media => text,
+  ? ownership => $ownership,
+  rel => $rel,
+  ? media-type => text,
+  ? use => $use,
+  * $$link-extension,
+  global-attributes,
+}
+
+$ownership /= shared
+$ownership /= private
+$ownership /= abandon
+$ownership /= int / text
+
+$rel /= ancestor
+$rel /= component
+$rel /= feature
+$rel /= installationmedia
+$rel /= packageinstaller
+$rel /= parent
+$rel /= patches
+$rel /= requires
+$rel /= see-also
+$rel /= supersedes
+$rel /= supplemental
+$rel /= -256..65536 / text
+
+$use /= optional
+$use /= required
+$use /= recommended
+$use /= int / text
+
+software-meta-entry = {
+  ? activation-status => text,
+  ? channel-type => text,
+  ? colloquial-version => text,
+  ? description => text,
+  ? edition => text,
+  ? entitlement-data-required => bool,
+  ? entitlement-key => text,
+  ? generator => text / bstr .size 16,
+  ? persistent-id => text,
+  ? product => text,
+  ? product-family => text,
+  ? revision => text,
+  ? summary => text,
+  ? unspsc-code => text,
+  ? unspsc-version => text,
+  * $$software-meta-extension,
+  global-attributes,
+}
+
+path-elements-group = ( ? directory => one-or-more<directory-entry>,
+                        ? file => one-or-more<file-entry>,
+                      )
+
+resource-collection = (
+  path-elements-group,
+  ? process => one-or-more<process-entry>,
+  ? resource => one-or-more<resource-entry>,
+  * $$resource-collection-extension,
+)
+
+file-entry = {
+  filesystem-item,
+  ? size => uint,
+  ? file-version => text,
+  ? hash => hash-entry,
+  * $$file-extension,
+  global-attributes,
+}
+
+directory-entry = {
+  filesystem-item,
+  ? path-elements => { path-elements-group },
+  * $$directory-extension,
+  global-attributes,
+}
+
+process-entry = {
+  process-name => text,
+  ? pid => integer,
+  * $$process-extension,
+  global-attributes,
+}
+
+resource-entry = {
+  type => text,
+  * $$resource-extension,
+  global-attributes,
+}
+
+filesystem-item = (
+  ? key => bool,
+  ? location => text,
+  fs-name => text,
+  ? root => text,
+)
+
+payload-entry = {
+  resource-collection,
+  * $$payload-extension,
+  global-attributes,
+}
+
+evidence-entry = {
+  resource-collection,
+  ? date => integer-time,
+  ? device-id => text,
+  ? location => text,
+  * $$evidence-extension,
+  global-attributes,
+}
+
+integer-time = #6.1(int)
+
+; "global map member" integer indices
+tag-id = 0
+software-name = 1
+entity = 2
+evidence = 3
+link = 4
+software-meta = 5
+payload = 6
+hash = 7
+corpus = 8
+patch = 9
+media = 10
+supplemental = 11
+tag-version = 12
+software-version = 13
+version-scheme = 14
+lang = 15
+directory = 16
+file = 17
+process = 18
+resource = 19
+size = 20
+file-version = 21
+key = 22
+location = 23
+fs-name = 24
+root = 25
+path-elements = 26
+process-name = 27
+pid = 28
+type = 29
+entity-name = 31
+reg-id = 32
+role = 33
+thumbprint = 34
+date = 35
+device-id = 36
+artifact = 37
+href = 38
+ownership = 39
+rel = 40
+media-type = 41
+use = 42
+activation-status = 43
+channel-type = 44
+colloquial-version = 45
+description = 46
+edition = 47
+entitlement-data-required = 48
+entitlement-key = 49
+generator = 50
+persistent-id = 51
+product = 52
+product-family = 53
+revision = 54
+summary = 55
+unspsc-code = 56
+unspsc-version = 57
+
+; "version-scheme" integer indices
+multipartnumeric = 1
+multipartnumeric-suffix = 2
+alphanumeric = 3
+decimal = 4
+semver = 16384
+
+; "role" integer indices
+tag-creator=1
+software-creator=2
+aggregator=3
+distributor=4
+licensor=5
+maintainer=6
+
+; "ownership" integer indices
+abandon=1
+private=2
+shared=3
+
+; "rel" integer indices
+ancestor=1
+component=2
+feature=3
+installationmedia=4
+packageinstaller=5
+parent=6
+patches=7
+requires=8
+see-also=9
+supersedes=10
+; supplemental=11 ; already defined
+
+; "use" integer indices
+optional=1
+required=2
+recommended=3

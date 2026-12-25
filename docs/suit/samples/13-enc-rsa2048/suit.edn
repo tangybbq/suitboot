@@ -1,0 +1,88 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'a71427bb217b8032ad780571647ef038edf0dc268e8f18c1167cdc0f63be6f19'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -37 / "PS256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'fc5701dc6135e1323847bdc40f04d2e5bee5833b23c29f93593d00018cfa9994' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                a7d34315f47ec9284add8c343d041252c84ba34ae72f2f6d6aacc5944fdffa63
+                767480a33237431c338d0b6b4b8f58ea7d87c41eebcfc5013951f005fce63bf8
+                bb2d9dd0dd316d4bd149da0de6dbf3a14ccbc14eb03e2dbc0b6c8f63863b3455
+                651b6300a524afdd0853d640c7006bdb9ae8d542b9547c6e535f47ec46293340
+                9251627be2beea9560e923358ae4d107098aae78a0ee9867c944b404350f6a1b
+                3588bc63225821b78d684aee3a72cb87f8b7b774acc76a3cadccd8ae379b1ab5
+                1310950f11cb41bec1902c5523badfd84904741034e5877e4221d23e44165737
+                9d8985e7b9bfb48128d69d87fadf0283260f9b8b2a34e4e3614012405fa90cea'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [
+                [h'00', h'00'] / image 0, primary slot /,
+                [h'00', h'01'] / image 0, secondary slot /
+            ],
+            / shared-sequence / 4: << [
+                / directive-set-component-index / 12, 0,
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / directive-set-component-index / 12, 0,
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-set-component-index / 12, 0,
+            / directive-invoke / 23, 2
+        ] >>,
+        / install / 20: << [
+            / directive-set-component-index / 12, 0,
+            / directive-override-parameters / 20, {
+                / encryption-info / 19: << 96([
+                    / protected / h'',
+                    / unprotected / {
+                        / alg / 1: -65534 / "A128CTR" /,
+                        / IV / 5: h'036caf419f999f407e4f06b81e1bb649'
+                    },
+                    / detached ciphertext / null,
+                    / recipients / [
+                        [
+                            / protected / h'',
+                            / unprotected / {
+                                / alg / 1: -41 / "RSAES-OAEP w/ SHA-256" /
+                            },
+                            / encrypted CEK / h'
+                                7fb88b52d951baccc5f95dee4ed86f082aa0ffee4a43c9ec2864bb9f4abe7bf1
+                                96a110b5270aad5858c766e6a56bb00022e72c680208527961c8d7cec663921c
+                                d6f51eb3f6fc6ca400833cabb444760dcfebca8e98e86a892ae5ff25fe5fddc6
+                                db05b4ec973e0153f851bc6fd1a02ec2788a7a44e2feb04eae04d6fb251ca347
+                                ce5dcc0896b838b66ff2e24c3bdcd2106df21a4eb9eed9be00e74511ae40bb68
+                                f4ce560cb002b84a56131b4592e67785bc79d1a7ebf64cb31c587187e6cfd83d
+                                cad70af327a411d8a9dd714cd775058a9821b8ba63f00e1018d0c289e77e3bc9
+                                fd35346b98eeec43afc59d2c5972f34b676d2193078870aeaf8b1eebb1c55206'
+                        ]
+                    ]
+                ]) >>,
+                / source-component / 22: 1 / secondary slot /
+            },
+            / directive-copy / 22, 2,
+            / condition-image-match / 3, 15
+        ] >>
+    } >>
+})

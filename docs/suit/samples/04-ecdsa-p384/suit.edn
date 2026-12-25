@@ -1,0 +1,50 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -43 / "sha384" /,
+            / digest-bytes / h'
+                363f092d88ef8a1cef543de0943fbdf98390c8d5669a22ae00f5968b2d34428a
+                9afa154a590e991226a14b319a1f6c70'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -51 / "ESP384" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'
+                    85b7bd5f5dff9a03a99927adaf6ca6febde822c1a480928324a8e60323715c57
+                    79461c496a95aee8c4f90b99779f848a' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                73bdf58881c6179b650e961f4f21de216aba1f202e04c1d0773a80f8db7e3117
+                542a96ca41e770bd0d248b64091635e9c544804db78e6b9bf7189d59c0a47669
+                5390d0354b78613676f01b2207c28db1710e724e163561b8e42b79cd50c1ebe6'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -43 / "sha384" /,
+                        / digest-bytes / h'
+                            35cff6f41559540ef42006c82c52ebe5885b0709b20ecc7d310a471bff92f752
+                            5410346c555bf882bd5e03d9b12a1b8a'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

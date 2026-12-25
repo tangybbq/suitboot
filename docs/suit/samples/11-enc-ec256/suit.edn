@@ -1,0 +1,81 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'be4966b85b3f7785d524ba5da6beccb331da26489a3906df49d95d9fcbe4db9a'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                54719bf6e5fb587f602e02384ae9f5f52e3e43320edfa5ae428cf22ae5ce713c
+                8fb097b022c54f60e6d500d0ce13cd0e43c4c5de8edc7c2e6c48c9d22534ee5a'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [
+                [h'00', h'00'] / image 0, primary slot /,
+                [h'00', h'01'] / image 0, secondary slot /
+            ],
+            / shared-sequence / 4: << [
+                / directive-set-component-index / 12, 0,
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / directive-set-component-index / 12, 0,
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-set-component-index / 12, 0,
+            / directive-invoke / 23, 2
+        ] >>,
+        / install / 20: << [
+            / directive-set-component-index / 12, 0,
+            / directive-override-parameters / 20, {
+                / encryption-info / 19: << 96([
+                    / protected / h'',
+                    / unprotected / {
+                        / alg / 1: -65534 / "A128CTR" /,
+                        / IV / 5: h'036caf419f999f407e4f06b81e1bb649'
+                    },
+                    / detached ciphertext / null,
+                    / recipients / [
+                        [
+                            / protected / << {
+                                / alg / 1: -29 / "ECDH-ES + A128KW" /
+                            } >>,
+                            / unprotected / {
+                                / ephemeral key / -1: {
+                                    / kty / 1: 2 / EC2 /,
+                                    / crv / -1: 1 / P-256 /,
+                                    / x / -2: h'e2d3bff214e8bc766516fbb30f788bdc9e49cd766f473b2ad420edc4ea659646',
+                                    / y / -3: h'6a31219415e8e6c53b3bc5af0d3b90fe4c4b5825a3d713f56d7138b7e64b5991'
+                                }
+                            },
+                            / wrapped CEK / h'ab8da0c25f5b5924c47ba0c07b384ae739d268a9114c4b95'
+                        ]
+                    ]
+                ]) >>,
+                / source-component / 22: 1 / secondary slot /
+            },
+            / directive-copy / 22, 2,
+            / condition-image-match / 3, 15
+        ] >>
+    } >>
+})

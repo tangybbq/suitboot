@@ -1,0 +1,57 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'7e0022d51d2a0f74a011e08dd4c0943ba0864a3d90e2db85d4abda9251535d2d'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                e8f133f429c4f2e59ce5ade589c98f02d4ea94fd414f81695868990e70d9d207
+                3cd0dee3bd839fd5c6167a06082fa01f864ee25b8ba7c97071e7a2d4b2d96169'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [
+                [h'00', h'00'] / image 0, primary slot /,
+                [h'01', h'00'] / image 1, primary slot /
+            ],
+            / shared-sequence / 4: << [
+                / directive-set-component-index / 12, 0,
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / directive-set-component-index / 12, 1,
+            / directive-override-parameters / 20, {
+                / version / 28: << [
+                    2 / greater-equal /,
+                    [1, 2, 0, 0] / >= 1.2.0, build +0 dropped /
+                ] >>
+            },
+            / condition-version / 28, 15,
+            / directive-set-component-index / 12, 0,
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-set-component-index / 12, 0,
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

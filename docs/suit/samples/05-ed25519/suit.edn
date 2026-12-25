@@ -1,0 +1,43 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'd20cdc5217d2d8b4660d8232628d5c979a484bd0483547d80ee56d94488c1924'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -19 / "Ed25519" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'c1907fa4eac7fae3840a78902b6f0710b037e9968e5c6274a12a28790c7d4e3c' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                f659071ef2dd83c6199252c9b3e7801958748ad1919a4399a2522f3b164c94ef
+                247bcee1aff558b9e59cac0355906edb5881f485fa3040e1da40b75f4ae3590e'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

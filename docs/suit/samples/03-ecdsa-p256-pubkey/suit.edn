@@ -1,0 +1,52 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'd20cdc5217d2d8b4660d8232628d5c979a484bd0483547d80ee56d94488c1924'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kccs / 14: {
+                    / cnf / 8: {
+                        / COSE_Key / 1: {
+                            / kty / 1: 2 / EC2 /,
+                            / crv / -1: 1 / P-256 /,
+                            / x / -2: h'2acb403ce8feed5ba44995a1a91daee8dbbe1937cd14fb2f245737e5953988d9',
+                            / y / -3: h'94b9d65aebd7cdd5308ad6fe48b24a6a810ee5f07d8b6834cc3a6afc538efac1'
+                        }
+                    }
+                }
+            },
+            / payload / null,
+            / signature / h'
+                734385ebf5a065ca04d07fe6674b512f8418f1f03bc6d1a66ff4e6c41ef46717
+                5ae1a3336e67f56ddf3e86737a793b9cad52e94c0b3175d44169f89261f4fa97'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [[h'00', h'00'] / image 0, primary slot /],
+            / shared-sequence / 4: << [
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

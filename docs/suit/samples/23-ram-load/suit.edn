@@ -1,0 +1,57 @@
+107({
+    / authentication-wrapper / 2: << [
+        / digest / << [
+            / algorithm-id / -16 / "sha256" /,
+            / digest-bytes / h'd4b394861faf9b25e59649ab0c1edcecfae66653d5a81743f50223518fda27c7'
+        ] >>,
+        / signature / << 18([
+            / protected / << {
+                / alg / 1: -9 / "ESP256" /
+            } >>,
+            / unprotected / {
+                / kid / 4: h'e30466f6b8470c1f29070b17f1e2d3e94d445e3f608087fdc711e4382bb538b6' / MCUboot KEYHASH value /
+            },
+            / payload / null,
+            / signature / h'
+                9a84707a5409778a32e33220051dbb979b806424f30848eade72641c39f1cae7
+                bbebca18df90bc09dad10293fe92bfc31455ea071266866312122f858b600739'
+        ]) >>
+    ] >>,
+    / manifest / 3: << {
+        / manifest-version / 1: 1,
+        / manifest-sequence-number / 2: 0,
+        / common / 3: << {
+            / components / 2: [
+                [h'00', h'00'] / image 0, primary slot /,
+                [h'00', h'02', h'20000000'] / image 0, RAM load region at 0x20000000 /
+            ],
+            / shared-sequence / 4: << [
+                / directive-set-component-index / 12, true / all components /,
+                / directive-override-parameters / 20, {
+                    / image-digest / 3: << [
+                        / algorithm-id / -16 / "sha256" /,
+                        / digest-bytes / h'49c8c2f454ff22a1bb741060486e0573dbe533be429d95cadc38d8a666c59bed'
+                    ] >>,
+                    / image-size / 14: 4096
+                }
+            ] >>
+        } >>,
+        / set-version / 6: << [1, 2, 3, 0] / 1.2.3 final; build +4 dropped / >>,
+        / validate / 7: << [
+            / directive-set-component-index / 12, 0,
+            / condition-image-match / 3, 15
+        ] >>,
+        / load / 8: << [
+            / directive-set-component-index / 12, 1,
+            / directive-override-parameters / 20, {
+                / source-component / 22: 0 / flash slot /
+            },
+            / directive-copy / 22, 2,
+            / condition-image-match / 3, 15
+        ] >>,
+        / invoke / 9: << [
+            / directive-set-component-index / 12, 1,
+            / directive-invoke / 23, 2
+        ] >>
+    } >>
+})

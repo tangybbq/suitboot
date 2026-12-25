@@ -1,0 +1,37 @@
+MCUboot image metadata
+
+Image header: 32 bytes (padded to hdr_size 0x200)
+  ih_load_addr        0x00000000
+  ih_hdr_size         0x200
+  ih_protect_tlv_size 0
+  ih_img_size         4096
+  ih_flags            0x00000004 ENCRYPTED_AES128
+  ih_ver              1.2.3+4
+
+Protected TLV area: absent
+
+Unprotected TLV area: 596 bytes (info magic 0x6907, 4-byte info header)
+  0x0010 SHA256             len  32  (+4 header)
+      7b2361a32660d55eed997541041da62d271e1a802ee4b476ba09cee3eeabd4d7
+  0x0001 KEYHASH            len  32  (+4 header)
+      fc5701dc6135e1323847bdc40f04d2e5bee5833b23c29f93593d00018cfa9994
+  0x0020 RSA2048_PSS        len 256  (+4 header)
+      a52a943b0dff242e870c2b3e1528f81c731813fe97369c21723cc0fd7a401523
+      1b3290786935f3a0d92f60eb0b82ec0205224d58e41219db5e218b763814a30f
+      55acb7c3d09239f5443ef0299d340ec0e156f0c82fdbefbc5478ac843b3a4b88
+      b815d894e0c52c2aa597fcf142d76206baa1359fafd52277c59672f10daea630
+      a76057ce2998e018e28dce7e3919fe771bd27b101a9c5c5c85bb6415f488ec2d
+      50bf61a10a3f763359002fc7299dae941482c3a16cc983c1db750be19f6607dd
+      8461a281b8729e30dfa5b57d7b178c03ba9118d2873f87b6516701cee7bcb189
+      d6ecfe709fd1c560c52475c68ac9e37c26dba0babe87c2400d884746147b30bd
+  0x0030 ENC_RSA2048        len 256  (+4 header)
+      488359c639b58b9e5d77342b04e55b6350ea0ef239a9a52dd0fa31d319b77582
+      e251aeea83ae0618df1c7b836c1a9dd5aa6b795fa95c84b4c9645ef70174bb3a
+      bdb4c659071f995c02120acc73400bd8a6d27be47695ccbc82a209b70708261b
+      6da8eacd05fa72b6d79b7898acb320ad179da9b3961a0c9a3939680c2c42fe3e
+      3608a7b99ba485693f3d565d428ff2cf5b12bbe527ff623f8bfb242e1444792b
+      ab5bf38cc118a17fc2d1060ce4de3ae959c2e293168a6dff8ea3015f3e878c01
+      36c51c4315174bd450116ad14e0b5fc11ce4ad189ba15d508d8d0bda8823d75c
+      b629c27b06919de5bf52f81211e7ce878c9f832e4ffe7535c022ddb43a8d5d09
+
+Total metadata: 628 bytes (32 header + 0 protected + 596 unprotected)

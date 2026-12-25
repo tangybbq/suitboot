@@ -1,0 +1,15 @@
+[project]
+name = "mcuboot-suit-compare"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "cbor2>=6.3.0",
+    "cryptography>=51.0.1",
+    "imgtool",
+]
+
+[tool.uv.sources]
+imgtool = { path = "../scripts", editable = true }
+
+[dependency-groups]
+dev = []
