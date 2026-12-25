@@ -54,8 +54,15 @@ impl Images {
 fn download(flash: &mut dyn Flash, slot: Slot, image: &Image) -> Result<(), Error> {
     let page_size = flash.erase_size();
     let count = image.data().len().div_ceil(page_size as usize);
+    // The last page may have the start of the trailer in it, so only write as
+    // far as the image goes.
+    let len = image
+        .data()
+        .len()
+        .next_multiple_of(flash.write_size() as usize);
+    let data = &image.pages(count).concat()[..len];
     let offsets = (slot.offset() + page_size..).step_by(page_size as usize);
-    for (page, offset) in image.pages(count).iter().zip(offsets) {
+    for (page, offset) in data.chunks(page_size as usize).zip(offsets) {
         flash.erase(offset, page_size)?;
         let blank = page.iter().all(|&byte| Some(byte) == flash.erased_value());
         if flash.has_ecc() || !blank {

@@ -60,6 +60,7 @@ mod c {
         pub page_size: u32,
         pub primary_write_size: u32,
         pub upgrade_write_size: u32,
+        pub upgrade_needs_erase: bool,
     }
 
     #[repr(C)]
@@ -116,7 +117,7 @@ mod c {
             upgrade: *const sb_slot,
         ) -> sb_error;
         pub fn sb_layout_deinit(layout: *mut sb_layout);
-        pub fn sb_trailers_init(trailers: *mut sb_trailers, layout: *const sb_layout);
+        pub fn sb_trailers_init(trailers: *mut sb_trailers, layout: *const sb_layout) -> sb_error;
         pub fn sb_trailers_deinit(trailers: *mut sb_trailers);
         pub fn sb_trailers_primary(trailers: *const sb_trailers) -> *const sb_trailer;
         pub fn sb_trailers_upgrade(trailers: *const sb_trailers) -> *const sb_trailer;
@@ -144,7 +145,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 9] = [
+const ERRORS: [Error; 10] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -154,6 +155,7 @@ const ERRORS: [Error; 9] = [
     Error::SlotBounds,
     Error::EraseSizeMismatch,
     Error::SlotOverlap,
+    Error::SlotTooSmall,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -169,6 +171,7 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::SlotBounds => 7,
         Error::EraseSizeMismatch => 8,
         Error::SlotOverlap => 9,
+        Error::SlotTooSmall => 10,
     }
 }
 
@@ -456,18 +459,18 @@ impl Implementation for CCode {
 
         Self::with_layout(devices, slots, |_, _, layout| {
             let mut trailers = c::sb_trailers::default();
-            // SAFETY: the layout is initialized, and then so are the
+            // SAFETY: the layout is initialized. If this succeeds, so are the
             // trailers, until they are no longer used.
             unsafe {
-                c::sb_trailers_init(&mut trailers, layout);
+                result_from_c(c::sb_trailers_init(&mut trailers, layout))?;
                 let result = Trailers {
                     primary: convert(c::sb_trailers_primary(&trailers)),
                     upgrade: convert(c::sb_trailers_upgrade(&trailers)),
                 };
                 c::sb_trailers_deinit(&mut trailers);
-                result
+                Ok(result)
             }
-        })
+        })?
     }
 
     fn boot(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<(), Error> {
@@ -612,7 +615,8 @@ mod tests {
             upgrade,
             page_size,
             primary_write_size,
-            upgrade_write_size
+            upgrade_write_size,
+            upgrade_needs_erase
         );
         add_type!(c::sb_trailer, pages, image_end, shared);
         add_type!(c::sb_trailers, primary, upgrade);

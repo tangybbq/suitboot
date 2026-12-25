@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! That both stubs are built and called, and agree on what they do.
+//! That both stubs are built and called, and that both implementations reject
+//! the same slots.
 
 use sim::{CCode, Config, Implementation, Machine, RustCode, Slots};
 use simflash::{Params, Unstable};
@@ -33,40 +34,6 @@ fn stubs_are_not_implemented() {
             }
         }
     }
-}
-
-#[test]
-fn trailers_agree() {
-    let mut kinds = [0; 2];
-    for config in Config::all() {
-        let query = |implementation: &dyn Implementation| {
-            implementation
-                .trailers(&mut machine(&config).devices(), config.slots())
-                .unwrap()
-        };
-        let trailers = query(&RustCode);
-        assert_eq!(query(&CCode), trailers, "{config}");
-
-        // The values are placeholders, but these always have to hold.
-        let slots = config.slots();
-        for (slot, trailer) in [
-            (slots.primary(), trailers.primary),
-            (slots.upgrade(), trailers.upgrade),
-        ] {
-            let params = &config.devices()[slot.device()];
-            assert!(trailer.pages >= 1);
-            assert!(trailer.pages * params.erase_size() <= slot.size());
-            let paged = params.write_size() == params.erase_size();
-            assert_eq!(trailer.image_end.is_none(), paged, "{config}");
-            if let Some(end) = trailer.image_end {
-                assert!(end > 0 && end < params.erase_size());
-                assert!(end.is_multiple_of(params.write_size()));
-            }
-            kinds[usize::from(paged)] += 1;
-        }
-        assert!(config.largest_image(&trailers) > 0, "{config}");
-    }
-    assert!(kinds.iter().all(|&count| count > 0));
 }
 
 /// Check that both implementations reject the slots, for the same reason.

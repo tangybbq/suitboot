@@ -5,7 +5,8 @@
 use crate::error::Error;
 use crate::flash::Flash;
 
-/// A range of one device that holds an image and a trailer.
+/// A range of one device that holds an image and, in the upgrade slot, a
+/// trailer.
 ///
 /// This is only a description. A [`Layout`] checks it against the devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub struct Layout {
     page_size: u32,
     primary_write_size: u32,
     upgrade_write_size: u32,
+    upgrade_needs_erase: bool,
 }
 
 impl Layout {
@@ -100,6 +102,7 @@ impl Layout {
             page_size: primary_device.erase_size(),
             primary_write_size: primary_device.write_size(),
             upgrade_write_size: upgrade_device.write_size(),
+            upgrade_needs_erase: upgrade_device.erased_value().is_some(),
         })
     }
 
@@ -126,5 +129,10 @@ impl Layout {
     /// The write size of the device with the upgrade slot.
     pub fn upgrade_write_size(&self) -> u32 {
         self.upgrade_write_size
+    }
+
+    /// Whether the device with the upgrade slot needs to be erased.
+    pub fn upgrade_needs_erase(&self) -> bool {
+        self.upgrade_needs_erase
     }
 }

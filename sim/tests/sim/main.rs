@@ -8,4 +8,5 @@ mod search;
 mod stubs;
 mod swap;
 mod test_swap;
+mod trailers;
 mod upgrades;

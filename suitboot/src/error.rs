@@ -42,4 +42,8 @@ pub enum Error {
 
     /// The slots overlap.
     SlotOverlap,
+
+    /// The slots are too small for any image, once the trailer and the page
+    /// that the swap needs are left out, or a page is too small for a mark.
+    SlotTooSmall,
 }

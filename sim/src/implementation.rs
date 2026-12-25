@@ -16,7 +16,8 @@ pub trait Implementation {
     /// What to call it in messages.
     fn name(&self) -> &'static str;
 
-    /// Ask how much of each slot the trailer takes.
+    /// Ask how much of each slot the trailer takes. This fails if there is no
+    /// room for any image.
     fn trailers(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error>;
 
     /// Run the bootloader.
@@ -36,10 +37,11 @@ pub trait Implementation {
 /// may know about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trailer {
-    /// How many pages hold any part of it.
+    /// How many pages it takes, at the end of the slot. This is zero if the
+    /// slot has no trailer.
     pub pages: u32,
-    /// Where image data has to end in the earliest of those pages, if that
-    /// page can hold any.
+    /// Where image data has to end in the earliest of those pages, as an
+    /// offset in it, if that page can hold any.
     pub image_end: Option<u32>,
 }
 
@@ -68,7 +70,7 @@ impl Implementation for RustCode {
     }
 
     fn trailers(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error> {
-        let trailers = trailer::Trailers::new(&Self::layout(devices, slots)?);
+        let trailers = trailer::Trailers::new(&Self::layout(devices, slots)?)?;
         let convert = |trailer: &trailer::Trailer| Trailer {
             pages: trailer.pages(),
             image_end: trailer.image_end(),

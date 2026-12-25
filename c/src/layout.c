@@ -2,8 +2,6 @@
 
 #include "suitboot/layout.h"
 
-#include <stdbool.h>
-
 void sb_slot_init(struct sb_slot *slot, size_t device, uint32_t offset,
 		  uint32_t size)
 {
@@ -94,6 +92,10 @@ enum sb_error sb_layout_init(struct sb_layout *layout,
 	layout->page_size = sb_flash_erase_size(primary_device);
 	layout->primary_write_size = sb_flash_write_size(primary_device);
 	layout->upgrade_write_size = sb_flash_write_size(upgrade_device);
+	/* Only whether there is an erased value matters here. */
+	uint8_t erased;
+	layout->upgrade_needs_erase =
+		sb_flash_erased_value(upgrade_device, &erased);
 	return SB_OK;
 }
 
@@ -126,4 +128,9 @@ uint32_t sb_layout_primary_write_size(const struct sb_layout *layout)
 uint32_t sb_layout_upgrade_write_size(const struct sb_layout *layout)
 {
 	return layout->upgrade_write_size;
+}
+
+bool sb_layout_upgrade_needs_erase(const struct sb_layout *layout)
+{
+	return layout->upgrade_needs_erase;
 }

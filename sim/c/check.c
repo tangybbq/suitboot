@@ -38,7 +38,8 @@ enum sb_error sb_layout_init(struct sb_layout *, const struct sb_flash *,
 			     size_t, const struct sb_slot *,
 			     const struct sb_slot *);
 void sb_layout_deinit(struct sb_layout *);
-void sb_trailers_init(struct sb_trailers *, const struct sb_layout *);
+enum sb_error sb_trailers_init(struct sb_trailers *,
+			       const struct sb_layout *);
 void sb_trailers_deinit(struct sb_trailers *);
 const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *);
 const struct sb_trailer *sb_trailers_upgrade(const struct sb_trailers *);
@@ -95,6 +96,7 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_SLOT_BOUNDS:
 	case SB_ERROR_ERASE_SIZE_MISMATCH:
 	case SB_ERROR_SLOT_OVERLAP:
+	case SB_ERROR_SLOT_TOO_SMALL:
 		return true;
 	}
 	return false;
@@ -122,6 +124,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_SLOT_BOUNDS,
 		SB_ERROR_ERASE_SIZE_MISMATCH,
 		SB_ERROR_SLOT_OVERLAP,
+		SB_ERROR_SLOT_TOO_SMALL,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),
@@ -143,6 +146,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_layout, page_size),
 		FIELD(struct sb_layout, primary_write_size),
 		FIELD(struct sb_layout, upgrade_write_size),
+		FIELD(struct sb_layout, upgrade_needs_erase),
 		TYPE(struct sb_trailer),
 		FIELD(struct sb_trailer, pages),
 		FIELD(struct sb_trailer, image_end),

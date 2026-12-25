@@ -290,7 +290,9 @@ start again, or be reverted.
   an interrupted erase could leave any of them readable. So first replace
   `U[0]` with a "closed" mark that has the upgrade's ID. That page is not
   needed once the upgrade has finished. Then erase the sector with the
-  table. "Closed" means the same as "finished".
+  table. "Closed" means the same as "finished". If the table and the marks
+  take several sectors, these can be erased in any order, since "closed" is
+  complete before the first of them. The model only covers one sector.
 
 If this is interrupted, "closed" is only written again if every unit of
 "finished" is still valid. If one is not, the erase had started, which
@@ -340,6 +342,10 @@ can use the rest of the sector, up to the last write unit before the table.
 That limit is worked out for the largest image that fits, since the table
 grows with the image. The page that shares the sector is hashed and copied
 only up to the limit, in both slots.
+
+The limit is a multiple of the write size of the upgrade device. If the
+primary slot is on a device with a larger one, the end of that copy is
+padded to a whole write unit. The padding is not part of the hash.
 
 Marks are written to blank units, without an erase:
 

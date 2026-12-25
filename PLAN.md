@@ -107,9 +107,8 @@ in `docs/design.md` in the same commit.
       same.
 - [x] **Sectored marks**: at the end of the upgrade slot with the table,
       two units for each, and "closed" when cleaning up.
-- [ ] **Replace the placeholders in the layout query.** Neither encoding
-      needs a trailer in the primary slot, so it has to be able to return
-      no pages.
+- [x] **Real sizes in the layout query.** The sizes of the table and the
+      marks are provisional until they are written.
 
 ## 3. Simulation framework
 
@@ -133,6 +132,10 @@ in `docs/design.md` in the same commit.
     than one sector, and five for a larger one
 - [x] **Stubs** in Rust and C that just fail, to prove that both build and
       are called. Mark their tests as expected to fail.
+- [ ] **Loading images in the simulator** pads the last page with the blank
+      value of the primary slot. If the slots have different erased values,
+      that writes over the trailer. Fix it before enabling the tests of
+      whole upgrades.
 - [ ] **Basic tests**, extended as the implementations come along:
   - install and confirm, install and revert, then a second upgrade
   - images of different sizes, with repeated, unchanged and blank pages

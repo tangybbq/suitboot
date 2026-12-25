@@ -50,6 +50,13 @@ enum sb_error {
 
 	/* The slots overlap. */
 	SB_ERROR_SLOT_OVERLAP = 9,
+
+	/*
+	 * The slots are too small for any image, once the trailer and the
+	 * page that the swap needs are left out, or a page is too small for a
+	 * mark.
+	 */
+	SB_ERROR_SLOT_TOO_SMALL = 10,
 };
 
 #endif

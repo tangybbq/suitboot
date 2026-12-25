@@ -2,10 +2,69 @@
 
 //! How much of each slot the trailer takes.
 //!
-//! This is the only thing that is public about the trailer. The values are
-//! placeholders until its encoding is chosen, and nothing may rely on them.
+//! This is the only thing that is public about the trailer. Its contents are
+//! described in `docs/swap.md`.
 
+use crate::error::Error;
 use crate::layout::Layout;
+
+// All of these sizes are provisional, until the encodings are written. They
+// have to be the same in c/src/trailer.c.
+
+/// The hash of one page of an image.
+const PAGE_HASH_SIZE: u32 = 8;
+
+/// The start of the hash table: its version, the upgrade ID, the number of
+/// pages, and some reserved space.
+const TABLE_HEADER_SIZE: u32 = 16;
+
+/// The hash that covers the header and every entry of the table.
+const TABLE_HASH_SIZE: u32 = 8;
+
+/// What the table has for each page: a hash for each of the two images.
+const TABLE_ENTRY_SIZE: u32 = 2 * PAGE_HASH_SIZE;
+
+/// A mark: its state, the upgrade ID, and a hash.
+const MARK_SIZE: u32 = 16;
+
+/// How many pages hold the marks in the paged encoding.
+const MARK_PAGES: u32 = 2;
+
+/// How many units hold the marks in the sectored encoding: two for each of
+/// requested, started, testing, confirmed, revert and finished.
+const MARK_UNITS: u32 = 6 * 2;
+
+/// The size of the hash table for images of `count` pages.
+fn table_size(count: u32) -> u32 {
+    TABLE_HEADER_SIZE + TABLE_HASH_SIZE + count * TABLE_ENTRY_SIZE
+}
+
+/// Find how many pages the largest image can have, including one that it only
+/// uses part of.
+///
+/// `fixed` is the space in the upgrade slot that is needed whatever the size
+/// of the image. Each page of the image then needs its own space, and an
+/// entry in the table.
+///
+/// The table takes a whole number of write units or pages, which this can
+/// ignore. Everything else does too, so if there is room for the table, there
+/// is also room to round it up.
+fn largest_count(layout: &Layout, fixed: u64) -> Result<u32, Error> {
+    let size = layout.upgrade().size();
+    let page_size = layout.page_size();
+
+    // Nothing is known to fit in the slot until this has been checked, so it
+    // needs the larger type.
+    let one_page = fixed + u64::from(page_size) + u64::from(table_size(1));
+    if one_page > u64::from(size) {
+        return Err(Error::SlotTooSmall);
+    }
+    // The slot is larger than a page and an entry, so adding them cannot
+    // overflow.
+    let left = size - one_page as u32;
+    let count = 1 + left / (page_size + TABLE_ENTRY_SIZE);
+    Ok(count.min(layout.primary().size() / page_size))
+}
 
 /// The space that the trailer takes at the end of one slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,29 +74,77 @@ pub struct Trailer {
 }
 
 impl Trailer {
-    /// A placeholder for the trailer of a slot.
-    ///
-    /// `paged` is how many pages it takes on a paged device, where a page
-    /// cannot hold both a mark and part of the image. On a sectored device,
-    /// it takes 1 / `share` of the last page.
-    fn placeholder(page_size: u32, write_size: u32, paged: u32, share: u32) -> Self {
-        if write_size == page_size {
-            return Trailer {
-                pages: paged,
-                image_end: None,
-            };
-        }
-        // A page has at least two write units, so rounding down to a whole
-        // unit always leaves some room for the image.
-        let end = page_size - page_size / share;
+    /// The trailer of a slot that has none.
+    fn empty() -> Self {
         Trailer {
-            pages: 1,
-            image_end: Some(end - end % write_size),
+            pages: 0,
+            image_end: None,
         }
     }
 
-    /// The number of pages that hold any part of the trailer. They are the
-    /// last ones in the slot.
+    /// A trailer that shares no page with the largest image, which has
+    /// `count` pages. The trailer needs `pages`.
+    fn separate(layout: &Layout, count: u32, pages: u32) -> Self {
+        let page_size = layout.page_size();
+        let primary_is_the_limit = count == layout.primary().size() / page_size;
+        Trailer {
+            // A larger image needs a larger table. If the upgrade slot has
+            // some space left, but not enough for both, it counts as part of
+            // the trailer, as the image must not use it.
+            pages: if primary_is_the_limit {
+                pages
+            } else {
+                layout.upgrade().size() / page_size - 1 - count
+            },
+            image_end: None,
+        }
+    }
+
+    /// The trailer of an upgrade slot that is paged, or needs no erase. The
+    /// table and the marks have pages of their own.
+    fn paged(layout: &Layout) -> Result<Self, Error> {
+        let page_size = layout.page_size();
+        if page_size < MARK_SIZE {
+            return Err(Error::SlotTooSmall);
+        }
+        // The swap needs one page before the image.
+        let fixed = u64::from(1 + MARK_PAGES) * u64::from(page_size);
+        let count = largest_count(layout, fixed)?;
+
+        let pages = table_size(count).div_ceil(page_size) + MARK_PAGES;
+        Ok(Self::separate(layout, count, pages))
+    }
+
+    /// The trailer of an upgrade slot that is sectored. The marks are at the
+    /// very end, and the table is just before them. The image can use the
+    /// rest of the page where the table starts.
+    fn sectored(layout: &Layout) -> Result<Self, Error> {
+        let size = layout.upgrade().size();
+        let page_size = layout.page_size();
+        let write_size = layout.upgrade_write_size();
+
+        // The last page of the image needs room for only one write unit, but
+        // the swap needs a whole page before the image. Between them, that is
+        // one write unit more than the size of the image in pages.
+        let marks = u64::from(MARK_UNITS) * u64::from(MARK_SIZE.next_multiple_of(write_size));
+        let count = largest_count(layout, marks + u64::from(write_size))?;
+
+        let table = table_size(count).next_multiple_of(write_size);
+        let start = size - marks as u32 - table;
+        let page = start / page_size;
+        let pages = size / page_size - page;
+        // The image starts at page 1, so `count` is also its last page.
+        if page != count {
+            return Ok(Self::separate(layout, count, pages));
+        }
+        Ok(Trailer {
+            pages,
+            image_end: Some(start % page_size),
+        })
+    }
+
+    /// The number of pages that the trailer takes, which are the last ones in
+    /// the slot. This is zero if the slot has no trailer.
     pub fn pages(&self) -> u32 {
         self.pages
     }
@@ -57,18 +164,26 @@ pub struct Trailers {
 }
 
 impl Trailers {
-    /// Find the space that the trailers take in `layout`.
-    pub fn new(layout: &Layout) -> Self {
-        let page_size = layout.page_size();
-        // The slots are given different values so that a test can tell them
-        // apart.
-        Trailers {
-            primary: Trailer::placeholder(page_size, layout.primary_write_size(), 1, 4),
-            upgrade: Trailer::placeholder(page_size, layout.upgrade_write_size(), 3, 2),
-        }
+    /// Find the space that the trailers take in `layout`. They have room for
+    /// the largest image that can be swapped, and this fails with
+    /// [`Error::SlotTooSmall`] if there is none.
+    pub fn new(layout: &Layout) -> Result<Self, Error> {
+        // Only the upgrade slot has a trailer, so its device decides on the
+        // encoding.
+        let paged =
+            !layout.upgrade_needs_erase() || layout.upgrade_write_size() == layout.page_size();
+        let upgrade = if paged {
+            Trailer::paged(layout)?
+        } else {
+            Trailer::sectored(layout)?
+        };
+        Ok(Trailers {
+            primary: Trailer::empty(),
+            upgrade,
+        })
     }
 
-    /// The trailer in the primary slot.
+    /// The trailer in the primary slot, which is always empty.
     pub fn primary(&self) -> &Trailer {
         &self.primary
     }
@@ -76,5 +191,386 @@ impl Trailers {
     /// The trailer in the upgrade slot.
     pub fn upgrade(&self) -> &Trailer {
         &self.upgrade
+    }
+}
+
+/// These check the sizes, which are private to this module. That C gives the
+/// same results is tested in `sim`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flash::Flash;
+    use crate::layout::Slot;
+
+    const KB: u32 = 1024;
+
+    /// A device that only has parameters, so that it can be of any size.
+    #[derive(Clone, Copy, Debug)]
+    struct Shape {
+        size: u32,
+        page_size: u32,
+        write_size: u32,
+        needs_erase: bool,
+    }
+
+    impl Flash for Shape {
+        fn size(&self) -> u32 {
+            self.size
+        }
+
+        fn erase_size(&self) -> u32 {
+            self.page_size
+        }
+
+        fn write_size(&self) -> u32 {
+            self.write_size
+        }
+
+        fn erased_value(&self) -> Option<u8> {
+            self.needs_erase.then_some(0xff)
+        }
+
+        fn has_ecc(&self) -> bool {
+            false
+        }
+
+        fn read(&self, _offset: u32, _buf: &mut [u8]) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+
+        fn read_unstable(&self, _offset: u32, _buf: &mut [u8]) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+
+        fn write(&mut self, _offset: u32, _data: &[u8]) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+
+        fn erase(&mut self, _offset: u32, _len: u32) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+    }
+
+    /// Two slots, each filling a device of its own.
+    #[derive(Clone, Copy, Debug)]
+    struct Case {
+        primary: Shape,
+        upgrade: Shape,
+    }
+
+    impl Case {
+        /// Slots with the given numbers of pages. The write size and whether
+        /// it needs an erase are given for each device.
+        fn new(
+            page_size: u32,
+            pages: (u32, u32),
+            primary: (u32, bool),
+            upgrade: (u32, bool),
+        ) -> Self {
+            let shape = |pages, (write_size, needs_erase)| Shape {
+                size: pages * page_size,
+                page_size,
+                write_size,
+                needs_erase,
+            };
+            Case {
+                primary: shape(pages.0, primary),
+                upgrade: shape(pages.1, upgrade),
+            }
+        }
+
+        fn trailers(&self) -> Result<Trailers, Error> {
+            let (mut primary, mut upgrade) = (self.primary, self.upgrade);
+            let devices: [&mut dyn Flash; 2] = [&mut primary, &mut upgrade];
+            let layout = Layout::new(
+                &devices,
+                Slot::new(0, 0, self.primary.size),
+                Slot::new(1, 0, self.upgrade.size),
+            );
+            Trailers::new(&layout.unwrap())
+        }
+
+        fn is_paged(&self) -> bool {
+            !self.upgrade.needs_erase || self.upgrade.write_size == self.upgrade.page_size
+        }
+
+        /// The unit that the size of an image is limited in.
+        fn step(&self) -> u64 {
+            u64::from(if self.is_paged() {
+                self.upgrade.page_size
+            } else {
+                self.upgrade.write_size
+            })
+        }
+
+        /// The size of the trailer for an image of `len` bytes, by adding up
+        /// everything in it.
+        fn trailer_size(&self, len: u64) -> u64 {
+            let page_size = u64::from(self.upgrade.page_size);
+            let write_size = u64::from(self.upgrade.write_size);
+            let table = 16 + 8 + len.div_ceil(page_size) * (8 + 8);
+            if self.is_paged() {
+                table.next_multiple_of(page_size) + 2 * page_size
+            } else {
+                table.next_multiple_of(write_size) + 6 * 2 * 16u64.next_multiple_of(write_size)
+            }
+        }
+
+        /// Whether an image of `len` bytes can be swapped.
+        fn fits(&self, len: u64) -> bool {
+            let page_size = u64::from(self.upgrade.page_size);
+            let mark_fits = !self.is_paged() || page_size >= 16;
+            let image = if self.is_paged() {
+                len.next_multiple_of(page_size)
+            } else {
+                len
+            };
+            mark_fits
+                && len <= u64::from(self.primary.size)
+                && page_size + image + self.trailer_size(len) <= u64::from(self.upgrade.size)
+        }
+
+        /// The largest image that the query allows, worked out in the same
+        /// way as `sim` does.
+        fn largest_image(&self, trailers: &Trailers) -> u64 {
+            let page_size = u64::from(self.upgrade.page_size);
+            let trailer = trailers.upgrade();
+            let end = u64::from(self.upgrade.size) - u64::from(trailer.pages()) * page_size
+                + u64::from(trailer.image_end().unwrap_or(0));
+            (end - page_size).min(u64::from(self.primary.size))
+        }
+
+        /// Check everything about the result, and return the largest image,
+        /// which is zero if there is none.
+        fn check(&self) -> u64 {
+            let step = self.step();
+            let trailers = match self.trailers() {
+                Ok(trailers) => trailers,
+                Err(error) => {
+                    assert_eq!(error, Error::SlotTooSmall, "{self:?}");
+                    assert!(!self.fits(step), "{self:?}");
+                    return 0;
+                }
+            };
+            assert_eq!(*trailers.primary(), Trailer::empty(), "{self:?}");
+
+            let largest = self.largest_image(&trailers);
+            assert!(largest > 0, "{self:?}");
+            assert!(self.fits(largest), "{self:?}: {trailers:?}");
+            assert!(!self.fits(largest + step), "{self:?}: {trailers:?}");
+            let page_size = u64::from(self.upgrade.page_size);
+            assert!(!self.fits(largest + page_size), "{self:?}: {trailers:?}");
+
+            // The trailer fits in what it takes. If the primary slot is the
+            // limit, it also takes no more pages than it needs. If not, that
+            // was checked above, as there would be room for a larger image.
+            let trailer = trailers.upgrade();
+            let taken = u64::from(trailer.pages()) * page_size;
+            let needed = self.trailer_size(largest);
+            assert!(taken - u64::from(trailer.image_end().unwrap_or(0)) >= needed);
+            if largest == u64::from(self.primary.size) {
+                assert!(taken - needed < page_size, "{self:?}: {trailers:?}");
+            }
+            if let Some(end) = trailer.image_end() {
+                assert!(!self.is_paged());
+                assert!(end > 0 && end < self.upgrade.page_size);
+                assert!(end.is_multiple_of(self.upgrade.write_size));
+            }
+            largest
+        }
+    }
+
+    /// Check a result that was worked out by hand.
+    fn assert_case(case: Case, pages: u32, image_end: Option<u32>, largest: u32) {
+        let expected = Trailers {
+            primary: Trailer::empty(),
+            upgrade: Trailer { pages, image_end },
+        };
+        assert_eq!(case.trailers(), Ok(expected), "{case:?}");
+        assert_eq!(case.check(), u64::from(largest), "{case:?}");
+    }
+
+    #[test]
+    fn sectored() {
+        let case = |page_size, pages, write_size| {
+            let device = (write_size, true);
+            Case::new(page_size, pages, device, device)
+        };
+        let sector = 128 * KB;
+        // The marks take 12 * 16 bytes, and the table 24 + 16 for one page of
+        // image.
+        for write_size in [1, 8] {
+            let end = sector - 192 - 40;
+            assert_case(case(sector, (1, 2), write_size), 1, Some(end), end);
+        }
+        // Here the marks take 12 * 32, and the table is rounded up to 64.
+        let end = sector - 384 - 64;
+        assert_case(case(sector, (1, 2), 32), 1, Some(end), end);
+        // The table for two pages takes 24 + 32, which is also rounded to 64.
+        let end = sector - 192 - 56;
+        assert_case(case(sector, (2, 3), 8), 1, Some(end), sector + end);
+        let end = sector - 384 - 64;
+        assert_case(case(sector, (2, 3), 32), 1, Some(end), sector + end);
+
+        // The primary slot is the limit. Two pages are not used at all, and
+        // then none, but the trailer still does not share a page.
+        assert_case(case(4096, (4, 8), 8), 1, None, 4 * 4096);
+        assert_case(case(4096, (4, 6), 8), 1, None, 4 * 4096);
+
+        // The table takes several pages: 24 + 16 * 1000 bytes, and 192 for the
+        // marks, are 3 pages and 3928 bytes.
+        assert_case(case(4096, (1000, 1004), 8), 4, Some(168), 999 * 4096 + 168);
+    }
+
+    #[test]
+    fn a_trailer_can_start_on_a_page_boundary() {
+        // With write units of 8 bytes, the marks take 192 bytes and the table
+        // for 5 pages 104, which are 37 pages.
+        let case = |pages| Case::new(8, pages, (4, true), (4, true));
+        assert_case(case((5, 43)), 37, None, 5 * 8);
+        // It is the same if the primary slot is not the limit.
+        assert_case(case((9, 43)), 37, None, 5 * 8);
+        // Another page of image needs 16 more bytes of table, and at least 4
+        // of image. Until there is room for that, the space is left over.
+        assert_case(case((9, 44)), 38, None, 5 * 8);
+        assert_case(case((9, 45)), 39, None, 5 * 8);
+        assert_case(case((9, 46)), 39, None, 6 * 8);
+        // It is not part of the trailer if the primary slot is the limit.
+        assert_case(case((5, 45)), 37, None, 5 * 8);
+    }
+
+    #[test]
+    fn paged() {
+        let case = |pages| Case::new(512, pages, (512, true), (512, true));
+        // The table has room for 30 pages in its first page.
+        assert_case(case((30, 34)), 3, None, 30 * 512);
+        assert_case(case((31, 36)), 4, None, 31 * 512);
+        // The page that is left over has no room for both.
+        assert_case(case((31, 35)), 4, None, 30 * 512);
+        // Either slot can be the limit.
+        assert_case(case((12, 14)), 3, None, 10 * 512);
+        assert_case(case((10, 100)), 3, None, 10 * 512);
+        // 24 + 16 * 200 bytes are 7 pages.
+        assert_case(case((200, 210)), 9, None, 200 * 512);
+        assert_case(case((201, 210)), 9, None, 200 * 512);
+    }
+
+    #[test]
+    fn no_erase_is_paged_for_any_write_size() {
+        for write_size in [1, 4, 32, 4 * KB] {
+            let device = (write_size, false);
+            let case = |pages| Case::new(4 * KB, pages, device, device);
+            assert_case(case((6, 6)), 3, None, 2 * 4 * KB);
+            assert_case(case((2, 9)), 3, None, 2 * 4 * KB);
+            assert_eq!(case((6, 4)).trailers(), Err(Error::SlotTooSmall));
+        }
+    }
+
+    #[test]
+    fn the_upgrade_device_decides_the_encoding() {
+        let sectored = (8, true);
+        let paged = (4 * KB, true);
+        let no_erase = (8, false);
+        for primary in [sectored, paged, no_erase] {
+            let case = |upgrade| Case::new(4 * KB, (6, 6), primary, upgrade);
+            // 192 for the marks, and 24 + 16 * 5 for the table.
+            let end = 4 * KB - 296;
+            assert_case(case(sectored), 1, Some(end), 4 * 4 * KB + end);
+            assert_case(case(paged), 3, None, 2 * 4 * KB);
+            assert_case(case(no_erase), 3, None, 2 * 4 * KB);
+        }
+    }
+
+    #[test]
+    fn slots_can_be_too_small() {
+        let too_small = |page_size, pages, device| {
+            let case = Case::new(page_size, (4, pages), device, device);
+            assert_eq!(case.check(), 0, "{case:?}");
+        };
+        // There is no room for the page that the swap needs.
+        too_small(128 * KB, 1, (8, true));
+        too_small(4 * KB, 4, (4 * KB, true));
+        // The marks do not fit.
+        too_small(4 * KB, 2, (2 * KB, true));
+        // The swap needs 16 bytes here, the marks 192, the table 40, and the
+        // image at least 8, which is 16 pages.
+        too_small(16, 15, (8, true));
+        let device = (8, true);
+        assert_case(Case::new(16, (4, 16), device, device), 15, Some(8), 8);
+        // A mark does not fit in a page, however many there are.
+        too_small(8, 1000, (8, true));
+        too_small(8, 1000, (1, false));
+    }
+
+    /// Compare with a search for the largest image, over many small slots.
+    #[test]
+    fn agrees_with_a_search() {
+        let mut results = [0; 4];
+        for page_size in [2u32, 3, 8, 12, 16, 24, 32, 64, 128] {
+            for write_size in (1..=page_size).filter(|&size| page_size.is_multiple_of(size)) {
+                for needs_erase in [false, true] {
+                    for primary in [1, 2, 3, 5, 8, 13, 40] {
+                        for upgrade in 1..60 {
+                            // The kind of primary device makes no difference.
+                            let primary_device = (page_size, upgrade % 2 == 0);
+                            let case = Case::new(
+                                page_size,
+                                (primary, upgrade),
+                                primary_device,
+                                (write_size, needs_erase),
+                            );
+                            let lengths = (0..=u64::from(case.primary.size))
+                                .step_by(case.step() as usize)
+                                .skip(1);
+                            let expected = lengths.filter(|&len| case.fits(len)).max();
+                            assert_eq!(case.check(), expected.unwrap_or(0), "{case:?}");
+                            let result = match case.trailers() {
+                                Err(_) => 0,
+                                Ok(trailers) if trailers.upgrade().image_end().is_some() => 1,
+                                Ok(_) if expected == Some(u64::from(case.primary.size)) => 2,
+                                Ok(_) => 3,
+                            };
+                            results[result] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(results.iter().all(|&count| count > 100), "{results:?}");
+    }
+
+    /// The largest sizes do not overflow.
+    #[test]
+    fn works_up_to_the_largest_size() {
+        for page_size in [
+            1,
+            2,
+            16,
+            48,
+            4 * KB,
+            1 << 28,
+            1 << 30,
+            1 << 31,
+            u32::MAX - 15,
+            u32::MAX,
+        ] {
+            let most = u32::MAX / page_size;
+            for write_size in [1, 16, page_size / 2, page_size] {
+                if write_size == 0 || !page_size.is_multiple_of(write_size) {
+                    continue;
+                }
+                for needs_erase in [false, true] {
+                    for primary in [1, most / 2, most] {
+                        for upgrade in [1, 2, 3, 4, 14, 15, most - 1, most] {
+                            if primary == 0 || upgrade == 0 || upgrade > most {
+                                continue;
+                            }
+                            let device = (write_size, needs_erase);
+                            Case::new(page_size, (primary, upgrade), device, device).check();
+                        }
+                    }
+                }
+            }
+        }
     }
 }

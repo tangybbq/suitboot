@@ -5,6 +5,7 @@
 #ifndef SUITBOOT_LAYOUT_H
 #define SUITBOOT_LAYOUT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -12,9 +13,9 @@
 #include "suitboot/flash.h"
 
 /*
- * A range of one device that holds an image and a trailer.  This is only a
- * description, and a layout checks it against the devices.  It refers to
- * nothing, so it may be copied.
+ * A range of one device that holds an image and, in the upgrade slot, a
+ * trailer.  This is only a description, and a layout checks it against the
+ * devices.  It refers to nothing, so it may be copied.
  */
 struct sb_slot {
 	size_t device;
@@ -55,6 +56,7 @@ struct sb_layout {
 	uint32_t page_size;
 	uint32_t primary_write_size;
 	uint32_t upgrade_write_size;
+	bool upgrade_needs_erase;
 };
 
 /*
@@ -81,5 +83,8 @@ uint32_t sb_layout_primary_write_size(const struct sb_layout *layout);
 
 /* The write size of the device with the upgrade slot. */
 uint32_t sb_layout_upgrade_write_size(const struct sb_layout *layout);
+
+/* Whether the device with the upgrade slot needs to be erased. */
+bool sb_layout_upgrade_needs_erase(const struct sb_layout *layout);
 
 #endif

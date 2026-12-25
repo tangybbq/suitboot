@@ -22,18 +22,21 @@ fn separate(pages: u32) -> Trailer {
 fn largest_image_leaves_room_for_the_swap() {
     for (primary_pages, upgrade_pages, primary, upgrade, expected) in [
         // The upgrade slot needs one more page.
-        (6, 6, separate(1), separate(1), 400),
-        (6, 7, separate(1), separate(1), 500),
-        (6, 9, separate(1), separate(1), 500),
-        (6, 7, separate(1), separate(3), 300),
+        (5, 6, separate(0), separate(1), 400),
+        (5, 7, separate(0), separate(1), 500),
+        (5, 9, separate(0), separate(1), 500),
+        (5, 7, separate(0), separate(3), 300),
         // The image can end in the page that has the trailer.
-        (3, 3, shared(60), shared(40), 140),
-        (3, 4, shared(60), shared(40), 240),
+        (3, 3, separate(0), shared(40), 140),
+        (3, 4, separate(0), shared(40), 240),
+        (3, 5, separate(0), shared(40), 300),
+        (1, 2, separate(0), shared(90), 90),
+        // Nothing here depends on the primary slot having no trailer.
+        (6, 9, separate(1), separate(1), 500),
         (3, 5, shared(60), shared(40), 260),
-        (3, 3, separate(1), shared(40), 140),
         // There is no room at all.
-        (3, 3, separate(1), separate(2), 0),
-        (3, 3, separate(1), separate(5), 0),
+        (3, 3, separate(0), separate(2), 0),
+        (3, 3, separate(0), separate(5), 0),
     ] {
         let config = Config::single("test", 100, 10, primary_pages, upgrade_pages);
         let trailers = Trailers { primary, upgrade };
@@ -70,13 +73,13 @@ fn describes_everything() {
     let text = Config::tiny_paged().to_string();
     for part in [
         "tiny paged",
-        "size 0xb0",
+        "size 0x110",
         "erase 16",
         "write 16",
         "Some(ff)",
         "no ECC",
         "rewrite limit Some(0)",
-        "upgrade: device 0, offset 0x40, size 0x70",
+        "upgrade: device 0, offset 0x40, size 0xd0",
     ] {
         assert!(text.contains(part), "{part:?} is not in {text:?}");
     }

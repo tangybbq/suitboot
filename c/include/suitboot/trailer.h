@@ -3,8 +3,8 @@
 /*
  * How much of each slot the trailer takes.
  *
- * This is the only thing that is public about the trailer.  The values are
- * placeholders until its encoding is chosen, and nothing may rely on them.
+ * This is the only thing that is public about the trailer.  Its contents are
+ * described in docs/swap.md.
  */
 
 #ifndef SUITBOOT_TRAILER_H
@@ -26,8 +26,8 @@ struct sb_trailer {
 };
 
 /*
- * The number of pages that hold any part of the trailer.  They are the last
- * ones in the slot.
+ * The number of pages that the trailer takes, which are the last ones in the
+ * slot.  This is zero if the slot has no trailer.
  */
 uint32_t sb_trailer_pages(const struct sb_trailer *trailer);
 
@@ -43,12 +43,16 @@ struct sb_trailers {
 	struct sb_trailer upgrade;
 };
 
-/* Find the space that the trailers take in `layout`. */
-void sb_trailers_init(struct sb_trailers *trailers,
-		      const struct sb_layout *layout);
+/*
+ * Find the space that the trailers take in `layout`.  They have room for the
+ * largest image that can be swapped, and this fails with
+ * SB_ERROR_SLOT_TOO_SMALL if there is none.
+ */
+enum sb_error sb_trailers_init(struct sb_trailers *trailers,
+			       const struct sb_layout *layout);
 void sb_trailers_deinit(struct sb_trailers *trailers);
 
-/* The trailer in the primary slot. */
+/* The trailer in the primary slot, which is always empty. */
 const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *trailers);
 
 /* The trailer in the upgrade slot. */

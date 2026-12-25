@@ -76,14 +76,15 @@ impl Config {
         Self::new(name, vec![primary, upgrade], slots)
     }
 
-    /// Sectored flash with tiny pages, so that it is cheap to explore.
+    /// Sectored flash with tiny pages, so that it is cheap to explore. The
+    /// trailer does not get any smaller, so it needs many of them.
     pub fn tiny_sectored() -> Self {
-        Self::single("tiny sectored", 32, 8, 4, 5)
+        Self::single("tiny sectored", 32, 8, 4, 13)
     }
 
     /// Paged flash with tiny pages, so that it is cheap to explore.
     pub fn tiny_paged() -> Self {
-        Self::single("tiny paged", 16, 16, 4, 7)
+        Self::single("tiny paged", 16, 16, 4, 13)
     }
 
     /// Two devices with different erase sizes, which is not supported.
@@ -109,9 +110,8 @@ impl Config {
             }
         }
         // The slots need not agree on the erased value either.
-        for (name, page_size, write_size) in [("tiny ", 32, 8), ("", 4 * KB, 8)] {
-            let params =
-                |value| params(6 * page_size, page_size, write_size).with_erased_value(value);
+        for (name, page_size, pages) in [("tiny ", 32, 12), ("", 4 * KB, 6)] {
+            let params = |value| params(pages * page_size, page_size, 8).with_erased_value(value);
             all.push(Self::pair(
                 &format!("{name}two devices, erased 0x00 and 0xff"),
                 params(0),
@@ -123,8 +123,8 @@ impl Config {
 
     fn arrangements() -> Vec<Self> {
         let mut list = vec![Self::tiny_sectored(), Self::tiny_paged()];
-        for (name, page_size) in [("tiny ", 32), ("", 4 * KB)] {
-            let size = 6 * page_size;
+        for (name, page_size, pages) in [("tiny ", 32, 12), ("", 4 * KB, 6)] {
+            let size = pages * page_size;
             let erased = params(size, page_size, 8);
             let no_erase =
                 Params::without_erase(size, page_size, 4).expect("the parameters should be valid");
