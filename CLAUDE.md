@@ -15,6 +15,8 @@ is no code or build yet, apart from a model of the swap.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
   state marks. Read together with `docs/power-loss.md`.
+- `docs/security.md`: what must hold if the upgrade slot is tampered with.
+  Read before working on anything that reads it, or that starts an image.
 - `docs/commands.md`: a proposal to drive the loader with SUIT commands for
   both image formats. Read before working on metadata or image formats.
 - `model/`: an exhaustive model of that design. Run
@@ -55,6 +57,9 @@ project.
   its structure, types, interfaces and names. Use it only as a reference
   for how algorithms work, such as swap-offset. Design from the
   requirements first, then consult it for the algorithm.
+- Never start an image that has not been authenticated in the primary slot
+  during this boot. Treat everything in the upgrade slot, including the
+  hash table and state marks, as hostile input.
 - The image format (metadata and signature check) is selected at compile
   time: a Cargo feature in Rust, with an equivalent in C. Keep the rest of
   the code independent of it.

@@ -24,6 +24,10 @@ This records what has been decided and what has not. Paths starting with
   suitboot's structure, types or interfaces.
 - **Tests are in Rust**, along the lines of MCUboot's `sim`, but with a
   cleaner design.
+- **Untrusted code never runs**, whatever the upgrade slot contains. The
+  image in the primary slot is authenticated on every boot, and this is not
+  a build option. A malicious change to the upgrade slot may still leave a
+  device unable to boot. See [security.md](security.md).
 - **Recovery does not rely on interrupted flash.** As far as possible, a
   write or erase counts as complete only on evidence that the next one
   started. See [power-loss.md](power-loss.md).
@@ -85,6 +89,11 @@ The working design is hash swap, in [swap.md](swap.md). It keeps the
 sequence of swap-offset, but recovers from hashes of the pages instead of a
 progress log. What remains is to settle its open questions, and to confirm
 the recovery argument with the simulator or a proof.
+
+### Tampering with the upgrade slot
+
+How far to limit the damage that a malicious change can do, and what to do
+when nothing authenticates. See [security.md](security.md).
 
 ### Formal verification
 

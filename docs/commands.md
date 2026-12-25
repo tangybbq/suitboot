@@ -108,6 +108,11 @@ anything from the header or TLVs in a command, other than to locate the
 image. Otherwise an image-match command would be checking values that the
 sequence had already relied on.
 
+The executor must also refuse to invoke a component unless its digest has
+been checked during this boot, after the last write to it. A manifest that
+leaves out that check is then rejected, rather than trusted because it is
+signed. See [security.md](security.md).
+
 The digests also cover different ranges. In SUIT it is only the body. A
 digest parameter therefore has to say what it covers, or the component has
 to be defined differently for each format.

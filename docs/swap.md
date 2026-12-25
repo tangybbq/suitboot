@@ -80,7 +80,8 @@ its first real step.
 
 The table only guides recovery. It does not authenticate anything: the
 images are still verified through their own metadata, whichever image
-format is in use.
+format is in use. The table and the marks can be forged by anyone who can
+write to the upgrade slot. See [security.md](security.md).
 
 ## Operation list
 
@@ -194,7 +195,8 @@ finds no difference without them. The rest of this section includes them.
 "Confirmed" and "revert" are alternatives. On paged flash they share one
 page, so writing "revert" also removes an interrupted "confirmed".
 
-At boot, the first of these that applies decides what to do:
+At boot, the first of these that applies decides what to do. In every
+case, "boot" includes authenticating the image in the primary slot first:
 
 1. There is no valid table, or "finished" is present: boot the primary
    slot.
@@ -334,8 +336,8 @@ recovered.
 - What to do when flash matches no valid point in the sequence.
 - Before starting, should the bootloader check that every page matches the
   table? Once pages have been overwritten, a wrong table cannot be
-  recovered from. The same applies to checking the old image before a
-  revert.
+  recovered from. [security.md](security.md) proposes authenticating the
+  resulting image as well, for both an install and a revert.
 
 ### State
 
@@ -361,6 +363,5 @@ recovered.
   bytes. Deliberate ones are not: finding two pages with the same 64-bit
   hash takes about 2^32 work, even with a cryptographic function. Two
   different pages that appear equal would cause an operation to be dropped.
-- Can an attacker choose page contents or write the table, and what is the
-  worst result? Verifying the image would catch a bad swap, but after the
-  old image has been partly overwritten.
+  The result would not run, but might not be recoverable. See
+  [security.md](security.md).
