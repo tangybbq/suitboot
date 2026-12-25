@@ -50,6 +50,8 @@ This records what has been decided and what has not. Paths starting with
   upgrade slot**, and can share a sector with the end of the image. Each
   mark has two units. Cleaning up first writes a "closed" mark to `U[0]`,
   which costs one more erase for each upgrade. See [swap.md](swap.md).
+- **A new image gets one test boot**, and is reverted at the next boot if it
+  was not confirmed.
 - **The primary slot has no trailer**, on any kind of memory.
 - **The page hash is chosen at compile time**, starting with SHA-256, which
   is needed for images anyway.

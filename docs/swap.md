@@ -275,9 +275,9 @@ each encoding deals with this is described below. On paged flash, "started"
 and "revert" are written again before they are acted on. "Confirmed" is
 not, since that would put a good mark at risk.
 
-A test boot that loses power before the new image runs is reverted. That
-cannot be avoided with a single attempt, because the mark has to come
-before the boot.
+The new image gets one test boot. A test boot that loses power before the
+new image runs is reverted. That cannot be avoided with a single attempt,
+because the mark has to come before the boot.
 
 ### Upgrade ID
 
@@ -477,8 +477,15 @@ An image larger than one sector needs at least five, two and three.
 - How sectored marks work on parts with ECC, where repeating a write may
   behave differently.
 - Where the ID comes from. It has to differ from any that can still be
-  read, including one in a table that is being cleaned up.
-- Whether to allow more than one test boot before reverting.
+  read, including one in a table that is being cleaned up. The version of
+  the new image would do if it always changed, but versions do get reused,
+  and a request could then be ignored or reverted without any loss of
+  power. Erasing the old marks before writing a new table would make that
+  harmless: the table, then each page of marks, and on sectored flash
+  `U[0]` after the trailer, since it may hold "closed". In a trial with the
+  model, with no IDs at all, this survived one loss, and with the
+  assumption two, except that sectored images of two pages were only tried
+  with one. Memory with no erase was not tried.
 - Whether any of this is CBOR, as first suggested for boot state.
 
 ### Hash
