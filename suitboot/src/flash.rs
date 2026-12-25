@@ -2,37 +2,16 @@
 
 //! The interface to a flash device.
 
-/// Why a flash operation failed.
-///
-/// Breaking one of the constraints described in [`Flash`] is a bug in the
-/// caller, and has no error of its own. A device may fail with
-/// [`Error::Device`], or panic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// Power was lost during the operation.
-    ///
-    /// Only simulated flash returns this. It stands for the code no longer
-    /// running, so it must always be passed up to the caller, and never
-    /// handled. No flash operation may follow it.
-    PowerLoss,
-
-    /// The data could not be corrected by the part's ECC.
-    ///
-    /// This says that the contents are bad, and not that the device is
-    /// faulty. It is an expected result of reading flash that was
-    /// interrupted, and recovery treats it like any other wrong contents.
-    Ecc,
-
-    /// The device failed in some other way.
-    Device,
-}
+pub use crate::error::Error;
 
 /// A flash device.
 ///
 /// The erase and write sizes are queried instead of being constants, so
 /// that one build can work with different devices as trait objects.
 ///
-/// These constraints apply to every device:
+/// These constraints apply to every device. Breaking one is a bug in the
+/// caller, and has no error of its own. A device may fail with
+/// [`Error::Device`], or panic.
 ///
 /// - The write size divides the erase size, or is equal to it. A part with
 ///   sectors of varying sizes is presented as uniform, with the size of its
@@ -44,12 +23,18 @@ pub enum Error {
 ///   data to be written again without an erase, a limited number of times.
 ///   Different data is never allowed.
 ///
+/// Some memory, such as MRAM and RRAM, needs no erase, which is shown by
+/// [`erased_value`](Self::erased_value). Its erase size is only the unit that
+/// it is managed in. The last constraint does not apply: any data can be
+/// written over any other, any number of times.
+///
 /// A write or erase that was interrupted leaves its whole range *unstable*.
 /// It may read as anything, including the right data, and may read
 /// differently after the next reset. It stays unstable until an erase of it
 /// completes or, where the device allows it, until an interrupted write is
 /// repeated with the same data and completes. After an interrupted erase,
-/// only another erase is allowed.
+/// only another erase is allowed. On memory that needs no erase, any write that
+/// completes makes its range stable, and an erase does not.
 pub trait Flash {
     /// The size of the device in bytes, a multiple of the erase size.
     fn size(&self) -> u32;
@@ -60,8 +45,10 @@ pub trait Flash {
     /// The size in bytes of the smallest unit that can be written.
     fn write_size(&self) -> u32;
 
-    /// The value of every byte after an erase.
-    fn erased_value(&self) -> u8;
+    /// The value of every byte after an erase, or `None` if the device needs
+    /// no erase. In that case, erasing it does nothing, and there is no such
+    /// thing as a blank page.
+    fn erased_value(&self) -> Option<u8>;
 
     /// Whether the part has ECC.
     ///
@@ -92,7 +79,8 @@ pub trait Flash {
     /// them.
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error>;
 
-    /// Erase `len` bytes, returning once the erase has completed.
+    /// Erase `len` bytes, returning once the erase has completed. This does
+    /// nothing if the device needs no erase, but has the same constraints.
     ///
     /// As with [`write`](Self::write), this must not be buffered or
     /// reordered.

@@ -7,4 +7,9 @@
 
 #![no_std]
 
+pub mod application;
+pub mod boot;
+pub mod error;
 pub mod flash;
+pub mod layout;
+pub mod trailer;

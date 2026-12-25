@@ -7,14 +7,22 @@ use std::fmt;
 /// The parameters of a simulated device, which are always valid together.
 ///
 /// A device is *paged* if it writes a whole erase unit at a time, and
-/// *sectored* if it can write less.
+/// *sectored* if it can write less. Some memory needs no erase, and is
+/// neither: see [`Params::without_erase`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Params {
     size: u32,
     erase_size: u32,
     write_size: u32,
-    erased_value: u8,
     ecc: bool,
+    /// This is `None` for memory that needs no erase.
+    erase: Option<Erase>,
+}
+
+/// The parameters that only make sense if a device has to be erased.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Erase {
+    value: u8,
     rewrite_limit: u32,
 }
 
@@ -39,10 +47,24 @@ impl Params {
             size,
             erase_size,
             write_size,
-            erased_value: 0xff,
             ecc: false,
-            rewrite_limit: if write_size == erase_size { 0 } else { 1 },
+            erase: Some(Erase {
+                value: 0xff,
+                rewrite_limit: if write_size == erase_size { 0 } else { 1 },
+            }),
         })
+    }
+
+    /// Memory that needs no erase, such as MRAM or RRAM.
+    ///
+    /// Any data can be written over any other, any number of times. Erasing
+    /// it does nothing, but still has to be aligned to `page_size`, which is
+    /// what the device gives as its erase size. It has no erased value and no
+    /// rewrite limit. It has no ECC, unless that is changed.
+    pub fn without_erase(size: u32, page_size: u32, write_size: u32) -> Result<Self, ParamsError> {
+        let mut params = Self::new(size, page_size, write_size)?;
+        params.erase = None;
+        Ok(params)
     }
 
     /// A device whose sectors vary in size, given in order.
@@ -77,8 +99,12 @@ impl Params {
     }
 
     /// Change the value of erased bytes.
+    ///
+    /// # Panics
+    ///
+    /// If the device needs no erase.
     pub fn with_erased_value(mut self, value: u8) -> Self {
-        self.erased_value = value;
+        self.erase_mut("an erased value").value = value;
         self
     }
 
@@ -91,9 +117,19 @@ impl Params {
 
     /// Change how many times a write unit may be written again, with the
     /// same data, after its first write following an erase.
+    ///
+    /// # Panics
+    ///
+    /// If the device needs no erase.
     pub fn with_rewrite_limit(mut self, limit: u32) -> Self {
-        self.rewrite_limit = limit;
+        self.erase_mut("a rewrite limit").rewrite_limit = limit;
         self
+    }
+
+    fn erase_mut(&mut self, parameter: &str) -> &mut Erase {
+        self.erase
+            .as_mut()
+            .unwrap_or_else(|| panic!("a device that needs no erase cannot have {parameter}"))
     }
 
     /// The size of the device in bytes.
@@ -111,9 +147,9 @@ impl Params {
         self.write_size
     }
 
-    /// The value of erased bytes.
-    pub fn erased_value(&self) -> u8 {
-        self.erased_value
+    /// The value of erased bytes, or `None` if the device needs no erase.
+    pub fn erased_value(&self) -> Option<u8> {
+        self.erase.as_ref().map(|erase| erase.value)
     }
 
     /// Whether the device has ECC.
@@ -121,9 +157,10 @@ impl Params {
         self.ecc
     }
 
-    /// How many times a write unit may be written again without an erase.
-    pub fn rewrite_limit(&self) -> u32 {
-        self.rewrite_limit
+    /// How many times a write unit may be written again without an erase, or
+    /// `None` if the device needs no erase, and so has no limit.
+    pub fn rewrite_limit(&self) -> Option<u32> {
+        self.erase.as_ref().map(|erase| erase.rewrite_limit)
     }
 }
 

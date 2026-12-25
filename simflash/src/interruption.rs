@@ -82,11 +82,14 @@ impl Interruption {
             Appearance::Mixed(draw) if params.has_ecc() => {
                 // The data and its ECC only agree if the unit is consistently
                 // one thing or another.
-                match draw.branch(offset.into()).value() % 6 {
-                    0 => self.read_old(offset, unit),
-                    1 => Ok(()),
-                    2 => {
-                        unit.fill(params.erased_value());
+                match (
+                    draw.branch(offset.into()).value() % 6,
+                    params.erased_value(),
+                ) {
+                    (0, _) => self.read_old(offset, unit),
+                    (1, _) => Ok(()),
+                    (2, Some(erased)) => {
+                        unit.fill(erased);
                         Ok(())
                     }
                     _ => Err(Error::Ecc),
@@ -96,10 +99,10 @@ impl Interruption {
                 let start = (offset - self.offset) as usize;
                 for ((byte, &old), at) in unit.iter_mut().zip(&self.old[start..]).zip(offset..) {
                     let value = draw.branch(at.into()).value();
-                    match value % 4 {
-                        0 => *byte = old,
-                        1 => (),
-                        2 => *byte = params.erased_value(),
+                    match (value % 4, params.erased_value()) {
+                        (0, _) => *byte = old,
+                        (1, _) => (),
+                        (2, Some(erased)) => *byte = erased,
                         _ => *byte = (value >> 32) as u8,
                     }
                 }

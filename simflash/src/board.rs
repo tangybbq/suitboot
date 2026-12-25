@@ -42,6 +42,8 @@ struct Shared {
     power: Power,
     violations: Violations,
     boot: Cell<u64>,
+    /// How many devices have been created.
+    devices: Cell<u64>,
     /// The boot in which each upgrade so far finished.
     finished: RefCell<Vec<u64>>,
 }
@@ -58,6 +60,7 @@ impl Board {
             power: Power::default(),
             violations: Violations::new(policy),
             boot: Cell::new(0),
+            devices: Cell::new(0),
             finished: RefCell::new(Vec::new()),
         }))
     }
@@ -156,6 +159,16 @@ impl Board {
     /// is enough to identify it, since that can only happen once in a boot.
     pub(crate) fn draw(&self, moment: Moment) -> Draw {
         Draw::new(self.0.seed).branch(moment.boot)
+    }
+
+    /// The random values for the initial contents of the next device, which
+    /// differ for each one.
+    pub(crate) fn draw_contents(&self) -> Draw {
+        let device = self.0.devices.get();
+        self.0.devices.set(device + 1);
+        // This is a boot that is never reached, so these are independent of
+        // the values for interrupted flash.
+        Draw::new(self.0.seed).branch(u64::MAX).branch(device)
     }
 
     /// The number of this boot, if flash interrupted at `moment` may read

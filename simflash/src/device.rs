@@ -26,6 +26,10 @@ use crate::power::Point;
 /// - [`read`](Flash::read) of an unstable range, even if its data is right
 /// - any operation after power was lost, until the board is restarted
 ///
+/// The three about writing do not apply to memory that needs no erase. There,
+/// an erase that is valid does nothing. It is not an operation that can be
+/// interrupted, and does not make unstable flash stable.
+///
 /// A write or erase of no bytes does nothing, and cannot be interrupted.
 #[derive(Debug)]
 pub struct SimFlash {
@@ -59,11 +63,18 @@ impl Unit {
         rewrites: 0,
     };
 
+    const WRITTEN: Unit = Unit {
+        state: State::Written,
+        rewrites: 0,
+    };
+
     /// The state after a write to this unit, whether or not it completes.
     fn after_write(&self, state: State) -> Unit {
         let rewrites = match self.state {
             State::Erased => 0,
-            _ => self.rewrites + 1,
+            // Memory that needs no erase has no limit, and may get here any
+            // number of times.
+            _ => self.rewrites.saturating_add(1),
         };
         Unit { state, rewrites }
     }
@@ -78,11 +89,22 @@ impl Unit {
 
 impl SimFlash {
     /// An erased device on `board`.
+    ///
+    /// If the device needs no erase, it has arbitrary contents instead. They
+    /// depend on the board's seed, and on how many devices it already has.
     pub fn new(params: Params, board: &Board) -> Self {
+        let contents = board.draw_contents();
+        let (data, unit) = match params.erased_value() {
+            Some(erased) => (vec![erased; params.size() as usize], Unit::ERASED),
+            None => {
+                let byte = |offset: u32| contents.branch(offset.into()).value() as u8;
+                ((0..params.size()).map(byte).collect(), Unit::WRITTEN)
+            }
+        };
         SimFlash {
             board: board.clone(),
-            data: vec![params.erased_value(); params.size() as usize],
-            units: vec![Unit::ERASED; (params.size() / params.write_size()) as usize],
+            data,
+            units: vec![unit; (params.size() / params.write_size()) as usize],
             params,
         }
     }
@@ -97,7 +119,7 @@ impl SimFlash {
     /// This does not count as an operation, and works while the power is off.
     /// The range becomes stable, whatever was there before. As with most
     /// programmers, units that would be blank are left erased, so they can
-    /// still be written.
+    /// still be written. If the device needs no erase, there are none.
     ///
     /// # Panics
     ///
@@ -116,10 +138,8 @@ impl SimFlash {
         let erased = self.params.erased_value();
         let units = self.units_in(&range);
         for (unit, bytes) in self.units[units].iter_mut().zip(data.chunks(write_size)) {
-            *unit = Unit::ERASED;
-            if bytes.iter().any(|&byte| byte != erased) {
-                unit.state = State::Written;
-            }
+            let blank = bytes.iter().all(|&byte| Some(byte) == erased);
+            *unit = if blank { Unit::ERASED } else { Unit::WRITTEN };
         }
     }
 
@@ -199,6 +219,9 @@ impl SimFlash {
 
     /// Check that `data` may be written to `range`, unit by unit.
     fn check_write(&self, range: &Range<usize>, data: &[u8]) -> Result<(), Error> {
+        let Some(limit) = self.params.rewrite_limit() else {
+            return Ok(());
+        };
         let write_size = self.params.write_size() as usize;
         for (index, new) in self.units_in(range).zip(data.chunks(write_size)) {
             let unit = &self.units[index];
@@ -213,9 +236,7 @@ impl SimFlash {
                 _ if self.data[start..start + write_size] != *new => {
                     "it was already written with different data"
                 }
-                _ if unit.rewrites >= self.params.rewrite_limit() => {
-                    "it cannot be written again without an erase"
-                }
+                _ if unit.rewrites >= limit => "it cannot be written again without an erase",
                 _ => continue,
             };
             return Err(self
@@ -228,9 +249,12 @@ impl SimFlash {
     /// Whether a write to `range` would leave a unit that cannot be written
     /// again, having already been written before.
     fn uses_last_rewrite(&self, range: &Range<usize>) -> bool {
-        self.units[self.units_in(range)].iter().any(|unit| {
-            !matches!(unit.state, State::Erased) && unit.rewrites + 1 >= self.params.rewrite_limit()
-        })
+        let Some(limit) = self.params.rewrite_limit() else {
+            return false;
+        };
+        self.units[self.units_in(range)]
+            .iter()
+            .any(|unit| !matches!(unit.state, State::Erased) && unit.rewrites + 1 >= limit)
     }
 
     /// Copy out what the current boot sees.
@@ -288,7 +312,7 @@ impl Flash for SimFlash {
         self.params.write_size()
     }
 
-    fn erased_value(&self) -> u8 {
+    fn erased_value(&self) -> Option<u8> {
         self.params.erased_value()
     }
 
@@ -338,6 +362,9 @@ impl Flash for SimFlash {
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
         let range = self.check("erase", offset, len as usize, self.params.erase_size())?;
+        let Some(erased) = self.params.erased_value() else {
+            return Ok(());
+        };
         if range.is_empty() {
             return Ok(());
         }
@@ -349,7 +376,7 @@ impl Flash for SimFlash {
         };
         let units = self.units_in(&range);
         self.units[units].fill(Unit { state, rewrites: 0 });
-        self.data[range].fill(self.params.erased_value());
+        self.data[range].fill(erased);
         lost_at.map_or(Ok(()), |_| Err(Error::PowerLoss))
     }
 }

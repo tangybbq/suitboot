@@ -7,6 +7,7 @@
 
 mod common;
 mod constraints;
+mod no_erase;
 mod params;
 mod policy;
 mod power;

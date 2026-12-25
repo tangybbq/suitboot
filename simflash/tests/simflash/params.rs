@@ -11,8 +11,11 @@ const KB: u32 = 1024;
 
 #[test]
 fn rewrite_limit_depends_on_the_kind_of_device() {
-    assert_eq!(Params::new(8192, 4096, 8).unwrap().rewrite_limit(), 1);
-    assert_eq!(Params::new(8192, 512, 512).unwrap().rewrite_limit(), 0);
+    assert_eq!(Params::new(8192, 4096, 8).unwrap().rewrite_limit(), Some(1));
+    assert_eq!(
+        Params::new(8192, 512, 512).unwrap().rewrite_limit(),
+        Some(0)
+    );
 }
 
 #[test]
@@ -46,7 +49,7 @@ fn presents_sectors_as_the_largest() {
         assert_eq!(params.erase_size(), 128 * KB);
         assert_eq!(params.size(), sectors.iter().sum::<u32>());
         assert_eq!(params.write_size(), 8);
-        assert_eq!(params.rewrite_limit(), 1);
+        assert_eq!(params.rewrite_limit(), Some(1));
     }
 }
 
@@ -80,16 +83,16 @@ fn queries_give_the_parameters() {
         .with_erased_value(0)
         .with_ecc(true)
         .with_rewrite_limit(5);
-    assert_eq!(params.rewrite_limit(), 5);
+    assert_eq!(params.rewrite_limit(), Some(5));
     let flash = SimFlash::new(params, &board(1));
     let flash: &dyn Flash = &flash;
     assert_eq!(flash.size(), 8192);
     assert_eq!(flash.erase_size(), 4096);
     assert_eq!(flash.write_size(), 8);
-    assert_eq!(flash.erased_value(), 0);
+    assert_eq!(flash.erased_value(), Some(0));
     assert!(flash.has_ecc());
 
     let plain = SimFlash::new(Params::new(8192, 4096, 8).unwrap(), &board(1));
-    assert_eq!(plain.erased_value(), 0xff);
+    assert_eq!(plain.erased_value(), Some(0xff));
     assert!(!plain.has_ecc());
 }
