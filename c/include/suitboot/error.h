@@ -97,6 +97,14 @@ enum sb_error {
 
 	/* The metadata of an image refers to something outside of it. */
 	SB_ERROR_IMAGE_BOUNDS = 18,
+
+	/*
+	 * The PSA Crypto API could not calculate something.  This is a failure
+	 * of the platform, and says nothing about any image or about what is
+	 * in flash, so nothing may be changed because of it.  The Rust
+	 * implementation never returns this.
+	 */
+	SB_ERROR_CRYPTO = 19,
 };
 
 #endif

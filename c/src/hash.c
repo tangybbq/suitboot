@@ -3,41 +3,56 @@
 #include "suitboot/hash.h"
 
 #if SUITBOOT_HASH_SHA256
+#define ALGORITHM PSA_ALG_SHA_256
+#endif
 
 /* The size of the whole result of the function. */
-#define WHOLE_SIZE SB_SHA256_SIZE
+#define WHOLE_SIZE PSA_HASH_LENGTH(ALGORITHM)
 
-void sb_hasher_init(struct sb_hasher *hasher)
+/* Which failure it was makes no difference to what can be done about it. */
+static enum sb_error from_psa(psa_status_t status)
 {
-	sb_sha256_init(&hasher->sha256);
+	return status == PSA_SUCCESS ? SB_OK : SB_ERROR_CRYPTO;
+}
+
+enum sb_error sb_hasher_init(struct sb_hasher *hasher)
+{
+	hasher->operation = psa_hash_operation_init();
+	return from_psa(psa_hash_setup(&hasher->operation, ALGORITHM));
 }
 
 void sb_hasher_deinit(struct sb_hasher *hasher)
 {
-	sb_sha256_deinit(&hasher->sha256);
+	/*
+	 * This does nothing if the hash was finished.  If it fails, there is
+	 * nothing more to do about it, and no result depends on it.
+	 */
+	(void)psa_hash_abort(&hasher->operation);
 }
 
-void sb_hasher_update(struct sb_hasher *hasher, const uint8_t *data,
-		      size_t len)
+enum sb_error sb_hasher_update(struct sb_hasher *hasher, const uint8_t *data,
+			       size_t len)
 {
-	sb_sha256_update(&hasher->sha256, data, len);
+	return from_psa(psa_hash_update(&hasher->operation, data, len));
 }
 
-static void finish_whole(struct sb_hasher *hasher, uint8_t whole[WHOLE_SIZE])
-{
-	sb_sha256_finish(&hasher->sha256, whole);
-}
-
-#endif
-
-void sb_hasher_finish(struct sb_hasher *hasher,
-		      uint8_t hash[SB_PAGE_HASH_SIZE])
+enum sb_error sb_hasher_finish(struct sb_hasher *hasher,
+			       uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	uint8_t whole[WHOLE_SIZE];
-	finish_whole(hasher, whole);
+	size_t len;
+	enum sb_error error = from_psa(psa_hash_finish(
+		&hasher->operation, whole, sizeof(whole), &len));
+	if (error != SB_OK) {
+		return error;
+	}
+	if (len != sizeof(whole)) {
+		return SB_ERROR_CRYPTO;
+	}
 	for (size_t i = 0; i < SB_PAGE_HASH_SIZE; i++) {
 		hash[i] = whole[i];
 	}
+	return SB_OK;
 }
 
 bool sb_page_hash_equals(const uint8_t hash[SB_PAGE_HASH_SIZE],

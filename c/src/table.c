@@ -83,7 +83,10 @@ static enum sb_error hash_entries(const struct sb_flash *flash,
 		if (error != SB_OK) {
 			return error;
 		}
-		sb_hasher_update(hasher, buf, len);
+		error = sb_hasher_update(hasher, buf, len);
+		if (error != SB_OK) {
+			return error;
+		}
 		at += (uint32_t)len;
 	}
 	return SB_OK;
@@ -97,15 +100,19 @@ static enum sb_error check_hash(const struct sb_flash *flash, uint32_t offset,
 {
 	struct sb_hasher hasher;
 	uint8_t hash[SB_PAGE_HASH_SIZE];
-	sb_hasher_init(&hasher);
-	sb_hasher_update(&hasher, header, SB_TABLE_HEADER_SIZE);
-	enum sb_error error =
-		hash_entries(flash, offset, size, buffer, &hasher);
+	enum sb_error error = sb_hasher_init(&hasher);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = sb_hasher_update(&hasher, header, SB_TABLE_HEADER_SIZE);
 	if (error == SB_OK) {
-		sb_hasher_finish(&hasher, hash);
-		if (!sb_page_hash_equals(hash, expected)) {
-			error = SB_ERROR_INVALID_TABLE;
-		}
+		error = hash_entries(flash, offset, size, buffer, &hasher);
+	}
+	if (error == SB_OK) {
+		error = sb_hasher_finish(&hasher, hash);
+	}
+	if (error == SB_OK && !sb_page_hash_equals(hash, expected)) {
+		error = SB_ERROR_INVALID_TABLE;
 	}
 	sb_hasher_deinit(&hasher);
 	return error;
@@ -242,9 +249,11 @@ static enum sb_error hash_table(const struct sb_flash *devices,
 				uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	struct sb_hasher hasher;
-	sb_hasher_init(&hasher);
-	sb_hasher_update(&hasher, header, SB_TABLE_HEADER_SIZE);
-	enum sb_error error = SB_OK;
+	enum sb_error error = sb_hasher_init(&hasher);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = sb_hasher_update(&hasher, header, SB_TABLE_HEADER_SIZE);
 	for (uint32_t i = 0; error == SB_OK && i < 2 * count; i++) {
 		struct sb_page page = hashed_page(pages, i);
 		struct sb_contents contents;
@@ -253,12 +262,13 @@ static enum sb_error hash_table(const struct sb_flash *devices,
 					  sb_buffer_data(buffer),
 					  sb_buffer_len(buffer), &contents);
 		if (error == SB_OK) {
-			sb_hasher_update(&hasher, sb_contents_hash(&contents),
-					 SB_PAGE_HASH_SIZE);
+			error = sb_hasher_update(&hasher,
+						 sb_contents_hash(&contents),
+						 SB_PAGE_HASH_SIZE);
 		}
 	}
 	if (error == SB_OK) {
-		sb_hasher_finish(&hasher, hash);
+		error = sb_hasher_finish(&hasher, hash);
 	}
 	sb_hasher_deinit(&hasher);
 	return error;

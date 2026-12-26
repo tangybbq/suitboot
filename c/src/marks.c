@@ -101,13 +101,25 @@ static uint32_t unit_offset(const struct sb_marks *marks, enum sb_mark mark,
 	return marks->start + index * marks->unit_size;
 }
 
-/* Start the hash of a mark with what comes before the hash. */
-static void start_hash(struct sb_hasher *hasher, const uint8_t *id,
-		       const uint8_t header[SB_MARK_SIZE])
+/*
+ * Start the hash of a mark with what comes before the hash.  This initializes
+ * the hasher, so only success has to be paired with sb_hasher_deinit().
+ */
+static enum sb_error start_hash(struct sb_hasher *hasher, const uint8_t *id,
+				const uint8_t header[SB_MARK_SIZE])
 {
-	sb_hasher_init(hasher);
-	sb_hasher_update(hasher, id, SB_PAGE_HASH_SIZE);
-	sb_hasher_update(hasher, header, HASH);
+	enum sb_error error = sb_hasher_init(hasher);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = sb_hasher_update(hasher, id, SB_PAGE_HASH_SIZE);
+	if (error == SB_OK) {
+		error = sb_hasher_update(hasher, header, HASH);
+	}
+	if (error != SB_OK) {
+		sb_hasher_deinit(hasher);
+	}
+	return error;
 }
 
 /* Add what comes after the hash in the unit at `offset`. */
@@ -126,7 +138,10 @@ static enum sb_error hash_rest(const struct sb_marks *marks,
 		if (error != SB_OK) {
 			return error;
 		}
-		sb_hasher_update(hasher, buf, len);
+		error = sb_hasher_update(hasher, buf, len);
+		if (error != SB_OK) {
+			return error;
+		}
 		done += (uint32_t)len;
 	}
 	return SB_OK;
@@ -149,11 +164,16 @@ static enum sb_error check_unit(const struct sb_marks *marks,
 		return SB_OK;
 	}
 	struct sb_hasher hasher;
-	start_hash(&hasher, id, header);
+	error = start_hash(&hasher, id, header);
+	if (error != SB_OK) {
+		return error;
+	}
 	error = hash_rest(marks, flash, offset, buffer, &hasher);
+	uint8_t hash[SB_PAGE_HASH_SIZE];
 	if (error == SB_OK) {
-		uint8_t hash[SB_PAGE_HASH_SIZE];
-		sb_hasher_finish(&hasher, hash);
+		error = sb_hasher_finish(&hasher, hash);
+	}
+	if (error == SB_OK) {
 		*valid = sb_page_hash_equals(hash, &header[HASH]);
 	}
 	sb_hasher_deinit(&hasher);
@@ -236,22 +256,29 @@ static void fill_zero(uint8_t *data, size_t len)
 }
 
 /* Make the start of a mark.  The buffer, which is zero, stands for the rest. */
-static void encode_mark(const struct sb_marks *marks, const uint8_t *id,
-			enum sb_mark mark, const struct sb_buffer *buffer,
-			uint8_t header[SB_MARK_SIZE])
+static enum sb_error encode_mark(const struct sb_marks *marks,
+				 const uint8_t *id, enum sb_mark mark,
+				 const struct sb_buffer *buffer,
+				 uint8_t header[SB_MARK_SIZE])
 {
 	fill_zero(header, SB_MARK_SIZE);
 	header[0] = (uint8_t)mark;
 	struct sb_hasher hasher;
-	start_hash(&hasher, id, header);
+	enum sb_error error = start_hash(&hasher, id, header);
+	if (error != SB_OK) {
+		return error;
+	}
 	uint32_t left = marks->unit_size - SB_MARK_SIZE;
-	while (left > 0) {
+	while (error == SB_OK && left > 0) {
 		size_t len = sb_piece_size(sb_buffer_len(buffer), left);
-		sb_hasher_update(&hasher, sb_buffer_data(buffer), len);
+		error = sb_hasher_update(&hasher, sb_buffer_data(buffer), len);
 		left -= (uint32_t)len;
 	}
-	sb_hasher_finish(&hasher, &header[HASH]);
+	if (error == SB_OK) {
+		error = sb_hasher_finish(&hasher, &header[HASH]);
+	}
 	sb_hasher_deinit(&hasher);
+	return error;
 }
 
 static enum sb_error write_unit(const struct sb_marks *marks,
@@ -262,7 +289,10 @@ static enum sb_error write_unit(const struct sb_marks *marks,
 	uint8_t *buf = sb_buffer_data(buffer);
 	fill_zero(buf, sb_buffer_len(buffer));
 	uint8_t header[SB_MARK_SIZE];
-	encode_mark(marks, id, mark, buffer, header);
+	enum sb_error error = encode_mark(marks, id, mark, buffer, header);
+	if (error != SB_OK) {
+		return error;
+	}
 
 	/*
 	 * Only memory that needs no erase can take more than one piece here.
@@ -276,8 +306,8 @@ static enum sb_error write_unit(const struct sb_marks *marks,
 	while (done < marks->unit_size) {
 		size_t len = sb_piece_size(sb_buffer_len(buffer),
 					   marks->unit_size - done);
-		enum sb_error error = sb_flash_write(&devices[marks->device],
-						     offset + done, buf, len);
+		error = sb_flash_write(&devices[marks->device], offset + done,
+				       buf, len);
 		if (error != SB_OK) {
 			return error;
 		}

@@ -192,11 +192,8 @@ show up while they are cheap to fix.
 - [x] Hash table and operation list.
 - [x] Install, revert and recovery.
 - [x] State marks and the boot decision.
-- [ ] Switch to the PSA Crypto API when signature checking is added, and
-      remove the SHA-256 written for the page hash. Its calls can fail, and
-      its hash operations have to be aborted if they are not finished, so
-      the hash type has to allow for both. **Decide** which implementation
-      the tests build.
+- [x] Switch to the PSA Crypto API, tested with TF-PSA-Crypto, and remove
+      the SHA-256 written for the page hash.
 - [ ] Commands and the executor.
 - [ ] MCUboot front end, with the same signature algorithms.
 

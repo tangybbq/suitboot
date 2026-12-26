@@ -11,7 +11,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sim::{CCode, Config, Image, Machine, Rng, Slots, UncheckedRustCode, random_pages};
+use sim::{
+    CCode, Config, Image, Machine, Rng, Slots, UncheckedRustCode, random_pages, with_hash_failure,
+};
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
@@ -367,6 +369,7 @@ in_parts! {
     both_do_the_same,
     both_upgrade_in_the_same_way,
     both_report_the_same_errors,
+    crypto_failures_change_nothing,
 }
 
 /// How many walks to do on a configuration.
@@ -590,19 +593,24 @@ fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Resu
     (machines, last)
 }
 
-/// Whichever call to the flash fails, in any step of an upgrade, both stop or
-/// carry on in the same way. A read can also fail with bad ECC.
-fn both_report_the_same_errors(index: usize) {
+/// Configurations for [`run_steps`], which between them have every kind of
+/// table and mark.
+fn step_configs() -> [Config; 4] {
     let no_erase = |pages: u32| Params::without_erase(pages * 512, 512, 4).unwrap();
-    let configs = [
+    [
         Config::tiny_shared(1),
         Config::tiny_paged(),
         Config::tiny_shared_pair(1),
         // This takes several pieces to write a mark.
         Config::pair("no erase, in pieces", no_erase(4), no_erase(8)),
-    ];
+    ]
+}
+
+/// Whichever call to the flash fails, in any step of an upgrade, both stop or
+/// carry on in the same way. A read can also fail with bad ECC.
+fn both_report_the_same_errors(index: usize) {
     let mut failures = 0;
-    for config in part(configs, index) {
+    for config in part(step_configs(), index) {
         for step in 1..=STEPS.len() {
             for error in [Error::Device, Error::Ecc] {
                 for number in 0.. {
@@ -614,6 +622,57 @@ fn both_report_the_same_errors(index: usize) {
                         break;
                     }
                 }
+            }
+        }
+    }
+    println!("{failures} boots failed");
+    assert!(failures > 0);
+}
+
+/// Whichever hash call fails, in any step of an upgrade, C stops there and says
+/// so. Up to then, it does what it would have done. The Rust cannot fail in this
+/// way, so there is nothing to compare it with.
+///
+/// It is then the same as a loss of power between two operations, so the next
+/// boot resumes from there.
+fn crypto_failures_change_nothing(index: usize) {
+    let mut failures = 0;
+    for config in part(step_configs(), index) {
+        let room = Room::new(&UncheckedRustCode, &config);
+        for (step, &action) in STEPS.iter().enumerate() {
+            let before = || run_steps(&config, &STEPS[..step], None).0.c;
+            let boot = |machine: &mut Machine| {
+                Boot::new(&CCode, machine, None, None, |code, devices| {
+                    let buffer = &mut vec![0; room.buffer as usize];
+                    action.boot(code, devices, config.slots(), 1, buffer)
+                })
+            };
+            let complete = boot(&mut before());
+            assert_eq!(complete.result, Ok(Ok(())));
+            for number in 0.. {
+                let what = format!("{config}, step {step}, hash call {number}");
+                let mut machine = before();
+                let Some(failed) = with_hash_failure(number, || boot(&mut machine)) else {
+                    break;
+                };
+                failures += 1;
+                assert_eq!(failed.result, Ok(Err(Error::Crypto)), "{what}");
+                assert!(complete.calls.starts_with(&failed.calls), "{what}");
+
+                // A request has to start again from cleaning up.
+                if action == Action::Request {
+                    continue;
+                }
+                let again = boot(&mut machine);
+                assert_eq!(again.result, Ok(Ok(())), "{what}");
+                // The new image is reverted if it was already marked as one to
+                // test, so this can be either. It has to be all there.
+                let is_whole = |page| {
+                    let image = Image::new(&config, 1, page).truncated(room.image);
+                    let primary = config.slots().primary();
+                    machine.check_image(primary, 0, &image).is_ok()
+                };
+                assert!(is_whole("a") || is_whole("b"), "{what}");
             }
         }
     }

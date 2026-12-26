@@ -124,9 +124,10 @@ enum sb_error sb_pages_contents(const struct sb_pages *pages,
  * Finish the hash of a page, once all that can be used of it was added, as
  * sb_hasher_finish() does.
  */
-void sb_pages_finish(const struct sb_pages *pages, struct sb_hasher *hasher,
-		     const struct sb_page *page,
-		     uint8_t hash[SB_PAGE_HASH_SIZE]);
+enum sb_error sb_pages_finish(const struct sb_pages *pages,
+			      struct sb_hasher *hasher,
+			      const struct sb_page *page,
+			      uint8_t hash[SB_PAGE_HASH_SIZE]);
 
 /* The value to pad a write with. */
 uint8_t sb_pages_fill(const struct sb_pages *pages);

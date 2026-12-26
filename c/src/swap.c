@@ -53,7 +53,10 @@ static enum sb_error copy_data(struct sb_flash *devices,
 			return error == SB_ERROR_ECC ? SB_ERROR_PAGE_MISMATCH :
 						       error;
 		}
-		sb_hasher_update(hasher, buf, len);
+		error = sb_hasher_update(hasher, buf, len);
+		if (error != SB_OK) {
+			return error;
+		}
 		/*
 		 * Only the last piece can end within a write unit.  The buffer
 		 * is a multiple of the write size, so there is room to pad it.
@@ -88,15 +91,18 @@ static enum sb_error copy_contents(struct sb_flash *devices,
 		return SB_OK;
 	}
 	struct sb_hasher hasher;
-	sb_hasher_init(&hasher);
-	enum sb_error error =
-		copy_data(devices, pages, source, dest, buffer, &hasher);
+	uint8_t hash[SB_PAGE_HASH_SIZE];
+	enum sb_error error = sb_hasher_init(&hasher);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = copy_data(devices, pages, source, dest, buffer, &hasher);
 	if (error == SB_OK) {
-		uint8_t hash[SB_PAGE_HASH_SIZE];
-		sb_pages_finish(pages, &hasher, source, hash);
-		if (!sb_page_hash_equals(hash, sb_contents_hash(contents))) {
-			error = SB_ERROR_PAGE_MISMATCH;
-		}
+		error = sb_pages_finish(pages, &hasher, source, hash);
+	}
+	if (error == SB_OK &&
+	    !sb_page_hash_equals(hash, sb_contents_hash(contents))) {
+		error = SB_ERROR_PAGE_MISMATCH;
 	}
 	sb_hasher_deinit(&hasher);
 	return error;

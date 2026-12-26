@@ -13,7 +13,8 @@
 /*
  * Install, resume, finish or revert an upgrade, as the table and the marks in
  * the upgrade slot say.  docs/swap.md describes the decision.  The devices are
- * those that the layout was initialized with.
+ * those that the layout was initialized with.  psa_crypto_init() has to have
+ * succeeded before this (see suitboot/hash.h).
  *
  * THIS DOES NOT AUTHENTICATE ANYTHING, AND DOES NOT START AN IMAGE.  The table
  * and the marks can be forged, so success says nothing about whether the image
@@ -29,7 +30,9 @@
  *
  * If this fails, the primary slot may have parts of both images.  With
  * SB_ERROR_PAGE_MISMATCH, a page is not what the table says.  Everything is
- * then left as it is, and later calls normally fail in the same way.
+ * then left as it is, and later calls normally fail in the same way.  With
+ * SB_ERROR_CRYPTO, the platform failed.  Like a loss of power, this can be at
+ * any point, and the next boot resumes from there.
  */
 enum sb_error sb_boot(struct sb_flash *devices, const struct sb_layout *layout,
 		      struct sb_buffer *buffer);

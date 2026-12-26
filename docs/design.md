@@ -96,8 +96,15 @@ This records what has been decided and what has not. Paths starting with
   is needed for images anyway.
 - **The C implementation uses the PSA Crypto API**, for hashes as well as
   signatures. This makes its size easier to compare with MCUboot, and
-  reducing it can come later. The switch is made when signature checking is
-  added. Until then, C has a small SHA-256 of its own.
+  reducing it can come later. The caller has to call `psa_crypto_init`
+  before anything in the library, as that is global state.
+- **The tests build TF-PSA-Crypto**, which is a submodule in
+  `third_party`, pinned to a release. The configuration in `sim/psa` has
+  only what a bootloader needs: no heap, and no random numbers. `p256-m`
+  verifies P-256.
+- **A failure of PSA says nothing about an image or about flash**, so
+  nothing is written because of it. It has its own error, which the Rust
+  never returns.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

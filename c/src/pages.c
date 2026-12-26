@@ -146,7 +146,10 @@ static enum sb_error read_page(const struct sb_flash *flash,
 		if (error != SB_OK) {
 			return error;
 		}
-		sb_hasher_update(hasher, buf, piece);
+		error = sb_hasher_update(hasher, buf, piece);
+		if (error != SB_OK) {
+			return error;
+		}
 		if (done == 0) {
 			value = buf[0];
 		}
@@ -165,24 +168,32 @@ enum sb_error sb_pages_contents(const struct sb_pages *pages,
 				size_t len, struct sb_contents *contents)
 {
 	struct sb_hasher hasher;
-	sb_hasher_init(&hasher);
-	enum sb_error error = read_page(&devices[page->device], page, reading,
-					buf, len, &hasher, contents);
+	enum sb_error error = sb_hasher_init(&hasher);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = read_page(&devices[page->device], page, reading, buf, len,
+			  &hasher, contents);
 	if (error == SB_OK) {
-		sb_pages_finish(pages, &hasher, page, contents->hash);
+		error = sb_pages_finish(pages, &hasher, page, contents->hash);
 	}
 	sb_hasher_deinit(&hasher);
 	return error;
 }
 
-void sb_pages_finish(const struct sb_pages *pages, struct sb_hasher *hasher,
-		     const struct sb_page *page,
-		     uint8_t hash[SB_PAGE_HASH_SIZE])
+enum sb_error sb_pages_finish(const struct sb_pages *pages,
+			      struct sb_hasher *hasher,
+			      const struct sb_page *page,
+			      uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	for (uint32_t i = page->len; i < pages->page_size; i++) {
-		sb_hasher_update(hasher, &pages->fill, 1);
+		enum sb_error error =
+			sb_hasher_update(hasher, &pages->fill, 1);
+		if (error != SB_OK) {
+			return error;
+		}
 	}
-	sb_hasher_finish(hasher, hash);
+	return sb_hasher_finish(hasher, hash);
 }
 
 uint8_t sb_pages_fill(const struct sb_pages *pages)

@@ -19,7 +19,6 @@
 #include "suitboot/boot.h"
 #include "suitboot/buffer.h"
 #include "suitboot/hash.h"
-#include "suitboot/sha256.h"
 #include "suitboot/swap.h"
 #include "suitboot/table.h"
 #include "suitboot/trailer.h"
@@ -50,14 +49,10 @@ const struct sb_trailer *sb_trailers_primary(const struct sb_trailers *);
 const struct sb_trailer *sb_trailers_upgrade(const struct sb_trailers *);
 uint32_t sb_trailer_pages(const struct sb_trailer *);
 bool sb_trailer_image_end(const struct sb_trailer *, uint32_t *);
-void sb_sha256_init(struct sb_sha256 *);
-void sb_sha256_deinit(struct sb_sha256 *);
-void sb_sha256_update(struct sb_sha256 *, const uint8_t *, size_t);
-void sb_sha256_finish(struct sb_sha256 *, uint8_t *);
-void sb_hasher_init(struct sb_hasher *);
+enum sb_error sb_hasher_init(struct sb_hasher *);
 void sb_hasher_deinit(struct sb_hasher *);
-void sb_hasher_update(struct sb_hasher *, const uint8_t *, size_t);
-void sb_hasher_finish(struct sb_hasher *, uint8_t *);
+enum sb_error sb_hasher_update(struct sb_hasher *, const uint8_t *, size_t);
+enum sb_error sb_hasher_finish(struct sb_hasher *, uint8_t *);
 bool sb_page_hash_equals(const uint8_t *, const uint8_t *);
 uint32_t sb_buffer_minimum_size(const struct sb_layout *);
 enum sb_error sb_buffer_init(struct sb_buffer *, const struct sb_layout *,
@@ -135,6 +130,7 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_NOT_AUTHENTICATED:
 	case SB_ERROR_COMMAND_REFUSED:
 	case SB_ERROR_IMAGE_BOUNDS:
+	case SB_ERROR_CRYPTO:
 		return true;
 	}
 	return false;
@@ -150,6 +146,18 @@ bool sb_check_known_direction(enum sb_direction direction)
 	}
 	return false;
 }
+
+/*
+ * What Rust sets aside for a hasher.  It has the state of PSA, so its size
+ * depends on how that is configured, and Rust cannot know it.
+ */
+#define HASHER_ROOM 512
+#define HASHER_ALIGNMENT 16
+
+_Static_assert(sizeof(struct sb_hasher) <= HASHER_ROOM,
+	       "there is not enough room for a hasher in src/ffi.rs");
+_Static_assert(_Alignof(struct sb_hasher) <= HASHER_ALIGNMENT,
+	       "a hasher in src/ffi.rs is not aligned enough");
 
 #define TYPE(type) sizeof(type), _Alignof(type)
 #define FIELD(type, field) offsetof(type, field), sizeof(((type *)0)->field)
@@ -182,6 +190,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_NOT_AUTHENTICATED,
 		SB_ERROR_COMMAND_REFUSED,
 		SB_ERROR_IMAGE_BOUNDS,
+		SB_ERROR_CRYPTO,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),
@@ -217,15 +226,10 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_table_space, offset),
 		FIELD(struct sb_table_space, size),
 		FIELD(struct sb_table_space, own_pages),
-		SB_SHA256_SIZE,
-		TYPE(struct sb_sha256),
-		FIELD(struct sb_sha256, state),
-		FIELD(struct sb_sha256, block),
-		FIELD(struct sb_sha256, len),
 		SB_PAGE_HASH_SIZE,
 		SB_HASH_FUNCTION,
-		TYPE(struct sb_hasher),
-		FIELD(struct sb_hasher, sha256),
+		HASHER_ROOM,
+		HASHER_ALIGNMENT,
 		TYPE(struct sb_buffer),
 		FIELD(struct sb_buffer, data),
 		FIELD(struct sb_buffer, len),

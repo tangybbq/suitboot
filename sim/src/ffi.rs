@@ -12,6 +12,8 @@
 
 #![allow(unsafe_code)]
 
+mod psa;
+
 use std::ffi::c_void;
 use std::ptr;
 
@@ -24,6 +26,8 @@ use suitboot::swap::Direction;
 
 use crate::config::Slots;
 use crate::implementation::{Implementation, Trailer, Trailers};
+
+pub use psa::with_hash_failure;
 
 /// The declarations from the C headers, with the same names.
 #[allow(non_camel_case_types)]
@@ -39,8 +43,6 @@ mod c {
 
     /// `enum sb_direction`.
     pub type sb_direction = c_uint;
-
-    pub const SB_SHA256_SIZE: usize = 32;
 
     #[repr(C)]
     pub struct sb_flash {
@@ -100,18 +102,17 @@ mod c {
         pub table: sb_table_space,
     }
 
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct sb_sha256 {
-        pub state: [u32; 8],
-        pub block: [u32; 16],
-        pub len: u64,
+    /// Its contents belong to PSA, and depend on how that is configured. So
+    /// this only has room for it, and C checks that there is enough.
+    #[repr(C, align(16))]
+    pub struct sb_hasher {
+        room: [u8; 512],
     }
 
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct sb_hasher {
-        pub sha256: sb_sha256,
+    impl Default for sb_hasher {
+        fn default() -> Self {
+            sb_hasher { room: [0; 512] }
+        }
     }
 
     #[repr(C)]
@@ -191,14 +192,10 @@ mod c {
         pub fn sb_trailers_upgrade(trailers: *const sb_trailers) -> *const sb_trailer;
         pub fn sb_trailer_pages(trailer: *const sb_trailer) -> u32;
         pub fn sb_trailer_image_end(trailer: *const sb_trailer, end: *mut u32) -> bool;
-        pub fn sb_sha256_init(sha256: *mut sb_sha256);
-        pub fn sb_sha256_deinit(sha256: *mut sb_sha256);
-        pub fn sb_sha256_update(sha256: *mut sb_sha256, data: *const u8, len: usize);
-        pub fn sb_sha256_finish(sha256: *mut sb_sha256, digest: *mut u8);
-        pub fn sb_hasher_init(hasher: *mut sb_hasher);
+        pub fn sb_hasher_init(hasher: *mut sb_hasher) -> sb_error;
         pub fn sb_hasher_deinit(hasher: *mut sb_hasher);
-        pub fn sb_hasher_update(hasher: *mut sb_hasher, data: *const u8, len: usize);
-        pub fn sb_hasher_finish(hasher: *mut sb_hasher, hash: *mut u8);
+        pub fn sb_hasher_update(hasher: *mut sb_hasher, data: *const u8, len: usize) -> sb_error;
+        pub fn sb_hasher_finish(hasher: *mut sb_hasher, hash: *mut u8) -> sb_error;
         pub fn sb_page_hash_equals(hash: *const u8, other: *const u8) -> bool;
         pub fn sb_buffer_minimum_size(layout: *const sb_layout) -> u32;
         pub fn sb_buffer_init(
@@ -255,7 +252,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 18] = [
+const ERRORS: [Error; 19] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -274,6 +271,7 @@ const ERRORS: [Error; 18] = [
     Error::NotAuthenticated,
     Error::CommandRefused,
     Error::ImageBounds,
+    Error::Crypto,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -298,6 +296,7 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::NotAuthenticated => 16,
         Error::CommandRefused => 17,
         Error::ImageBounds => 18,
+        Error::Crypto => 19,
     }
 }
 
@@ -330,6 +329,17 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Check that C may still use the flash, and record it if not. Once a hash
+    /// has failed, it has to stop.
+    fn check_running(&mut self, call: &str) -> Result<(), Error> {
+        if !psa::has_failed() {
+            return Ok(());
+        }
+        self.fault
+            .get_or_insert_with(|| format!("C called {call} after a hash failed"));
+        Err(Error::Device)
+    }
+
     /// Check a buffer that C passed, and record it if it is wrong.
     fn check_buffer(&mut self, call: &str, null: bool, len: usize) -> Result<(), Error> {
         let problem = if null && len != 0 {
@@ -358,6 +368,7 @@ impl Context<'_> {
         len: usize,
         read: impl FnOnce(&dyn Flash, &mut [u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.check_running(call)?;
         self.check_buffer(call, buf.is_null(), len)?;
         // The buffer may be uninitialized, so there cannot be a reference to
         // it.
@@ -462,6 +473,7 @@ unsafe extern "C" fn write(
     len: usize,
 ) -> c::sb_error {
     let call = |context: &mut Context<'_>| {
+        context.check_running("write")?;
         context.check_buffer("write", data.is_null(), len)?;
         let data = if len == 0 {
             &[]
@@ -474,7 +486,10 @@ unsafe extern "C" fn write(
 }
 
 unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb_error {
-    let call = |context: &mut Context<'_>| context.flash.erase(offset, len);
+    let call = |context: &mut Context<'_>| {
+        context.check_running("erase")?;
+        context.flash.erase(offset, len)
+    };
     result_to_c(unsafe { with_context(context, call) })
 }
 
@@ -483,11 +498,13 @@ unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb
 ///
 /// # Panics
 ///
-/// If C passed something invalid to a callback, once `call` has returned.
+/// If C passed something invalid to a callback, or did not close a hash, once
+/// `call` has returned.
 fn with_devices<R>(
     devices: &mut [&mut dyn Flash],
     call: impl FnOnce(*mut c::sb_flash, usize) -> R,
 ) -> R {
+    psa::init();
     let mut contexts: Vec<Context<'_>> = devices
         .iter_mut()
         .map(|flash| Context {
@@ -514,6 +531,7 @@ fn with_devices<R>(
     if let Some(fault) = contexts.iter().find_map(|context| context.fault.as_ref()) {
         panic!("{fault}");
     }
+    psa::check_operations();
     result
 }
 
@@ -745,35 +763,29 @@ impl Implementation for CCode {
     }
 }
 
-/// The SHA-256 of some data, calculated in C. Each part is added separately.
-pub fn sha256_in_c(parts: &[&[u8]]) -> [u8; c::SB_SHA256_SIZE] {
-    let mut state = c::sb_sha256::default();
-    let mut digest = [0; c::SB_SHA256_SIZE];
-    // SAFETY: the state is initialized first, and each part is valid for its
-    // own length. There is room for the result.
-    unsafe {
-        c::sb_sha256_init(&mut state);
-        for part in parts {
-            c::sb_sha256_update(&mut state, part.as_ptr(), part.len());
-        }
-        c::sb_sha256_finish(&mut state, digest.as_mut_ptr());
-        c::sb_sha256_deinit(&mut state);
-    }
-    digest
-}
-
-/// The hash that C uses for a page with this data.
-pub fn page_hash_in_c(data: &[u8]) -> PageHash {
+/// The hash that C uses for a page with this data. Each part is added
+/// separately.
+pub fn page_hash_in_c(parts: &[&[u8]]) -> Result<PageHash, Error> {
+    psa::init();
     let mut hasher = c::sb_hasher::default();
     let mut hash = [0; PAGE_HASH_SIZE];
-    // SAFETY: as for `sha256_in_c`.
-    unsafe {
-        c::sb_hasher_init(&mut hasher);
-        c::sb_hasher_update(&mut hasher, data.as_ptr(), data.len());
-        c::sb_hasher_finish(&mut hasher, hash.as_mut_ptr());
-        c::sb_hasher_deinit(&mut hasher);
-    }
-    hash
+    // SAFETY: the hasher is initialized first, and is not used again after
+    // that fails. Each part is valid for its own length, and there is room for
+    // the result.
+    let result = unsafe {
+        result_from_c(c::sb_hasher_init(&mut hasher)).and_then(|()| {
+            let result = parts
+                .iter()
+                .try_for_each(|part| {
+                    result_from_c(c::sb_hasher_update(&mut hasher, part.as_ptr(), part.len()))
+                })
+                .and_then(|()| result_from_c(c::sb_hasher_finish(&mut hasher, hash.as_mut_ptr())));
+            c::sb_hasher_deinit(&mut hasher);
+            result
+        })
+    };
+    psa::check_operations();
+    result.map(|()| hash)
 }
 
 /// Whether C finds two hashes to be the same.
@@ -914,11 +926,9 @@ mod tests {
         add_type!(c::sb_trailer, pages, image_end, shared);
         add_type!(c::sb_trailers, primary, upgrade, largest_count, table);
         add_type!(c::sb_table_space, offset, size, own_pages);
-        list.push(("SB_SHA256_SIZE".into(), c::SB_SHA256_SIZE));
-        add_type!(c::sb_sha256, state, block, len);
         list.push(("SB_PAGE_HASH_SIZE".into(), PAGE_HASH_SIZE));
         list.push(("SB_HASH_FUNCTION".into(), HASH_FUNCTION.into()));
-        add_type!(c::sb_hasher, sha256);
+        add_type!(c::sb_hasher);
         add_type!(c::sb_buffer, data, len);
         add_type!(
             c::sb_pages,

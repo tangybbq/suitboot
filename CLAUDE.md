@@ -41,7 +41,9 @@ and one that is only for tests. `PLAN.md` has the order of the work.
 - `simflash/`: simulated flash that loses power
 - `sim/`: the test framework, which also builds the C. Most tests run on
   both implementations, and `tests/sim/compare.rs` requires the same calls
-  to the flash from each.
+  to the flash from each. `sim/psa` configures TF-PSA-Crypto.
+- `third_party/tf-psa-crypto`: a submodule, pinned to a release. Never
+  change anything in it. After cloning, run `git submodule update --init`.
 
 A build has only one image format, so the tests take two commands. The
 first uses the front end for tests, and takes about 75 seconds. The second

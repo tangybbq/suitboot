@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The SHA-256 in C, and the page hash that uses it.
+//! The page hash in C, which PSA calculates.
 
 use sha2::{Digest, Sha256};
-use sim::{Rng, page_hash_in_c, page_hashes_equal_in_c, sha256_in_c};
-use suitboot::hash::Hasher;
+use sim::{Rng, page_hash_in_c, page_hashes_equal_in_c, with_hash_failure};
+use suitboot::flash::Error;
+use suitboot::hash::{Hasher, PageHash};
 
 fn random_bytes(rng: &mut Rng, len: usize) -> Vec<u8> {
     (0..len).map(|_| (rng.next_u64() >> 56) as u8).collect()
@@ -21,40 +22,32 @@ fn split<'a>(rng: &mut Rng, mut data: &'a [u8]) -> Vec<&'a [u8]> {
     parts
 }
 
+/// The start of what the crate gives.
+fn expected(data: &[u8]) -> PageHash {
+    let digest: [u8; 32] = Sha256::digest(data).into();
+    digest[..size_of::<PageHash>()].try_into().unwrap()
+}
+
 /// Compare with the crate, with the data in one part and in several.
 fn check(rng: &mut Rng, data: &[u8]) {
-    let expected: [u8; 32] = Sha256::digest(data).into();
-    assert_eq!(sha256_in_c(&[data]), expected, "{} bytes", data.len());
+    let expected = Ok(expected(data));
+    assert_eq!(page_hash_in_c(&[data]), expected, "{} bytes", data.len());
     for _ in 0..5 {
         let parts = split(rng, data);
         let lens: Vec<_> = parts.iter().map(|part| part.len()).collect();
-        assert_eq!(sha256_in_c(&parts), expected, "parts of {lens:?}");
+        assert_eq!(page_hash_in_c(&parts), expected, "parts of {lens:?}");
     }
 }
 
-/// The examples that NIST gives.
+/// The examples that NIST gives, cut to the first 8 bytes.
 #[test]
 fn known_answers() {
-    let hex = |parts: &[&[u8]]| -> String {
-        let digest = sha256_in_c(parts);
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
-    assert_eq!(
-        hex(&[]),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    );
-    assert_eq!(
-        hex(&[b"abc"]),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-    assert_eq!(
-        hex(&[b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]),
-        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-    );
-    assert_eq!(
-        hex(&[&[b'a'; 1000][..]; 1000]),
-        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-    );
+    let hash = |parts: &[&[u8]]| u64::from_be_bytes(page_hash_in_c(parts).unwrap());
+    assert_eq!(hash(&[]), 0xe3b0_c442_98fc_1c14);
+    assert_eq!(hash(&[b"abc"]), 0xba78_16bf_8f01_cfea);
+    let long = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    assert_eq!(hash(&[long]), 0x248d_6a61_d206_38b8);
+    assert_eq!(hash(&[&[b'a'; 1000][..]; 1000]), 0xcdc7_6e5c_9914_fb92);
 }
 
 #[test]
@@ -79,14 +72,14 @@ fn agrees_on_longer_data() {
 }
 
 #[test]
-fn page_hashes_agree() {
+fn agrees_with_rust() {
     let mut rng = Rng::new(3);
     for len in 0..200 {
         let data = random_bytes(&mut rng, len);
         let mut hasher = Hasher::new();
         hasher.update(&data);
         let hash = hasher.finish();
-        assert_eq!(page_hash_in_c(&data), hash);
+        assert_eq!(page_hash_in_c(&[&data]), Ok(hash));
         assert!(page_hashes_equal_in_c(&hash, &hash));
         for index in 0..hash.len() {
             let mut other = hash;
@@ -94,4 +87,17 @@ fn page_hashes_agree() {
             assert!(!page_hashes_equal_in_c(&hash, &other));
         }
     }
+}
+
+/// Whichever call to PSA fails, that is the result, and nothing stays open.
+#[test]
+fn reports_a_failure() {
+    let parts: [&[u8]; 3] = [b"a", b"b", b"c"];
+    // One to set up, one for each part, and one to finish.
+    for number in 0..5 {
+        let result = with_hash_failure(number, || page_hash_in_c(&parts));
+        assert_eq!(result, Some(Err(Error::Crypto)), "call {number}");
+    }
+    assert_eq!(with_hash_failure(5, || page_hash_in_c(&parts)), None);
+    assert_eq!(page_hash_in_c(&parts), Ok(expected(b"abc")));
 }

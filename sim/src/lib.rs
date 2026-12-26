@@ -19,7 +19,7 @@ mod search;
 mod trace;
 
 pub use config::{Config, Slots};
-pub use ffi::{CCode, page_hash_in_c, page_hashes_equal_in_c, sha256_in_c, through_c};
+pub use ffi::{CCode, page_hash_in_c, page_hashes_equal_in_c, through_c, with_hash_failure};
 pub use image::{Image, random_pages};
 #[cfg(feature = "front-end-test")]
 pub use implementation::UncheckedRustCode;

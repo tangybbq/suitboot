@@ -75,4 +75,12 @@ pub enum Error {
 
     /// The metadata of an image refers to something outside of it.
     ImageBounds,
+
+    /// The crypto library could not calculate something.
+    ///
+    /// Only the C implementation returns this, as the PSA Crypto API can fail.
+    /// The crates that this one uses cannot. It is a failure of the platform,
+    /// and says nothing about any image or about what is in flash, so nothing
+    /// may be changed because of it.
+    Crypto,
 }

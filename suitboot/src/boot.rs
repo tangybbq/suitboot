@@ -89,7 +89,7 @@ fn upgrade(
 
 /// Whether an error shows that something is wrong with an image, its metadata
 /// or the table. It would be just as wrong at the next boot. Any other error
-/// may only be from the device.
+/// may only be from the device, or from the crypto library.
 fn is_wrong(error: Error) -> bool {
     matches!(
         error,

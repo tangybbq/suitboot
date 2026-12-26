@@ -20,8 +20,19 @@ uses. [docs/suit](docs/suit/README.md) is the part of the design that
 covers SUIT, including copies of the specifications, and
 [model](model/README.md) is a model of the swap.
 
+## Building the tests
+
+The C uses the PSA Crypto API, and is tested with TF-PSA-Crypto, which is a
+submodule. The tests need that, Rust and a C compiler:
+
+```
+git submodule update --init
+cargo test
+```
+
 ## License
 
 suitboot is licensed under the Apache License, Version 2.0. See
-[LICENSE](LICENSE). The specifications copied into `docs/suit` have their
+[LICENSE](LICENSE). TF-PSA-Crypto, in `third_party`, can be used under the
+same license. The specifications copied into `docs/suit` have their
 own terms, described in its README.

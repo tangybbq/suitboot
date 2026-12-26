@@ -16,6 +16,9 @@
  *
  * None of these authenticates an image.
  *
+ * psa_crypto_init() has to have succeeded before any of them (see
+ * suitboot/hash.h).
+ *
  * The devices that these functions take are those that the layout was
  * initialized with.
  */

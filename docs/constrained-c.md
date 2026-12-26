@@ -16,6 +16,9 @@ There is no mutable global or `static` state, including function-local
 in. MCUboot largely follows this already, but keeps that state in a single
 global.
 
+The PSA Crypto API has global state of its own. The caller initializes it,
+and the library never does.
+
 ### Data is organized into types
 
 Each struct is a type in the Rust sense: it has one purpose, and a set of
@@ -81,7 +84,9 @@ here, but has not been decided.
   like the position of a page, has no init or deinit so far. It would be
   `Copy` in Rust.
 - **Failure in deinit.** Closing a resource can fail, but Rust's `Drop`
-  cannot return an error. No deinit can fail so far.
+  cannot return an error. So far, only the hash has a deinit that can fail,
+  when it aborts a PSA operation. That is ignored, as no result depends on
+  it.
 - **Configuration.** How far `#ifdef` is allowed, and how options
   correspond to Cargo features. So far, the only option is the page hash.
   It is a macro that is 1 or 0, and only the hash module uses it.
