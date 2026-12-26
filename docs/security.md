@@ -43,46 +43,62 @@ slots, so both depend on pages in the upgrade slot. If those are destroyed,
 neither image can be put back together.
 
 At other times the primary slot holds a complete image, and it should not
-be possible to destroy it by writing to the upgrade slot. The design does
-not yet ensure this. The table and the marks are in the upgrade slot, so
-they can be forged:
+be possible to destroy it by writing to the upgrade slot. The table and the
+marks are in the upgrade slot, so they can be forged:
 
 - A forged table with "requested" asks for an install.
-- With "started" as well, it claims that an install is already under way,
-  so that a check made only before starting would be skipped.
+- With "started" as well, it claims that an install is already under way.
 - With "testing", it claims that an unconfirmed image has to be reverted.
 
-A forged "finished" can stop an upgrade, but not start one. In each of the
-other cases the bootloader would overwrite a good image in the primary
-slot. The result fails authentication, so it does not run, but the device
-no longer boots.
-
-On sectored flash, a mark with bad contents looks the same as one that was
-interrupted, so the bootloader writes over it. If the contents were forged,
-the device may refuse that write, and the bootloader then fails on every
-boot. Marks are only looked at with a valid table, so this needs a forged
-table too. The primary slot may still hold a complete image, which could be
-authenticated and started. This is not decided yet.
+A forged "finished" can stop an upgrade, but not start one.
 
 ## Limiting the damage
 
-This is a proposal. **Before writing any page, whether starting or
-resuming, authenticate the image that the primary slot will end up with.**
+**Before writing any page, whether starting or resuming, the bootloader
+checks the image that the primary slot will end up with.** This is decided,
+but not implemented yet. Two things are checked:
 
-When resuming, that image is split between the slots. The operation list
-shows where each of its pages currently is, so its digest can still be
-calculated, by reading the pages from there.
+- **The image authenticates**: its signature, and its digest. When
+  resuming, its pages are split between the slots, and are read from
+  wherever they are. See [commands.md](commands.md#swap-and-power-loss).
+- **Every page of both images matches the hash table.** A properly signed
+  image can come with a wrong table. The swap would otherwise only find
+  that out when it reached the page, with part of the primary slot already
+  overwritten.
 
-- **It authenticates.** Continue.
-- **It does not, but the other image does.** Go the other way, so that the
-  primary slot ends up with the image that is valid.
-- **Neither does.** Do not write anything, and boot the primary slot if it
-  authenticates as it is. It will if the state was forged. If a swap really
-  was under way, the device cannot boot.
+What happens next is the first of these that applies:
+
+1. **The image that the marks ask for passes.** Swap, or continue to.
+2. **The primary slot authenticates as it is.** Leave its pages alone, and
+   start it. If something was found to be wrong with the request, write
+   "finished", so that the application can clean up. This is what happens
+   if the state was forged, or if the new image was not signed properly.
+3. **The other image passes.** Go the other way, so that the primary slot
+   ends up with an image that is valid, and then write "finished".
+4. **Nothing authenticates.** Write nothing, and start nothing.
+
+If going the other way is interrupted, the marks still ask for the first
+image. The next boot finds the same things wrong with it, and comes to the
+same decision.
+
+**The primary slot is also tried if the work fails**, such as when a page
+matches nothing, or a write is refused. On sectored flash, a mark with bad
+contents looks the same as one that was interrupted, so the bootloader
+writes over it. If the contents were forged, the device may refuse that
+write. The image in the primary slot is then started if, and only if, it
+is correctly signed and its digest matches. A failure to write "finished"
+does not stop it from starting either. A power loss is not a failure of
+this kind, and is always passed up.
+
+In case 2, and after a failure, an interrupted swap may have left the
+primary slot unstable, and there is no way to tell. It is then read as
+unstable data, and could change after it was checked. That needs a real
+swap to have been interrupted and its upgrade slot to have been damaged as
+well.
 
 A forged request can then only have an effect if it comes with a properly
-signed image. It costs an extra pass over the image each time a swap starts
-or resumes, but not on an ordinary boot.
+signed image. The checks cost a few extra passes over the images each time
+a swap starts or resumes, and nothing on an ordinary boot.
 
 It does not protect against flash that returns different data when it is
 read again. The check before starting the image still does.
@@ -102,13 +118,12 @@ this is a known gap.
 
 ## Open questions
 
-- Whether to adopt the check before writing, and how it interacts with
-  recovery when a page is suspect.
-- Whether going the other way can conflict with the state marks, and how
-  the change of direction is recorded.
 - Whether some of the marks should be in the primary slot. That makes them
   harder to forge where it is in internal flash, but on sectored flash a
   revert may erase them.
+- How an application can clean up when forged marks also prevent "finished"
+  from being written. It is refused as long as an upgrade seems to be under
+  way.
 - What the bootloader does when nothing authenticates: stop, or offer some
   form of recovery, such as over a serial port.
 - What anti-rollback support the first version has.

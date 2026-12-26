@@ -19,8 +19,9 @@ authenticated. `PLAN.md` has the order of the work.
   state marks. Read together with `docs/power-loss.md`.
 - `docs/security.md`: what must hold if the upgrade slot is tampered with.
   Read before working on anything that reads it, or that starts an image.
-- `docs/commands.md`: a proposal to drive the loader with SUIT commands for
-  both image formats. Read before working on metadata or image formats.
+- `docs/commands.md`: the loader runs SUIT commands for both image formats.
+  Read before working on metadata, image formats, signatures or what starts
+  an image.
 - `model/`: an exhaustive model of that design. Run
   `python3 model/swap_model.py` after changing the design of the swap or
   its marks, and keep the two in step.

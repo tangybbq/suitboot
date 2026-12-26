@@ -269,8 +269,11 @@ a revert which has begun then does not depend on "testing". It also covers
 something that the model leaves out, where an interrupted "finished" goes
 bad and later reads as valid again.
 
-At boot, the first of these that applies decides what to do. In every
-case, "boot" includes authenticating the image in the primary slot first:
+At boot, the first of these that applies decides what to do. In every case,
+"boot" includes authenticating the image in the primary slot first. A swap
+only starts or resumes once the image that it leads to has been checked,
+and [security.md](security.md#limiting-the-damage) has what happens if that
+fails. The check comes before "started" or "revert" is written:
 
 1. There is no valid table, or "finished" or "closed" (see
    [Cleaning up](#cleaning-up)) is present: boot the primary slot.
@@ -495,11 +498,8 @@ An image larger than one sector needs at least five, two and three.
 
 - When the two images differ in size, can the operations on pages beyond
   the smaller one be dropped?
-- What to do when flash matches no valid point in the sequence.
-- Before starting, should the bootloader check that every page matches the
-  table? Once pages have been overwritten, a wrong table cannot be
-  recovered from. [security.md](security.md) proposes authenticating the
-  resulting image as well, for both an install and a revert.
+- What to do when flash matches no valid point in the sequence. The primary
+  slot is still started if it authenticates, but nothing else is tried.
 
 ### State
 

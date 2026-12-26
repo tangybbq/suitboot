@@ -161,11 +161,17 @@ Each part is done when the suite passes on every configuration it supports.
       are checked before any operation is attempted.
 - [x] Install, revert and recovery, given the table and the direction.
 - [x] State marks and the boot decision, with the application's side.
-- [ ] MCUboot image format, and authenticating the primary slot on every
-      boot. **Decide** the interface to it first, in `docs/commands.md`,
-      and which signature algorithms are supported.
-- [ ] **Decide** whether to authenticate the resulting image before writing
-      any page, as `docs/security.md` proposes. It affects recovery.
+- [x] **Decide** the interface to the image format, and whether to
+      authenticate the resulting image before writing any page. See
+      `docs/commands.md` and `docs/security.md`.
+- [ ] Commands and the executor, with the front end that is only for tests.
+      Every boot authenticates the primary slot, and says where to start
+      it. An image can be read while its pages are in both slots, and is
+      checked before a swap starts or resumes.
+- [ ] MCUboot front end, with ECDSA P-256. Check it against the samples in
+      `docs/suit/samples`.
+- [ ] ECDSA P-384 with SHA-384, and a build without P-256.
+- [ ] LMS. It needs a TLV in the MCUboot format, and a larger buffer.
 - [ ] Tampering tests: forged tables and marks, damaged images, and changes
       made while a swap is interrupted. Nothing unauthenticated may start.
       The simulator does not know the encoding, so it damages bytes, or
@@ -189,4 +195,5 @@ show up while they are cheap to fix.
       its hash operations have to be aborted if they are not finished, so
       the hash type has to allow for both. **Decide** which implementation
       the tests build.
-- [ ] MCUboot image format and authentication.
+- [ ] Commands and the executor.
+- [ ] MCUboot front end, with the same signature algorithms.

@@ -1,25 +1,13 @@
 # Command-driven loader
 
-This is a proposal for how the bootloader uses image metadata, and so for
-the interface between it and the selectable image format. It is not
-decided.
+The bootloader executes commands. SUIT manifests contain them. For the
+MCUboot format, a front end produces the commands that a manifest for the
+same image would have. The image format is then only a front end, and
+everything behind it is the same for both.
 
-## Options
-
-1. **Fixed templates.** Only manifests that match one of a few known
-   command sequences are accepted. The loader recognizes which one it is,
-   takes the values out, and runs code written for that case.
-2. **Command-driven.** The loader executes commands. SUIT manifests supply
-   them directly. For the MCUboot format, a front end synthesizes the
-   sequences that fit what the header and TLVs contain.
-
-The second is the leading option. The image format is then only a front end
-that authenticates metadata and produces commands, and everything behind it
-is the same for both formats. It would also be exercised by the MCUboot
-format before SUIT is added.
-
-The two are not exclusive. A command-driven loader can still restrict which
-commands, and which sequences, it accepts.
+This is decided, apart from the [open questions](#open-questions). The
+alternative was to recognize a few fixed manifests, and run code written
+for each.
 
 ## How it fits together
 
@@ -27,95 +15,167 @@ commands, and which sequences, it accepts.
 MCUboot header + TLVs --> front end (synthesizes) --+
                                                     +--> commands --> executor
 SUIT envelope ----------> front end (decodes) ------+                    |
-                                                         swap, copy, digest, invoke
+                                                    swap, image-match, invoke
 ```
 
 - **Commands are typed values**: an enum in Rust, and a tagged union in C.
   They are not CBOR. The MCUboot front end then needs no CBOR encoder, and
   a build without SUIT needs no decoder.
 - **Commands are pulled one at a time**, since there is no heap to hold a
-  list.
+  list. A front end is not asked for the next command until the last one
+  has succeeded.
 - **The executor has no knowledge of the format.** It holds the current
   component and its parameters, as in the abstract machine in section 6.4
   of the manifest draft.
+- **One front end is selected at compile time**, by a Cargo feature in
+  Rust, and by which source file is built in C.
 
-## Which commands
+## Commands
 
-The samples in [suit/samples](suit/samples/README.md) express 23 MCUboot
-configurations with these:
+The first version only swaps, and has these. The names and meanings are
+those of the manifest draft.
 
-| Kind | Commands |
+| Kind | Command |
 |---|---|
 | State | set-component-index, override-parameters |
-| Conditions | image-match, vendor-identifier, class-identifier, component-slot, version |
-| Directives | copy, swap, invoke |
+| Condition | image-match |
+| Directives | swap, invoke |
 
-None of them uses try-each or run-sequence. Without those, a sequence is a
-straight line with no nesting or branches, which bounds the executor's work
-and the state it needs. Whether to leave them out is open, since other
-manifests do use them, including the draft's own template for A/B images.
+The parameters are image-digest, image-size and source-component.
 
-A first version that only swaps needs even fewer: the two state commands,
-image-match, swap and invoke. For the MCUboot format, the front end would
-produce something like this, matching sample 21:
+There are three sequences. For the MCUboot format the front end produces
+the ones below, which match sample 21 in
+[suit/samples](suit/samples/README.md). Component 0 is the primary slot,
+and 1 is the upgrade slot.
 
 | Sequence | Commands |
 |---|---|
-| install | image-match on the upgrade slot, swap, image-match on the primary slot |
-| validate | image-match on the primary slot |
-| invoke | invoke the primary slot |
+| install | set the digest and size of both components; image-match on 1; swap 0 with 1 as its source; image-match on 0 |
+| validate | set the digest and size of component 0; image-match on it |
+| invoke | invoke component 0 |
 
 The MCUboot format does not say how to install an image. That is a build
 option, so the front end takes it from the configuration.
 
+Vendor and class identifiers, component-slot, version and copy come later.
+The samples need nothing else to express 23 MCUboot configurations. None
+of them uses try-each or run-sequence, so those are left out for now. A
+sequence is then a straight line, which bounds the work and the state that
+the executor needs. Any command that is not supported is an error.
+
+Testing, confirming and reverting are not part of SUIT, and have no
+commands. They are decided from the state marks, which select the image to
+install and the sequence to run.
+
+## The front end
+
+A front end is given an image to read, and the public keys. It has two
+operations:
+
+1. **Open** finds the metadata and checks its signature. Nothing else can
+   be done with metadata that fails.
+2. **Next** gives the next command of a sequence, or the end of it.
+
+The two formats turn out to be alike. In both, the signature authenticates
+a digest, and image-match compares the image with a digest that is by then
+known to be good:
+
+- **SUIT** signs the digest of the manifest, and the manifest has the
+  digest of the image.
+- **MCUboot** signs the digest of the image, and that digest is stored in a
+  TLV. The front end checks the signature against the stored digest,
+  without hashing the image. It then passes the digest on in a command.
+
+So the MCUboot format does not need to hash the image twice. It does mean
+that the header and the protected TLVs are not authenticated until
+image-match succeeds, since the digest covers them. Before that, the front
+end may only use them to locate things: the range that the digest covers,
+and the TLVs. A wrong value there makes image-match fail. Anything else
+from them, such as a version or a security counter, may only be used in a
+command that comes after image-match.
+
+**What a digest covers** differs. For MCUboot it is the header, the body
+and the protected TLVs, and for SUIT only the body. When the front end
+opens an image, it therefore says which range is the content of the
+component, and where in the image its code starts.
+
+## The executor
+
+The executor does not rely on the metadata being sensible, only on it being
+authenticated. It refuses:
+
+- **invoke**, unless image-match succeeded on that component during this
+  boot, after the last write to it
+- **swap**, unless image-match succeeded on its source during this boot,
+  and every page of both images matches the hash table
+- a range that is not within the image
+
+A manifest that leaves out a check is then rejected, instead of trusted
+because it is signed. See [security.md](security.md).
+
+"Invoke" does not jump to the image. It ends the run, and the bootloader
+returns where the image starts. There is no other way for its caller to
+get that.
+
 ## Swap and power loss
 
 The metadata is stored with the image, so **a swap moves it**. In the
-middle of one, a manifest or set of TLVs may be split between the slots,
-and cannot be read in the usual way. This has two consequences:
+middle of one, a manifest or set of TLVs may be split between the slots.
 
-- An interrupted swap has to be finished before any commands are read. It
-  is resumed from the hash table and state marks alone, as in
-  [swap.md](swap.md).
-- An install sequence cannot be resumed from the middle. After the swap has
-  been finished, the loader starts again with the primary slot's own
-  sequences. Its validate sequence makes the same check that would have
-  followed the swap.
+It can still be read. The hash table and the marks show how far the swap
+got, and so where each page of either image is. What a front end is given
+to read is therefore not a slot, but **an image whose pages may be in
+either slot**. This has three uses:
 
-This agrees with section 6.3.1 of the draft. It requires a command that
-cannot be repeated, and names swapping as an example, to be resumable or
-revertible. Swap is therefore a single command to the executor, and the
-page operations inside it are a separate, lower level.
+| Image | Where its pages are |
+|---|---|
+| in the primary slot | all there, in order |
+| to be installed | all in the upgrade slot, starting at its second page |
+| in the middle of a swap | page by page, from the point where recovery resumes |
 
-Testing, confirming and reverting are not part of SUIT, and have no
-commands. They are decided from the state marks, before choosing which
-sequence to run.
+Component 1 is the image that is to be installed, *wherever its pages
+are*. A resumed install then needs nothing special. The whole install
+sequence is run again from the start, and swap does what is left to do.
+This agrees with section 6.3.1 of the draft, which requires a command that
+cannot be repeated to be resumable or revertible, and names swapping as an
+example.
 
-## What the front end must guarantee
+A revert is an install of the old image, and runs its install sequence.
+Swap is told which way to go by the state marks.
 
-The executor trusts the commands it is given, so they must only come from
-authenticated metadata. The two formats differ here:
+Pages that may have been interrupted are never read as part of the image.
+Recovery resumes from before the copy that may be incomplete, and what it
+copies from is still good.
 
-- **SUIT** signs the manifest, so all of its commands are authenticated
-  before any is executed. The image is checked separately, by a command.
-- **MCUboot** has one digest over the header, the body and the protected
-  TLVs. The signature authenticates that digest. The header and protected
-  TLVs are only authenticated once the whole image has been hashed and
-  compared with it.
+## Signatures
 
-So the MCUboot front end must check the digest itself before it uses
-anything from the header or TLVs in a command, other than to locate the
-image. Otherwise an image-match command would be checking values that the
-sequence had already relied on.
+- **ECDSA P-256 with SHA-256 is first**, then ECDSA P-384 with SHA-384, and
+  probably HSS/LMS after that. P-256 is to get the first version working,
+  and is not expected to be enough for long.
+- **Each algorithm is a separate compile-time choice**, including P-256. A
+  build can support only P-384.
+- **Each key belongs to one algorithm.** An image cannot choose a weaker
+  one than its key was made for.
+- **The keys are passed in by the caller.** The key hash in the metadata
+  only selects between them, and a key in the metadata is not used.
+- **The digest type has to allow for each algorithm.** P-384 uses SHA-384
+  in the MCUboot format. This is separate from the hash of the pages.
+- **A signature is read whole into the caller's buffer**, so the smallest
+  size of the buffer depends on the algorithms that are built in. The two
+  ECDSA ones take about 100 bytes, which makes no difference. An LMS
+  signature takes one or more kilobytes, depending on its parameters.
 
-The executor must also refuse to invoke a component unless its digest has
-been checked during this boot, after the last write to it. A manifest that
-leaves out that check is then rejected, rather than trusted because it is
-signed. See [security.md](security.md).
+MCUboot has no TLV for LMS yet. The SUIT algorithm profiles recommend
+HSS/LMS, and have none for P-384.
 
-The digests also cover different ranges. In SUIT it is only the body. A
-digest parameter therefore has to say what it covers, or the component has
-to be defined differently for each format.
+## The MCUboot format
+
+- **Refused**: images that are encrypted, compressed, not bootable, or
+  linked to be loaded elsewhere, any other flag that is not known, and
+  images that depend on another one.
+- **Ignored**: other TLVs that are not understood. This includes the
+  security counter until there is support for it. See
+  [security.md](security.md#downgrades).
 
 ## Checking it
 
@@ -126,15 +186,21 @@ from known differences such as the digests. That tests the interface
 against SUIT during the first step, before there is a SUIT front end in the
 bootloader.
 
+Most tests of upgrades use images of a few very small pages, which have no
+room for a header and a signature. For those there is a front end used only
+by the tests, where the keys are the digests of the images to accept. It
+must not be possible to select it for a bootloader.
+
 ## Open questions
 
-- Whether to adopt this, or use fixed templates.
-- Whether to support try-each and run-sequence.
+- Whether to support try-each and run-sequence for SUIT. The draft's own
+  template for A/B images uses them.
 - Whether to accept any sequence of supported commands, or to check that it
-  is one of a known set first.
-- How to avoid hashing the image twice for the MCUboot format, once in the
-  front end and once for image-match.
-- How the code size compares with fixed templates. This matters most for a
-  build with only the MCUboot format.
-- Whether the hash table should be checked against the image that the
-  commands verified, before the swap starts.
+  is one of a known set first. The executor's own checks are what is relied
+  on so far.
+- What to do on a revert if the old image has a manifest with no install
+  sequence, or one whose conditions refuse it.
+- In the proposed SUIT layout, the offset of the body is not signed. A
+  signed body could then be moved, and start at the wrong address. The
+  executor has to be given a start that is authenticated.
+- How the code size compares with fixed templates.

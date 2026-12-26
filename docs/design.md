@@ -15,6 +15,12 @@ This records what has been decided and what has not. Paths starting with
 - **The goal for metadata is SUIT.** Manifests replace MCUboot's image
   header semantics and TLVs. The starting point is
   [suit/](suit/README.md), which is part of this design.
+- **The loader is driven by commands**, with the names and meanings that
+  SUIT gives them. The MCUboot format is turned into the equivalent
+  commands. See [commands.md](commands.md).
+- **ECDSA P-256 is the first signature algorithm.** P-384 follows shortly,
+  and probably LMS after it. Each can be left out of a build, including
+  P-256. See [commands.md](commands.md#signatures).
 - **Two implementations.** One is in constrained C (see
   [constrained-c.md](constrained-c.md)). The other is in Rust, usable both
   bare metal and within Rust on Zephyr. The two are kept as close as is
@@ -28,6 +34,11 @@ This records what has been decided and what has not. Paths starting with
   image in the primary slot is authenticated on every boot, and this is not
   a build option. A malicious change to the upgrade slot may still leave a
   device unable to boot. See [security.md](security.md).
+- **The result of a swap is authenticated before any page is written**,
+  both when starting and when resuming. A forged request then cannot
+  destroy a good image. See [security.md](security.md#limiting-the-damage).
+- **The primary slot is still started if the upgrade state is broken**, but
+  only if its image is correctly signed and intact.
 - **C returns errors, and never uses `longjmp`.** This includes a power
   loss in the simulator, which is an error from the flash operation.
 - **The code is a Cargo workspace, with the C beside it.** `suitboot` is
@@ -97,19 +108,15 @@ This records what has been decided and what has not. Paths starting with
 ### Image format
 
 The rest of the bootloader should not depend on which format is selected.
-To work out:
+[commands.md](commands.md) has the interface, and its own open questions.
+Also to work out:
 
-- What the interface is. The leading option is a command-driven loader,
-  where the MCUboot format is turned into the equivalent SUIT commands. See
-  [commands.md](commands.md). The alternative is to recognize only a fixed
-  set of templates.
 - How the number of pages in an image is found, which the swap needs. The
   hash table and state marks are separate from the image format, so they
   should not change between the two steps.
-- Which parts of the MCUboot format to support: which signature algorithms,
-  and whether to include encryption, dependencies and the security counter.
-- How the format is selected in C, given
-  [constrained-c.md](constrained-c.md).
+- Which more parts of the MCUboot format to support, such as encryption,
+  dependencies and the security counter. The first version has none of
+  these.
 - Whether a build can include both formats, and whether the MCUboot format
   stays once SUIT works.
 
@@ -122,8 +129,8 @@ the recovery argument with the simulator or a proof.
 
 ### Tampering with the upgrade slot
 
-How far to limit the damage that a malicious change can do, and what to do
-when nothing authenticates. See [security.md](security.md).
+What to do when nothing authenticates, and what anti-rollback support there
+is. See [security.md](security.md).
 
 ### Formal verification
 
@@ -146,10 +153,10 @@ how to handle each. Known so far:
 [suit/design-embedded-suit.md](suit/design-embedded-suit.md) ends with its
 own open questions. The ones that most affect the structure here are:
 
-- a general command-sequence interpreter, or only a fixed set of manifest
-  templates (see [commands.md](commands.md))
+- how general the command sequences can be (see
+  [commands.md](commands.md#open-questions))
 - one envelope per image, or one manifest covering several images
-- which signature and encryption algorithms to support
+- which encryption algorithms to support
 
 That note's slot layout is a proposal, not yet a decision for suitboot.
 
