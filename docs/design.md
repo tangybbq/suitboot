@@ -169,7 +169,11 @@ Whether to formally verify the swap and recovery, perhaps in Lean, rather
 than relying only on testing. See [power-loss.md](power-loss.md).
 
 ### Other MCUboot features
-[features.md](features.md) lists them, and which ones affect the design.
+
+[features.md](features.md) lists all of them, and has proposals for those
+that do not fit yet. None of the proposals are decided. The ones that
+affect what is in flash have to be settled before anything ships, as a
+bootloader may never be updated.
 
 ### Swap-offset gaps
 

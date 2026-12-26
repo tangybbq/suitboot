@@ -1,9 +1,10 @@
 # Development plan
 
 This covers the first step in [docs/design.md](docs/design.md): the new
-swap, with images in the MCUboot format. SUIT comes after it. Items marked
-**Decide** settle something that is open in the docs. Move each to decided
-in `docs/design.md` in the same commit.
+swap, with images in the MCUboot format. Sections 6 to 9 are an outline of
+what follows, including SUIT and the rest of MCUboot's features. Items
+marked **Decide** settle something that is open in the docs. Move each to
+decided in `docs/design.md` in the same commit.
 
 ## 1. Flash simulator
 
@@ -200,11 +201,90 @@ show up while they are cheap to fix.
       both languages, with a front end that gives any commands. Do this
       before SUIT, where the commands come from the image.
 
-## 6. After the first signature algorithm
+## 6. Leave room for MCUboot's features
+
+`docs/features.md` compares every feature of MCUboot with this design. The
+items here are where the design does not have room for one yet. They are to
+be settled, not built. The ones that affect what is in flash, or what the
+application does, have to come before anything ships. The rest are cheaper
+before SUIT adds more code.
+
+What is in flash, and the application's part:
+
+- [ ] **Refuse reserved bytes that are not zero**, in the table and the
+      marks, in both languages. An older bootloader then never ignores
+      something new.
+- [ ] **Decide** how to request a permanent upgrade. A flag in the table is
+      proposed.
+- [ ] **Decide** where the marks are if there are several images. One set
+      for all of them is proposed. Try it in the model, with two images
+      that depend on each other.
+- [ ] **Decide** who makes the first copy of a swap, given that an
+      application cannot encrypt it. Try encrypted pages in the model,
+      including pages that are the same in both images.
+- [ ] **Decide** the ID of the marks for a test boot without a swap.
+
+Interfaces:
+
+- [ ] **Decide** the interface to the platform: counters, identifiers,
+      keys, RAM, progress. One trait in Rust, and a struct of functions in
+      C.
+- [ ] **Decide** what `boot` returns: the images that were authenticated,
+      with their digest, version, counter and key, and which one to start.
+- [ ] **Decide** the components. Allow for more than one image, for a
+      different content in each slot, for a layout with one slot, and for
+      starting an image in any place where it was authenticated.
+- [ ] **Decide** how far to protect against fault injection, and the style
+      that this needs in each language.
+
+## 7. After the first signature algorithm
 
 The order here is not decided. One option is to start on SUIT once P-256
 works, so that the rest can be built for both image formats together.
 
 - [ ] SUIT manifests, starting with the commands that are there already.
-- [ ] Rollback protection with a counter, as in `docs/security.md`.
-- [ ] Encryption. See `docs/features.md`.
+- [ ] Rollback protection with a counter, as in `docs/security.md`. This
+      includes counters with a limited number of updates, and locking one.
+- [ ] Encryption, including AES-256, and the ways to transport a key.
+- [ ] Permanent upgrades, cancelling a request, and asking what state an
+      upgrade is in.
+- [ ] Vendor and class identifiers.
+- [ ] Ed25519 over the digest.
+
+## 8. The rest of MCUboot's features
+
+Each of these is a separate piece of work, in no order. Which of them are
+wanted is not decided. `docs/features.md` has what each one needs.
+
+- [ ] Several images, with dependencies.
+- [ ] Installing to an empty primary slot.
+- [ ] Overwrite only, and downgrade prevention by version.
+- [ ] Direct-XIP, RAM load, and both with revert. Checking that an image
+      was linked for its slot.
+- [ ] A single slot, and the firmware loader.
+- [ ] Keys that are known by their hash or ID, and PSA for the Rust.
+- [ ] Measured boot, and sharing data with the application. **Decide**
+      whether to use MCUboot's format for it.
+- [ ] Fault injection hardening, and a way to test it.
+- [ ] RSA signatures, if existing users need them.
+- [ ] Compression, after overwrite only.
+
+Not planned: swap using scratch or move, hash-only images, leaving out the
+check of the primary slot, signatures over the whole image, and hooks that
+replace a check.
+
+## 9. Running on devices
+
+So far there is only a library, tested in a simulator.
+
+- [ ] A bootloader for Zephyr with the C, including starting the image:
+      caches, interrupts, vectors and clearing RAM.
+- [ ] The same in Rust, on Zephyr and on bare metal.
+- [ ] The application's side for Zephyr, including its image management,
+      which uses MCUboot's functions now.
+- [ ] Measure the stack, the time for a signature and the time for a boot.
+      Set the limit on the number of signatures from that.
+- [ ] Watchdog, logging and status.
+- [ ] Serial recovery and USB DFU, outside the core.
+- [ ] A tool on the host that prepares an upgrade slot, if it is needed.
+- [ ] Other operating systems that MCUboot supports, if they are wanted.
