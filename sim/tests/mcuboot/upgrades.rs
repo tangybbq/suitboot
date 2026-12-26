@@ -9,7 +9,7 @@ use suitboot::flash::Error;
 use crate::image::{COUNTER, Content, Key, tlv};
 use crate::system::{Code, System, configs};
 
-on_both! {
+upgrade_on_both! {
     an_upgrade_can_be_confirmed_or_reverted,
     a_new_image_with_a_bad_signature_is_not_installed,
     an_old_image_without_a_trusted_key_does_not_come_back,

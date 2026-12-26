@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The upgrade that the table and the marks describe.
+//! The upgrade that the marks describe.
 
 use crate::buffer::Buffer;
 use crate::error::Error;
@@ -8,7 +8,6 @@ use crate::flash::Flash;
 use crate::layout::Layout;
 use crate::marks::{Found, Mark, Marks};
 use crate::swap::Direction;
-use crate::table::Table;
 
 /// What the bootloader has to do for an upgrade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,37 +18,24 @@ pub(crate) enum Task {
     Swap(Direction),
 }
 
-/// An upgrade that has a valid table, and the marks that it had when it was
-/// opened.
+/// An upgrade, as the marks showed it when this was opened. They are enough to
+/// decide what to do, though a swap also needs the table.
 #[derive(Clone, Debug)]
 pub(crate) struct Upgrade {
-    table: Table,
     marks: Marks,
     found: Found,
 }
 
 impl Upgrade {
-    /// Find the table, and then the marks that belong to it. This fails with
-    /// [`Error::InvalidTable`] if there is no valid table. No mark means
-    /// anything without one.
+    /// Find the marks.
     pub(crate) fn open(
         devices: &[&mut dyn Flash],
         layout: &Layout,
         buffer: &mut Buffer<'_>,
     ) -> Result<Self, Error> {
         let marks = Marks::new(layout)?;
-        let table = Table::open(devices, layout, buffer)?;
-        let found = marks.find(devices, &table.id(), buffer)?;
-        Ok(Upgrade {
-            table,
-            marks,
-            found,
-        })
-    }
-
-    /// The table.
-    pub(crate) fn table(&self) -> &Table {
-        &self.table
+        let found = marks.find(devices, buffer)?;
+        Ok(Upgrade { marks, found })
     }
 
     /// Whether it had a mark.
@@ -81,7 +67,7 @@ impl Upgrade {
         if self.has(Mark::Started) || self.has(Mark::Requested) {
             return Task::Swap(Direction::Install);
         }
-        // The request was not completed.
+        // Nothing was requested, or not completely.
         Task::Settle
     }
 
@@ -113,7 +99,7 @@ impl Upgrade {
         mark: Mark,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        self.marks.write(devices, &self.table.id(), mark, buffer)
+        self.marks.write(devices, mark, buffer)
     }
 
     /// Write what a mark lacks. See [`Marks::complete`].
@@ -123,7 +109,17 @@ impl Upgrade {
         mark: Mark,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        self.marks.complete(devices, &self.table.id(), mark, buffer)
+        self.marks.complete(devices, mark, buffer)
+    }
+
+    /// Whether the write of a mark had started. See [`Marks::has_begun`].
+    pub(crate) fn has_begun(
+        &self,
+        devices: &[&mut dyn Flash],
+        mark: Mark,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        self.marks.has_begun(devices, mark, buffer)
     }
 
     /// Write "closed" if it is needed. See [`Marks::close`].
@@ -132,6 +128,24 @@ impl Upgrade {
         devices: &mut [&mut dyn Flash],
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        self.marks.close(devices, &self.table.id(), buffer)
+        self.marks.close(devices, buffer)
+    }
+
+    /// Erase the table and the marks. See [`Marks::erase_all`].
+    pub(crate) fn erase_all(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        self.marks.erase_all(devices, self.is_over(), buffer)
+    }
+
+    /// Check that nothing is there. See [`Marks::check_erased`].
+    pub(crate) fn check_erased(
+        &self,
+        devices: &[&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        self.marks.check_erased(devices, buffer)
     }
 }

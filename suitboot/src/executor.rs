@@ -13,9 +13,11 @@ use crate::error::Error;
 use crate::flash::Flash;
 use crate::front_end::Content;
 use crate::image::{ImageView, check_pages};
+use crate::layout::Layout;
 use crate::marks::Mark;
 use crate::pages::Reading;
-use crate::swap::Swap;
+use crate::prepare::Preparation;
+use crate::swap::{Direction, Swap};
 use crate::upgrade::Upgrade;
 
 /// Where to start an image that was authenticated in this boot.
@@ -43,22 +45,27 @@ impl Start {
     }
 }
 
+/// How to begin a swap.
+#[derive(Debug)]
+pub(crate) enum Begin<'a> {
+    /// Make the table, from two images that have not changed. The larger one has
+    /// this many pages.
+    Prepare(&'a Layout, u32),
+    /// Go on from what the table shows, with this mark to record before the next
+    /// page changes.
+    Resume(Swap<'a>, Mark),
+}
+
 /// A swap that a command can do, and what goes with it.
 #[derive(Debug)]
 pub(crate) struct PendingSwap<'a> {
     upgrade: &'a Upgrade,
-    swap: Swap<'a>,
-    /// What to record before the first page changes.
-    mark: Mark,
+    begin: Begin<'a>,
 }
 
 impl<'a> PendingSwap<'a> {
-    pub(crate) fn new(upgrade: &'a Upgrade, swap: Swap<'a>, mark: Mark) -> Self {
-        PendingSwap {
-            upgrade,
-            swap,
-            mark,
-        }
+    pub(crate) fn new(upgrade: &'a Upgrade, begin: Begin<'a>) -> Self {
+        PendingSwap { upgrade, begin }
     }
 }
 
@@ -122,7 +129,8 @@ impl<'a> Executor<'a> {
         Self::new(content, [None, Some(image)], Some(pending))
     }
 
-    /// Whether anything in flash may have changed.
+    /// Whether anything in flash may have changed that another boot could go on
+    /// from.
     pub(crate) fn has_written(&self) -> bool {
         self.has_written
     }
@@ -229,23 +237,48 @@ impl<'a> Executor<'a> {
             return Err(Error::CommandRefused);
         };
         let pending = self.pending.take().ok_or(Error::CommandRefused)?;
-        let progress = pending.swap.progress();
-        check_pages(devices, pending.swap.table(), &progress, buffer)?;
-
-        // From here on, nothing that was found out about either still counts.
-        self.has_written = true;
-        for component in &mut self.components {
-            component.image = None;
-            component.matches = false;
+        let upgrade = pending.upgrade;
+        // Before anything is written, find whatever could stop the swap later.
+        match pending.begin {
+            Begin::Prepare(layout, count) => {
+                let pages = image.pages();
+                let left = Preparation::find(devices, layout, pages, upgrade, count, buffer)?;
+                self.forget_matches();
+                // The table is made from the pages as they are, so there is no
+                // need to compare them with it.
+                let can_be_replaced = left.can_be_replaced();
+                let result = left.run(devices, layout, upgrade, buffer);
+                // Neither image has changed yet. If what was written is wrong,
+                // or cannot be, and there is no erase, then another boot could do
+                // no better. The request has to end, or it would be under way for
+                // ever, and the application could not clean up.
+                self.has_written = can_be_replaced || !matches!(result, Err(Error::PageMismatch));
+                let table = result?;
+                Swap::find(devices, &table, Direction::Install, buffer)?.run(devices, buffer)?;
+            }
+            Begin::Resume(swap, mark) => {
+                check_pages(devices, swap.table(), &swap.progress(), buffer)?;
+                self.forget_matches();
+                upgrade.write(devices, mark, buffer)?;
+                swap.run(devices, buffer)?;
+            }
         }
-        pending.upgrade.write(devices, pending.mark, buffer)?;
-        pending.swap.run(devices, buffer)?;
         self.has_swapped = true;
         // The source is now the other image, which has metadata of its own, so
         // there is nothing to compare it with.
         let primary = ImageView::primary(image.pages(), Reading::Stable);
         self.components[PRIMARY as usize].image = Some(primary);
         Ok(())
+    }
+
+    /// Note that flash is about to change, so nothing that was found out about
+    /// either image still counts.
+    fn forget_matches(&mut self) {
+        self.has_written = true;
+        for component in &mut self.components {
+            component.image = None;
+            component.matches = false;
+        }
     }
 
     fn invoke(&mut self) -> Result<Start, Error> {

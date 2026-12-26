@@ -6,6 +6,7 @@
 //! once their figures have been checked.
 
 use std::fmt;
+use std::ops::Range;
 
 use simflash::Params;
 use suitboot::layout::Slot;
@@ -103,6 +104,12 @@ impl Config {
             params(count * 32, 32, 16).with_erased_value(0),
             params((count + 8) * 32, 32, 8),
         )
+    }
+
+    /// Sectored flash where the images have one page, and the copy of that page
+    /// takes several writes before the table in the same sector.
+    pub fn shared_in_pieces() -> Self {
+        Self::single("shared 1 KB", KB, 8, 1, 2)
     }
 
     /// Two devices with different erase sizes, which is not supported.
@@ -255,6 +262,22 @@ impl Config {
         self.devices[self.slots.upgrade.device()]
             .erased_value()
             .unwrap_or(self.blank_value())
+    }
+
+    /// Where a swap is prepared in the pages that also have the marks, as a range of
+    /// the device of the upgrade slot. `trailer` is where the trailer starts in the
+    /// slot. This is empty if the marks have pages of their own.
+    pub fn preparation_space(&self, trailer: u32) -> Range<u32> {
+        let slot = self.slots.upgrade;
+        let device = &self.devices[slot.device()];
+        let page_size = self.page_size();
+        if device.erased_value().is_none() || device.write_size() == page_size {
+            return 0..0;
+        }
+        // There are two units for each of the six marks, at the very end.
+        let marks = 12 * 16u32.next_multiple_of(device.write_size());
+        let start = trailer - trailer % page_size;
+        slot.offset() + start..slot.offset() + slot.size() - marks
     }
 
     /// The size in bytes of the largest image that can be swapped, or zero if

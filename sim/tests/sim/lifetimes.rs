@@ -11,10 +11,14 @@
 //! flash. It has every state that the upgrade can be in, as a loss leaves more
 //! than one.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
-use sim::{Config, Image, Machine, Rng, Scenario, Search, Stats, TrustAnchor, random_pages};
+use sim::{
+    Config, Image, Implementation as _, Machine, Rng, Scenario, Search, Stats, TrustAnchor,
+    random_pages,
+};
 use suitboot::flash::Error;
+use suitboot::hash::Hasher;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
@@ -22,7 +26,7 @@ use crate::swap::tiny;
 use crate::upgrades::{download, most_losses};
 use crate::{part, seeds};
 
-on_both_in_parts! {
+upgrade_on_both_in_parts! {
     one_page_survives_any_single_loss,
     two_pages_survive_any_single_loss,
     one_page_survives_further_losses,
@@ -72,12 +76,15 @@ enum State {
     Testing,
     Confirmed,
     Reverted,
+    /// The request was given up, as the swap could not be prepared. Nothing
+    /// changed.
+    Refused,
 }
 
 impl State {
     /// Whether nothing is left to do.
     fn is_over(self) -> bool {
-        matches!(self, State::Confirmed | State::Reverted)
+        matches!(self, State::Confirmed | State::Reverted | State::Refused)
     }
 
     /// What this can be after a boot that completed, and whether the new image
@@ -90,6 +97,7 @@ impl State {
             State::Testing | State::Reverted => (State::Reverted, false),
             State::Idle => (State::Idle, false),
             State::Confirmed => (State::Confirmed, true),
+            State::Refused => (State::Refused, false),
         }
     }
 
@@ -122,6 +130,8 @@ struct Record {
     /// Which step is being done.
     step: usize,
     states: Vec<State>,
+    /// How often a device had run out of rewrites when this was requested.
+    exhausted: u32,
     /// What the primary slot has with each image, as far as both of them go.
     old: Vec<u8>,
     new: Vec<u8>,
@@ -132,6 +142,7 @@ impl Record {
         Record {
             step: 0,
             states: vec![State::Idle],
+            exhausted: 0,
             new: old.clone(),
             old,
         }
@@ -209,18 +220,47 @@ impl Lifetime {
     }
 
     fn image(&self, pages: &str) -> Image {
-        Image::new(&self.config, self.image_seed, pages).truncated(self.room.image)
+        // Images without metadata do not say how long they are. If one is the start
+        // of another, what follows it in a slot can make it look like the other. A
+        // letter then stands for something else in each size.
+        let salt = if self.has_prefix() {
+            (pages.len() as u64) << 32
+        } else {
+            0
+        };
+        Image::new(&self.config, self.image_seed ^ salt, pages).truncated(self.room.image)
+    }
+
+    /// Every image, once.
+    fn names(&self) -> Vec<&str> {
+        let mut names = vec![self.first.as_str()];
+        for step in &self.steps {
+            if !names.contains(&step.image.as_str()) {
+                names.push(&step.image);
+            }
+        }
+        names
+    }
+
+    fn has_prefix(&self) -> bool {
+        let names: Vec<_> = self
+            .names()
+            .into_iter()
+            .map(|name| name.replace('_', "-"))
+            .collect();
+        names.iter().any(|name| {
+            let mut others = names.iter().filter(|other| other.len() != name.len());
+            others.any(|other| other.starts_with(name.as_str()))
+        })
     }
 
     fn accepted(&self) -> &(Vec<Image>, Vec<TrustAnchor>) {
         self.accepted.get_or_init(|| {
-            let mut names = vec![self.first.as_str()];
-            for step in &self.steps {
-                if !names.contains(&step.image.as_str()) {
-                    names.push(&step.image);
-                }
-            }
-            let images: Vec<_> = names.into_iter().map(|pages| self.image(pages)).collect();
+            let names = self.names().into_iter();
+            let mut images: Vec<_> = names.map(|pages| self.image(pages)).collect();
+            // A blank image can still be the start of another. The first that
+            // matches is used, and says how much there is to move.
+            images.sort_by_key(|image| std::cmp::Reverse(image.data().len()));
             let anchors = images.iter().map(Image::trust_anchor).collect();
             (images, anchors)
         })
@@ -280,6 +320,7 @@ impl Lifetime {
     }
 
     fn boot(&self, machine: &mut Machine, record: &mut Record) -> Result<(), Error> {
+        check_marks(machine, self.room);
         let slots = self.config.slots();
         let points = machine.board().points();
         let (images, anchors) = self.accepted();
@@ -289,6 +330,14 @@ impl Lifetime {
             .boot(&mut machine.devices(), slots, anchors, buffer);
         let primary = self.primary(machine, record.old.len());
         let stable = machine.check_stable_in(slots.primary(), 0..slots.primary().size());
+        // This is the only reason to give up a request here. The application then
+        // has to be able to clean up, and ask again.
+        if machine.exhausted() > record.exhausted {
+            record.update(|state| match state {
+                State::Unsure | State::Requested => vec![state, State::Refused],
+                _ => vec![state],
+            });
+        }
         if result == Err(Error::PowerLoss) {
             let installed = stable.is_ok() && primary == record.new;
             record.update(|state| state.after_lost_boot(installed));
@@ -382,9 +431,10 @@ impl Lifetime {
         let len = self.len(count);
         record.old = machine.inspect(slots.primary(), 0, len).unwrap();
         record.new = machine.inspect(slots.upgrade(), 0, len).unwrap();
+        record.exhausted = machine.exhausted();
         let result = self
             .code
-            .request(&mut machine.devices(), slots, count as u32, &mut buffer);
+            .request(&mut machine.devices(), slots, &mut buffer);
         record.states = vec![match result {
             Err(Error::PowerLoss) => State::Unsure,
             _ => State::Requested,
@@ -424,7 +474,7 @@ impl Lifetime {
         let (devices, buffer) = (&mut machine.devices(), &mut vec![0; self.buffer]);
         let result = self.code.clean_up(devices, slots, buffer);
         assert_eq!(result, Err(Error::UpgradeInProgress));
-        let result = self.code.request(devices, slots, 1, buffer);
+        let result = self.code.request(devices, slots, buffer);
         assert_eq!(result, Err(Error::UpgradeInProgress));
         assert_eq!(machine.board().points(), points);
     }
@@ -434,7 +484,7 @@ impl Lifetime {
 type Images = (&'static str, &'static str);
 
 /// Images of one page. These confirm, start again with the marks of that,
-/// revert, and ask for the same upgrade again, which has the same ID. The
+/// revert, and ask for the same upgrade again. The
 /// others have pages that are blank or do not change.
 const ONE_PAGE: [Images; 3] = [("a", "+b !c +c"), ("a", "!a +- !b"), ("-", "+a !-")];
 
@@ -570,12 +620,63 @@ fn after_the_test(
     code.clean_up(&mut machine.devices(), slots, buffer)
         .unwrap();
     download(machine, room, &image("b")).unwrap();
-    code.request(&mut machine.devices(), slots, 1, buffer)
-        .unwrap();
+    code.request(&mut machine.devices(), slots, buffer).unwrap();
     let anchors = ["a", "b"].map(|page| image(page).trust_anchor());
     code.boot(&mut machine.devices(), slots, &anchors, buffer)
         .unwrap();
     next(machine, buffer);
+}
+
+/// Check that a power loss never leaves marks that need a table without a valid
+/// one. The bootloader gives up such an upgrade, which would hide it.
+fn check_marks(machine: &mut Machine, room: Room) {
+    const REQUESTED: u8 = 1;
+    const STARTED: u8 = 2;
+    const TESTING: u8 = 3;
+    const CONFIRMED: u8 = 4;
+    const REVERT: u8 = 5;
+    const FINISHED: u8 = 6;
+    const CLOSED: u8 = 7;
+    let config = machine.config().clone();
+    let slot = config.slots().upgrade();
+    let page_size = config.page_size();
+    let write_size = config.devices()[slot.device()].write_size();
+    let sectored = is_sectored(&config);
+    // Where each mark can be, in units from the end of the slot.
+    let (unit, places) = if sectored {
+        let places = (REQUESTED..=FINISHED).flat_map(|mark| {
+            let after = 2 * u32::from(FINISHED - mark);
+            [(mark, after + 2), (mark, after + 1)]
+        });
+        (16u32.next_multiple_of(write_size), places.collect())
+    } else {
+        let a = [STARTED, TESTING, CONFIRMED, FINISHED].map(|mark| (mark, 2));
+        let b = [REQUESTED, REVERT, FINISHED].map(|mark| (mark, 1));
+        (page_size, [&a[..], &b].concat())
+    };
+    let is_valid = |mark, offset| {
+        // One with bad ECC is not valid.
+        machine.inspect(slot, offset, unit).is_ok_and(|data| {
+            let mut hasher = Hasher::new();
+            hasher.update(&data[..8]);
+            hasher.update(&data[16..]);
+            data[0] == mark && hasher.finish() == data[8..16]
+        })
+    };
+    let found: Vec<u8> = places
+        .into_iter()
+        .filter(|&(mark, before_end)| is_valid(mark, slot.size() - before_end * unit))
+        .map(|(mark, _)| mark)
+        .collect();
+    let has = |mark| found.contains(&mark);
+    if has(FINISHED) || (sectored && is_valid(CLOSED, 0)) || (has(CONFIRMED) && !has(REVERT)) {
+        return;
+    }
+    if has(STARTED) || has(TESTING) || has(REVERT) {
+        let buffer = &mut vec![0; room.buffer as usize];
+        let table = sim::RustCode.check_table(&mut machine.devices(), config.slots(), buffer);
+        assert!(table.is_ok(), "marks {found:?} without a table");
+    }
 }
 
 /// Boot, and check that the primary slot has this image.
@@ -585,6 +686,7 @@ fn boot_to(code: Code, machine: &mut Machine, room: Room, page: &str) -> Result<
     let buffer = &mut vec![0; room.buffer as usize];
     let images = ["a", "b"].map(|page| Image::new(&config, 1, page).truncated(room.image));
     let anchors = images.each_ref().map(Image::trust_anchor);
+    check_marks(machine, room);
     let start = code.boot(&mut machine.devices(), slots, &anchors, buffer)?;
     machine.check_start(&start, &images).unwrap();
     let size = slots.primary().size();
@@ -607,18 +709,36 @@ fn search_ends(code: Code, name: &str, index: usize, run: impl Fn(&Config, Room,
     println!("{name}: {total:?}");
 }
 
+/// Let whatever is unstable read differently, the first time that the upgrade is
+/// found to be over. What is interrupted after that belongs to cleaning up, and is
+/// still held.
+fn end_once(machine: &Machine, ended: &Cell<bool>) {
+    if !ended.replace(true) {
+        machine.board().upgrade_finished();
+    }
+}
+
 /// Wherever a revert and the cleaning up after it are interrupted, the old
 /// image is there from then on.
 fn a_revert_lasts(code: Code, index: usize) {
     search_ends(code, "reverted", index, |config, room, search| {
+        let ended = Cell::new(false);
         let scenario = Scenario::new(
             "revert, and clean up",
             config,
-            |machine: &mut Machine| after_the_test(code, machine, room, |_, _| ()),
+            |machine: &mut Machine| {
+                ended.set(false);
+                after_the_test(code, machine, room, |_, _| ());
+            },
             |machine: &mut Machine| {
                 boot_to(code, machine, room, "a")?;
+                end_once(machine, &ended);
                 let buffer = &mut vec![0; room.buffer as usize];
                 code.clean_up(&mut machine.devices(), config.slots(), buffer)?;
+                boot_to(code, machine, room, "a")?;
+                // This replaces "closed", which may have been interrupted.
+                let image = Image::new(config, 1, "c").truncated(room.image);
+                download(machine, room, &image)?;
                 boot_to(code, machine, room, "a")
             },
             |_| Ok(()),
@@ -634,13 +754,17 @@ fn a_revert_lasts(code: Code, index: usize) {
 /// there from then on, even if nothing else was recorded.
 fn a_confirmation_lasts(code: Code, index: usize) {
     search_ends(code, "confirmed", index, |config, room, search| {
+        let ended = Cell::new(false);
         let scenario = Scenario::new(
             "boot after confirming",
             config,
             |machine: &mut Machine| {
+                ended.set(false);
                 after_the_test(code, machine, room, |machine, buffer| {
-                    // This writes two marks, which take as long as each other.
-                    // Find how long, and stop between them.
+                    // This writes "confirmed" and then "finished", which is on both
+                    // pages if the marks have pages of their own. Each takes as
+                    // long. Find how long, and stop after the first.
+                    let marks = if is_sectored(config) { 2 } else { 3 };
                     let slots = config.slots();
                     let slot = slots.upgrade();
                     let before = machine.inspect(slot, 0, slot.size()).unwrap();
@@ -654,13 +778,21 @@ fn a_confirmation_lasts(code: Code, index: usize) {
                     confirm(machine, None).unwrap();
                     let points = machine.board().points();
                     machine.load_bytes(slot, 0, &before);
-                    let result = confirm(machine, Some(points / 2 - 1));
+                    let result = confirm(machine, Some(points / marks - 1));
                     assert_eq!(result, Err(Error::PowerLoss));
                     machine.check_stable().unwrap();
                 });
             },
             |machine: &mut Machine| {
                 boot_to(code, machine, room, "b")?;
+                end_once(machine, &ended);
+                boot_to(code, machine, room, "b")?;
+                let buffer = &mut vec![0; room.buffer as usize];
+                code.clean_up(&mut machine.devices(), config.slots(), buffer)?;
+                boot_to(code, machine, room, "b")?;
+                // This replaces "closed", which may have been interrupted.
+                let image = Image::new(config, 1, "c").truncated(room.image);
+                download(machine, room, &image)?;
                 boot_to(code, machine, room, "b")
             },
             |_| Ok(()),

@@ -5,7 +5,7 @@
 use crate::buffer::Buffer;
 use crate::command::Sequence;
 use crate::error::Error;
-use crate::executor::{Executor, PendingSwap};
+use crate::executor::{Begin, Executor, PendingSwap};
 use crate::flash::Flash;
 use crate::front_end::{FrontEnd, TrustAnchor};
 use crate::image::ImageView;
@@ -13,11 +13,12 @@ use crate::layout::Layout;
 use crate::marks::Mark;
 use crate::pages::{Pages, Reading};
 use crate::swap::{Direction, Swap};
+use crate::table::Table;
 use crate::upgrade::{Task, Upgrade};
 
 pub use crate::executor::Start;
 
-/// Install, resume, finish or revert an upgrade, as the table and the marks in
+/// Install, resume, finish or revert an upgrade, as the marks and the table in
 /// the upgrade slot say, and then find where to start the image in the primary
 /// slot. `docs/swap.md` describes the first decision, and `docs/security.md`
 /// what is done if an image is not accepted.
@@ -25,10 +26,11 @@ pub use crate::executor::Start;
 /// The image to start is always authenticated by one of the `anchors`, after
 /// the last write. The caller must not start anything else.
 ///
-/// Before any page changes, the image that the primary slot will end up with is
-/// authenticated, and every page is compared with the table. If either is
-/// wrong, no page changes, and the image in the primary slot is started if it
-/// can be.
+/// Before any page of an image changes, the one that the primary slot will end up
+/// with is authenticated. The table is then made from the pages of both images,
+/// or if it was there already, they are compared with it. If anything is wrong,
+/// neither image changes, and the one in the primary slot is started if it can
+/// be.
 ///
 /// An image that is being tested is reverted by the next call, unless
 /// [`confirm`](crate::application::confirm) comes first.
@@ -61,20 +63,23 @@ fn upgrade(
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
 ) -> Result<Reading, Error> {
-    let upgrade = match Upgrade::open(devices, layout, buffer) {
-        Err(Error::InvalidTable) => return Ok(Reading::Stable),
-        result => result?,
-    };
+    let upgrade = Upgrade::open(devices, layout, buffer)?;
     let Task::Swap(direction) = upgrade.task() else {
         upgrade.settle(devices, buffer)?;
         return Ok(Reading::Stable);
     };
 
-    let (before, after) = match direction {
-        Direction::Install => (Mark::Started, Mark::Testing),
-        Direction::Revert => (Mark::Revert, Mark::Finished),
+    let (is_done, after) = match direction {
+        Direction::Install => (
+            install(devices, layout, pages, &upgrade, anchors, buffer)?,
+            Mark::Testing,
+        ),
+        Direction::Revert => (
+            revert(devices, layout, &upgrade, anchors, buffer)?,
+            Mark::Finished,
+        ),
     };
-    if install(devices, &upgrade, direction, before, anchors, buffer)? {
+    if is_done {
         upgrade.write(devices, after, buffer)?;
         return Ok(Reading::Stable);
     }
@@ -110,36 +115,110 @@ fn finish(
     }
 }
 
-/// Swap in one direction, if the image that this puts in the primary slot is
-/// authentic and every page is what the table says. The result is `false` if
-/// not, and nothing has changed. `mark` is what to record before the first page
-/// changes.
-///
-/// If this fails, the primary slot may have parts of both images.
+/// Install the new image. The result is as for [`swap`].
 fn install(
     devices: &mut [&mut dyn Flash],
+    layout: &Layout,
+    pages: &Pages,
     upgrade: &Upgrade,
-    direction: Direction,
-    mark: Mark,
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
 ) -> Result<bool, Error> {
-    let table = upgrade.table();
-    let swap = Swap::find(devices, table, direction, buffer)?;
-    let image = ImageView::swapped(table.pages(), direction.target(), swap.progress());
+    let table = open_table(devices, layout, buffer)?;
+    if let Some(table) = &table {
+        // "Started" may only have been lost, as another mark was to replace it.
+        // The pages may then have been swapped, and the table can no longer be
+        // made from them.
+        if upgrade.has(Mark::Started) || Swap::has_started(devices, table, buffer)? {
+            let swap = Swap::find(devices, table, Direction::Install, buffer)?;
+            return resume(devices, upgrade, swap, Mark::Started, anchors, buffer);
+        }
+    } else if upgrade.has(Mark::Started) {
+        // The table is complete before this is written, so it was not lost to a
+        // power loss.
+        return Ok(false);
+    }
+
+    let image = ImageView::requested(pages);
     let front_end = match FrontEnd::open(devices, &image, anchors, buffer) {
         Err(error) if is_wrong(error) => return Ok(false),
         result => result?,
     };
-    let pending = PendingSwap::new(upgrade, swap, mark);
+    if front_end.size() > image.size() {
+        return Ok(false);
+    }
+    // The old image may be damaged, or there may be none. It is only needed for
+    // its size, and nothing smaller is then known to be enough.
+    let old = ImageView::primary(pages, Reading::Unstable);
+    let old_count = match FrontEnd::open(devices, &old, anchors, buffer) {
+        Err(error) if is_wrong(error) => pages.largest_count(),
+        result => pages.count_for(result?.size()),
+    };
+    let count = pages.count_for(front_end.size()).max(old_count);
+    let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, count));
+    swap(devices, &front_end, image, pending, buffer)
+}
+
+/// Put the old image back. The result is as for [`swap`].
+fn revert(
+    devices: &mut [&mut dyn Flash],
+    layout: &Layout,
+    upgrade: &Upgrade,
+    anchors: &[TrustAnchor],
+    buffer: &mut Buffer<'_>,
+) -> Result<bool, Error> {
+    let Some(table) = open_table(devices, layout, buffer)? else {
+        return Ok(false);
+    };
+    let swap = Swap::find(devices, &table, Direction::Revert, buffer)?;
+    resume(devices, upgrade, swap, Mark::Revert, anchors, buffer)
+}
+
+/// Open the table, if there is one that is valid.
+fn open_table(
+    devices: &[&mut dyn Flash],
+    layout: &Layout,
+    buffer: &mut Buffer<'_>,
+) -> Result<Option<Table>, Error> {
+    match Table::open(devices, layout, buffer) {
+        Err(Error::InvalidTable) => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+/// Do a swap that has a table. `mark` is what to record before the next page
+/// changes. The result is as for [`swap`].
+fn resume(
+    devices: &mut [&mut dyn Flash],
+    upgrade: &Upgrade,
+    found: Swap<'_>,
+    mark: Mark,
+    anchors: &[TrustAnchor],
+    buffer: &mut Buffer<'_>,
+) -> Result<bool, Error> {
+    let image = found.image();
+    let front_end = match FrontEnd::open(devices, &image, anchors, buffer) {
+        Err(error) if is_wrong(error) => return Ok(false),
+        result => result?,
+    };
+    let pending = PendingSwap::new(upgrade, Begin::Resume(found, mark));
+    swap(devices, &front_end, image, pending, buffer)
+}
+
+/// Swap, if the image that this puts in the primary slot is authentic, and so is
+/// everything else that the swap needs. The result is `false` if something is
+/// wrong, and nothing has changed.
+///
+/// If this fails, the primary slot may have parts of both images.
+fn swap<'a>(
+    devices: &mut [&mut dyn Flash],
+    front_end: &FrontEnd,
+    image: ImageView<'a>,
+    pending: PendingSwap<'a>,
+    buffer: &mut Buffer<'_>,
+) -> Result<bool, Error> {
     let mut executor = Executor::for_install(front_end.content(), image, pending);
-    let result = run(
-        devices,
-        &front_end,
-        Sequence::Install,
-        &mut executor,
-        buffer,
-    );
+    let result = run(devices, front_end, Sequence::Install, &mut executor, buffer);
     let result = match result {
         Ok(None) if executor.has_swapped() => return Ok(true),
         // It has to do a swap, and cannot start the image.

@@ -6,10 +6,10 @@ at the start of its slot. It is not final. The details depend on the exact
 requirements of the exchange algorithm, which are still being worked out.
 [Open questions](#open-questions) are at the end.
 
-**The code does not do all of this yet.** In both languages, the
-application still makes the first copy and writes the table, and the ID of
-the marks is the hash of the table. Encryption, several images and
-permanent upgrades are only in the model.
+**The C does not do all of this yet.** There, the application still makes
+the first copy and writes the table, and the ID of the marks is the hash of
+the table. The Rust follows this document, except that encryption, several
+images and permanent upgrades are only in the model.
 
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).
@@ -195,12 +195,24 @@ erased. There, everything is written in order, to space that was blank:
   Both images are still whole, so the old one is started, "finished" is
   written, and the application can clean up and try again.
 
+**The number of pages** is that of the larger image, and each image's own
+metadata says how large it is. Nothing may say so for the old one, if the
+primary slot is empty or its image is not accepted. Every page that an
+image can use is then kept, which only takes longer.
+
 **Several interruptions can use up the rewrites that the device allows.**
 If power is lost during a write, and there is another reset after it was
 repeated but before the next write starts, it has to be repeated once more.
 Nothing in flash can show that it was already repeated. A device that only
 allows one repeat may then refuse it, or damage what is there. The request
 is refused, as above, and the device can still be upgraded later.
+
+The marks have the same limit, but there it cannot be handled like this. If
+the device no longer allows a mark to be completed, each boot tries again
+and fails. The primary slot still starts if it authenticates, but the
+upgrade never ends. That takes two interruptions of the same small write,
+with no progress between them, which [power-loss.md](power-loss.md) assumes
+does not happen.
 
 This only counts for space that cleaning up has erased. On paged flash
 `U[k]` has a page of its own, which can have old data in it. That says
@@ -214,9 +226,10 @@ first looks at the destination of the first operation. If that no longer
 has its old contents, the install had started. The table is left alone, and
 the install continues.
 
-**This costs little at boot.** Every page has to be read to make the table,
-but it then does not have to be compared with the table before the swap. A
-resumed swap still compares them.
+**The cost at boot** is to hash every page of both images twice. The hash
+of the table comes before its entries, and there may be no room in memory
+for them all. A new swap then does not compare the pages with the table,
+which would take a third pass. A resumed swap still does.
 
 ## Operation list
 
@@ -695,10 +708,9 @@ two and three.
 
 ### Sequencing and recovery
 
-- How to find the number of pages. The size of the new image comes from its
-  metadata. The old one may not have any that is valid, if the primary slot
-  is empty or damaged. Using every page of the slot would always work, but
-  takes longer.
+- Whether a request should be refused if the last page of the old image has
+  bad ECC. The old image can then not be started either, so the device is
+  stuck, although the new image is good.
 - When the two images differ in size, can the operations on pages beyond
   the smaller one be dropped?
 - What to do when flash matches no valid point in the sequence. The primary

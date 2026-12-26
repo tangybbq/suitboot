@@ -13,7 +13,10 @@ use crate::hash_swap::Code;
 /// listed, as nothing calls it.
 macro_rules! on_both {
     ($($test:ident),* $(,)?) => {
-        mod rust {
+        on_both!(@in rust c [test] $($test),*);
+    };
+    (@in $rust:ident $c:ident [$($attribute:meta),*] $($test:ident),*) => {
+        mod $rust {
             $(
                 #[test]
                 fn $test() {
@@ -22,13 +25,17 @@ macro_rules! on_both {
             )*
         }
 
-        mod c {
-            $(
-                #[test]
-                fn $test() {
-                    super::$test(&sim::CCode);
-                }
-            )*
+        mod $c {
+            on_both!(@each [$($attribute),*] $($test),*);
+        }
+    };
+    (@each $attributes:tt $($test:ident),*) => {
+        $(on_both!(@one $attributes $test);)*
+    };
+    (@one [$($attribute:meta),*] $test:ident) => {
+        $(#[$attribute])*
+        fn $test() {
+            super::$test(&sim::CCode);
         }
     };
 }
@@ -59,14 +66,15 @@ macro_rules! in_parts {
     ($($test:ident),* $(,)?) => {
         $(
             mod $test {
-                in_parts!(@parts $test: part_0 0, part_1 1, part_2 2, part_3 3);
+                in_parts!(@parts [cfg(all())] $test: part_0 0, part_1 1, part_2 2, part_3 3);
             }
         )*
     };
-    (@parts $test:ident: $($name:ident $part:literal),*) => {
+    (@parts [$attribute:meta] $test:ident: $($name:ident $part:literal),*) => {
         const _: () = assert!([$($part),*].len() == crate::PARTS);
         $(
             #[test]
+            #[$attribute]
             fn $name() {
                 super::$test($part);
             }
@@ -80,11 +88,11 @@ macro_rules! on_both_in_parts {
     ($($test:ident),* $(,)?) => {
         $(
             mod $test {
-                on_both_in_parts!(@parts $test: rust_0 c_0 0, rust_1 c_1 1, rust_2 c_2 2, rust_3 c_3 3);
+                on_both_in_parts!(@parts [cfg(all())] $test: rust_0 c_0 0, rust_1 c_1 1, rust_2 c_2 2, rust_3 c_3 3);
             }
         )*
     };
-    (@parts $test:ident: $($rust:ident $c:ident $part:literal),*) => {
+    (@parts [$attribute:meta] $test:ident: $($rust:ident $c:ident $part:literal),*) => {
         const _: () = assert!([$($part),*].len() == crate::PARTS);
         $(
             #[test]
@@ -93,8 +101,39 @@ macro_rules! on_both_in_parts {
             }
 
             #[test]
+            #[$attribute]
             fn $c() {
                 super::$test(&sim::CCode, $part);
+            }
+        )*
+    };
+}
+
+/// The same as [`on_both`], for tests of whole upgrades. The C only runs them if
+/// `C_UPGRADES` in `build.rs` says that it can.
+macro_rules! upgrade_on_both {
+    ($($test:ident),* $(,)?) => {
+        on_both!(@in rust_upgrade c_upgrade [test, cfg_attr(not(c_upgrades), ignore = "see `C_UPGRADES`")] $($test),*);
+    };
+}
+
+/// The same as [`on_both_in_parts`], for tests of whole upgrades.
+macro_rules! upgrade_on_both_in_parts {
+    ($($test:ident),* $(,)?) => {
+        $(
+            mod $test {
+                on_both_in_parts!(@parts [cfg_attr(not(c_upgrades), ignore = "see `C_UPGRADES`")] $test: rust_0 c_0 0, rust_1 c_1 1, rust_2 c_2 2, rust_3 c_3 3);
+            }
+        )*
+    };
+}
+
+/// The same as [`in_parts`], for tests that need the C to do whole upgrades.
+macro_rules! c_upgrade_in_parts {
+    ($($test:ident),* $(,)?) => {
+        $(
+            mod $test {
+                in_parts!(@parts [cfg_attr(not(c_upgrades), ignore = "see `C_UPGRADES`")] $test: part_0 0, part_1 1, part_2 2, part_3 3);
             }
         )*
     };
@@ -110,6 +149,7 @@ mod hash_table;
 mod image;
 mod lifetimes;
 mod page_hash;
+mod prepare;
 mod request;
 mod search;
 mod slots;

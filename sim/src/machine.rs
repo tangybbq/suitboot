@@ -196,6 +196,21 @@ impl Machine {
         result.map_err(|panic| format!("panic: {}", panic_message(&*panic)))
     }
 
+    /// Allow the device of the upgrade slot to run out of rewrites in a part of it.
+    /// See [`SimFlash::set_expendable`].
+    pub fn set_expendable(&mut self, range: Range<u32>) {
+        let device = self.config.slots().upgrade().device();
+        self.devices[device].flash_mut().set_expendable(range);
+    }
+
+    /// How often a device ran out of rewrites where that is allowed.
+    pub fn exhausted(&self) -> u32 {
+        self.devices
+            .iter()
+            .map(|device| device.flash().exhausted())
+            .sum()
+    }
+
     /// The operations since the last restart.
     pub(crate) fn take_trace(&self) -> Vec<Operation> {
         self.trace.take()

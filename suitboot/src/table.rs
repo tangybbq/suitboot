@@ -9,15 +9,18 @@
 //! |---|---|---|
 //! | 0 | 1 | the version of the format, which is 1 |
 //! | 1 | 1 | the hash function, [`HASH_FUNCTION`] |
-//! | 2 | 2 | reserved, written as zero |
-//! | 4 | 4 | reserved, written as zero |
+//! | 2 | 6 | reserved, and zero |
 //! | 8 | 4 | the number of pages |
-//! | 12 | 4 | reserved, written as zero |
+//! | 12 | 4 | reserved, and zero |
 //! | 16 | 8 | the hash of the header and every entry |
 //! | 24 + 16 * i | 8 | the hash of page i of the old image |
 //! | 32 + 16 * i | 8 | the hash of page i of the new image |
 //!
-//! The hash is also the ID of the upgrade, which ties the marks to the table.
+//! A table where anything reserved is not zero is not valid. If that gets a
+//! meaning later, code that does not know it then does not use the table.
+//!
+//! Only the bootloader reads or writes this. An application may not be able to
+//! see what the pages hold.
 //!
 //! It starts at the beginning of the space that the trailer sets aside for
 //! the largest table. That does not depend on the number of pages, so the
@@ -50,10 +53,10 @@ fn encode_header(count: u32) -> Header {
 }
 
 /// The number of pages, which has not been checked, or `None` if the header is
-/// not from this version, with this hash function.
+/// not what this version writes for it, with this hash function.
 fn decode_header(header: &Header) -> Option<u32> {
     let count = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    (header[0] == VERSION && header[1] == HASH_FUNCTION).then_some(count)
+    (*header == encode_header(count)).then_some(count)
 }
 
 /// A table in flash that was found to be valid.
@@ -66,7 +69,6 @@ pub struct Table {
     pages: Pages,
     /// Where the table starts in the device of the upgrade slot.
     offset: u32,
-    id: PageHash,
     count: u32,
 }
 
@@ -76,7 +78,7 @@ impl Table {
     /// This treats it as hostile, and as possibly interrupted while it was
     /// written or erased. It fails with [`Error::InvalidTable`] if there is
     /// no table, or nothing that can be used. Success does not show that the
-    /// table is stable, or that it came from the application.
+    /// table is stable, or that it came from the bootloader.
     pub fn open(
         devices: &[&mut dyn Flash],
         layout: &Layout,
@@ -126,15 +128,8 @@ impl Table {
         Ok(Table {
             pages,
             offset,
-            id: expected,
             count,
         })
-    }
-
-    /// The ID of the upgrade that the table is for, which is the hash of the
-    /// table.
-    pub(crate) fn id(&self) -> PageHash {
-        self.id
     }
 
     /// The number of pages in the larger of the two images.
@@ -188,29 +183,23 @@ impl Table {
     }
 }
 
-/// Write the table, as the application, for images of up to `count` pages.
+/// Write the table for images of up to `count` pages.
 ///
-/// The running image is in the primary slot, and the new one is at the start
-/// of the upgrade slot. Both must be complete, and stable. `count` is the
-/// number of pages in the larger one.
-///
-/// The same images always give the same table. Any marks that were made for it
-/// would then count again, so they have to be erased first.
+/// The old image is in the primary slot, and the new one is at the start of the
+/// upgrade slot. Both must be complete, and stable. `count` is the number of
+/// pages in the larger one.
 ///
 /// If the table has pages of its own, this erases them. If not, which is when
 /// the upgrade slot has to be erased and can be written in units smaller than
 /// a page, they are shared with the marks, and possibly with the copy of the end
-/// of the old image that [`request`](crate::application::request) makes. The
-/// caller then has to erase every page of the trailer
-/// ([`Trailer::pages`](crate::trailer::Trailer::pages)) first, and make that
-/// copy again if it is there. That includes any earlier attempt that was
-/// interrupted. This fails with [`Error::NotErased`], and writes
-/// nothing, if the place for the table does not look erased. That it does look
-/// erased is not proof, as the erase may have been interrupted, so it is still
-/// up to the caller.
+/// of the old image. The caller then has to erase every page of the trailer
+/// ([`Trailer::pages`](crate::trailer::Trailer::pages)) first. This fails with
+/// [`Error::NotErased`], and writes nothing, if the place for the table does not
+/// look erased. That it does look erased is not proof, as the erase may have
+/// been interrupted, so it is still up to the caller.
 ///
-/// This hashes each page twice. The hash of the table comes before the
-/// entries, and the buffer may not have room for them all.
+/// [`boot`](crate::boot::boot) does not use this. It can also go on with a table
+/// that it had started to write.
 pub fn write(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,
@@ -222,92 +211,191 @@ pub fn write(
         return Err(Error::PageCount);
     }
     let pages = Pages::new(devices, layout, &trailers);
-    let space = trailers.table();
-    let slot = pages.upgrade_slot();
-    let offset = slot.offset() + space.offset();
-    let size = table_size(count).next_multiple_of(layout.upgrade_write_size());
-    if !space.has_own_pages() {
-        blank::check(&*devices[slot.device()], offset, size, buffer.data())?;
+    let place = Place::new(layout, &trailers, count);
+    if !place.own_pages {
+        blank::check(
+            &*devices[place.device],
+            place.offset,
+            place.size,
+            buffer.data(),
+        )?;
+    }
+    let hash = hash_all(devices, &pages, count, Reading::Stable, buffer)?;
+    if place.own_pages {
+        place.erase(devices)?;
+    }
+    let piece = buffer.data().len();
+    for at in (place.offset..place.end()).step_by(piece) {
+        let part = (at, piece);
+        let data = place.fill(devices, &pages, &hash, part, Reading::Stable, buffer)?;
+        devices[place.device].write(at, data)?;
+    }
+    Ok(())
+}
+
+/// Where the table is for images of a given size.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    device: usize,
+    /// The start of the table in that device.
+    offset: u32,
+    /// The size of the table, in whole write units.
+    size: u32,
+    /// The size of the space that is set aside for it.
+    space: u32,
+    own_pages: bool,
+    /// The number of pages in the larger image.
+    count: u32,
+}
+
+impl Place {
+    /// `count` must be from 1 to the number of pages that the largest image has.
+    pub(crate) fn new(layout: &Layout, trailers: &Trailers, count: u32) -> Self {
+        let (slot, space) = (layout.upgrade(), trailers.table());
+        Place {
+            device: slot.device(),
+            offset: slot.offset() + space.offset(),
+            size: table_size(count).next_multiple_of(layout.upgrade_write_size()),
+            space: space.size(),
+            own_pages: space.has_own_pages(),
+            count,
+        }
     }
 
-    let header = encode_header(count);
+    /// Where it starts in the device of the upgrade slot.
+    pub(crate) fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// Where it ends in the device, in whole write units.
+    pub(crate) fn end(&self) -> u32 {
+        self.offset + self.size
+    }
+
+    /// Erase it, if it has pages of its own.
+    pub(crate) fn erase(&self, devices: &mut [&mut dyn Flash]) -> Result<(), Error> {
+        devices[self.device].erase(self.offset, self.space)
+    }
+
+    /// Whether it has pages of its own, which can be erased.
+    pub(crate) fn has_own_pages(&self) -> bool {
+        self.own_pages
+    }
+
+    /// The end of the space that is set aside for it.
+    pub(crate) fn space_end(&self) -> u32 {
+        self.offset + self.space
+    }
+
+    /// Check the pieces of the table before `until`, which are known to be
+    /// stable. This fails with [`Error::PageMismatch`] if one is not what
+    /// [`fill`](Self::fill) gives. `until` has to be where a piece starts, or the end.
+    pub(crate) fn check_until(
+        &self,
+        devices: &[&mut dyn Flash],
+        pages: &Pages,
+        hash: &PageHash,
+        (until, piece): (u32, usize),
+        reading: Reading,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        for at in (self.offset..until).step_by(piece) {
+            let data = self.fill(devices, pages, hash, (at, piece), reading, buffer)?;
+            compare(&*devices[self.device], at, data)?;
+        }
+        Ok(())
+    }
+
+    /// Work out the piece of the table for the place `at` in the device. It has `len`
+    /// bytes, unless the table ends first. `len` must be a multiple of the write size,
+    /// and no more than the buffer copies at once. The rest of the buffer is used to
+    /// read pages. `hash` is from [`hash_all`].
+    pub(crate) fn fill<'b>(
+        &self,
+        devices: &[&mut dyn Flash],
+        pages: &Pages,
+        hash: &PageHash,
+        (at, len): (u32, usize),
+        reading: Reading,
+        buffer: &'b mut Buffer<'_>,
+    ) -> Result<&'b [u8], Error> {
+        let buf = buffer.data();
+        let len = len.min((self.end() - at) as usize);
+        let mut start = [0; ENTRIES as usize];
+        start[..TABLE_HEADER_SIZE as usize].copy_from_slice(&encode_header(self.count));
+        start[TABLE_HEADER_SIZE as usize..].copy_from_slice(hash);
+
+        let mut done = 0;
+        while done < len {
+            // The part of the table that this comes from, which can start before
+            // this piece, or go on after it.
+            let offset = at - self.offset + done as u32;
+            let page_hash;
+            let (part, within) = if offset < ENTRIES {
+                (&start[..], offset)
+            } else if offset < table_size(self.count) {
+                let entry = (offset - ENTRIES) / TABLE_ENTRY_SIZE;
+                let within = (offset - ENTRIES) % TABLE_ENTRY_SIZE;
+                let page = if within < PAGE_HASH_SIZE as u32 {
+                    pages.primary(entry)
+                } else {
+                    pages.upgrade(Image::New, entry)
+                };
+                // This is never empty, as there is something to fill.
+                let contents = pages.contents(devices, &page, reading, &mut buf[done..])?;
+                page_hash = contents.hash();
+                (&page_hash[..], within % PAGE_HASH_SIZE as u32)
+            } else {
+                // It is padded to a whole write unit.
+                buf[done..len].fill(pages.fill());
+                break;
+            };
+            let part = &part[within as usize..];
+            let count = part.len().min(len - done);
+            buf[done..done + count].copy_from_slice(&part[..count]);
+            done += count;
+        }
+        Ok(&buf[..len])
+    }
+}
+
+/// The hash of the table for images of up to `count` pages.
+///
+/// It comes before the entries, and the buffer may not have room for them all.
+/// So every page is hashed for this, and again as the entries are written.
+pub(crate) fn hash_all(
+    devices: &[&mut dyn Flash],
+    pages: &Pages,
+    count: u32,
+    reading: Reading,
+    buffer: &mut Buffer<'_>,
+) -> Result<PageHash, Error> {
     let mut hasher = Hasher::new();
-    hasher.update(&header);
+    hasher.update(&encode_header(count));
     for index in 0..count {
         for page in [pages.primary(index), pages.upgrade(Image::New, index)] {
-            let contents = pages.contents(devices, &page, Reading::Stable, buffer.data())?;
+            let contents = pages.contents(devices, &page, reading, buffer.data())?;
             hasher.update(&contents.hash());
         }
     }
-
-    if space.has_own_pages() {
-        devices[slot.device()].erase(offset, space.size())?;
-    }
-    let mut writer = Writer {
-        device: slot.device(),
-        offset,
-        buf: buffer.data(),
-        filled: 0,
-    };
-    writer.push(devices, &header)?;
-    writer.push(devices, &hasher.finish())?;
-    for index in 0..count {
-        for page in [pages.primary(index), pages.upgrade(Image::New, index)] {
-            let contents = pages.contents(devices, &page, Reading::Stable, writer.unused())?;
-            writer.push(devices, &contents.hash())?;
-        }
-    }
-    writer.finish(devices, pages.fill())
+    Ok(hasher.finish())
 }
 
-/// Collects data until there is enough to fill a buffer, and then writes it.
-struct Writer<'a> {
-    device: usize,
-    /// Where the buffer will be written.
-    offset: u32,
-    /// A multiple of the write size.
-    buf: &'a mut [u8],
-    filled: usize,
-}
-
-impl Writer<'_> {
-    /// The rest of the buffer, which is free until the next call. It is never
-    /// empty, as a full buffer is written immediately.
-    fn unused(&mut self) -> &mut [u8] {
-        &mut self.buf[self.filled..]
-    }
-
-    fn push(&mut self, devices: &mut [&mut dyn Flash], mut data: &[u8]) -> Result<(), Error> {
-        while !data.is_empty() {
-            let len = data.len().min(self.buf.len() - self.filled);
-            self.buf[self.filled..self.filled + len].copy_from_slice(&data[..len]);
-            self.filled += len;
-            data = &data[len..];
-            if self.filled == self.buf.len() {
-                self.write(devices)?;
-            }
+/// Check that flash, which is known to be stable, has this data. This fails with
+/// [`Error::PageMismatch`] if not.
+pub(crate) fn compare(flash: &dyn Flash, offset: u32, data: &[u8]) -> Result<(), Error> {
+    let mut found = [0; 32];
+    for (part, at) in data
+        .chunks(found.len())
+        .zip((offset..).step_by(found.len()))
+    {
+        let found = &mut found[..part.len()];
+        flash.read(at, found)?;
+        if found != part {
+            return Err(Error::PageMismatch);
         }
-        Ok(())
     }
-
-    /// Write what is left, padded to a whole write unit.
-    fn finish(mut self, devices: &mut [&mut dyn Flash], fill: u8) -> Result<(), Error> {
-        let write_size = devices[self.device].write_size() as usize;
-        let padded = self.filled.next_multiple_of(write_size);
-        if padded == 0 {
-            return Ok(());
-        }
-        self.buf[self.filled..padded].fill(fill);
-        self.filled = padded;
-        self.write(devices)
-    }
-
-    fn write(&mut self, devices: &mut [&mut dyn Flash]) -> Result<(), Error> {
-        devices[self.device].write(self.offset, &self.buf[..self.filled])?;
-        self.offset += self.filled as u32;
-        self.filled = 0;
-        Ok(())
-    }
+    Ok(())
 }
 
 /// These cover what needs to know the format. The rest is tested in `sim`.
@@ -403,7 +491,6 @@ mod tests {
         );
 
         let table = setup.open().unwrap();
-        assert_eq!(table.id(), expected[16..24]);
         assert_eq!(table.count(), 2);
     }
 
@@ -467,6 +554,14 @@ mod tests {
             let mut header = good(1);
             header[at] = value;
             reject(header, 1);
+        }
+        // What is reserved, in any bit.
+        for at in (2..8).chain(12..16) {
+            for bit in 0..8 {
+                let mut header = good(1);
+                header[at] = 1 << bit;
+                reject(header, 1);
+            }
         }
         assert_eq!((setup.primary.changes, setup.upgrade.changes), (0, 0));
     }

@@ -64,9 +64,10 @@ checked:
   resuming, its pages are split between the slots, and are read from
   wherever they are. See [commands.md](commands.md#swap-and-power-loss).
 - **Every page of both images matches the hash table**, wherever the swap
-  has it now. A properly signed image can come with a wrong table. The swap
-  would otherwise only find that out when it reached the page, with part of
-  the primary slot already overwritten.
+  has it now. A new swap has just made the table from them, so this is only
+  for one that is resumed. A properly signed image can come with a wrong
+  table. The swap would otherwise only find that out when it reached the
+  page, with part of the primary slot already overwritten.
 
 One page is left out of the second check: the first that the swap replaces.
 That is the last page of the primary slot for an install, and the first for
@@ -96,6 +97,10 @@ write. The image in the primary slot is then started if, and only if, it
 is correctly signed and its digest matches. A failure to write "finished"
 does not stop it from starting either. A power loss is not a failure of
 this kind, and is always passed up.
+
+If this happens while [preparing the swap](swap.md#preparing-the-swap),
+next to the marks, nothing has been swapped yet. The request is then over,
+as in case 2, so the application can clean up.
 
 In case 2, and after a failure, an interrupted swap may have left the
 primary slot unstable, and there is no way to tell. It is then read as

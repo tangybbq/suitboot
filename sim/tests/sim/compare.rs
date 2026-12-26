@@ -103,6 +103,8 @@ struct Machines {
     fault: Fault,
     /// How many calls the last boot made.
     calls: usize,
+    /// Where the trailer is in the upgrade slot.
+    trailer: u32,
 }
 
 impl Machines {
@@ -113,6 +115,7 @@ impl Machines {
             description: format!("{config}, seed {seed}"),
             fault: None,
             calls: 0,
+            trailer: Room::new(&RustCode, config).trailer,
         }
     }
 
@@ -174,10 +177,33 @@ impl Machines {
         self.rust.check_stable().is_ok()
     }
 
+    fn is_table_header(&self, slot: Slot, offset: u32) -> bool {
+        let config = self.rust.config();
+        if slot != config.slots().upgrade() || offset < self.trailer {
+            return false;
+        }
+        // There can be a gap before the table, which starts with something that is
+        // not blank.
+        let erased = config.devices()[slot.device()].erased_value();
+        let len = slot.size() - self.trailer;
+        let trailer = self.rust.inspect(slot, self.trailer, len).unwrap();
+        let gap = match erased {
+            Some(_) => trailer.iter().position(|&byte| Some(byte) != erased),
+            None => Some(0),
+        };
+        let table = self.trailer + gap.unwrap() as u32;
+        (table..table + 16).contains(&offset)
+    }
+
     /// Change one bit in part of a slot of both.
     fn damage(&mut self, rng: &mut Rng, slot: Slot, len: u32) {
         let offset = rng.below(len as usize) as u32;
         let bits = 1 << rng.below(8);
+        // Only the Rust checks the reserved part of the header of the table, so it
+        // stops sooner.
+        if !cfg!(c_upgrades) && self.is_table_header(slot, offset) {
+            return;
+        }
         self.each(|machine| {
             // Flash that has bad ECC is damaged already.
             if machine.inspect(slot, 0, slot.size()).is_ok() {
@@ -234,9 +260,13 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     let result = interrupted.run(Some(limit), write_table);
     assert_eq!(result, Err(Error::PowerLoss));
     totals.losses += 1;
-    let _ = interrupted.run(None, |code, devices| {
-        let table = code.check_table(devices, slots, &mut vec![0; len]);
-        table.map(|_| ()).into()
+    // Only the Rust refuses a header that has something in its reserved space, so
+    // the C may read more of the table.
+    let _ = cfg!(c_upgrades).then(|| {
+        interrupted.run(None, |code, devices| {
+            let table = code.check_table(devices, slots, &mut vec![0; len]);
+            table.map(|_| ()).into()
+        })
     });
 
     // About as many points as a swap has: two copies for each page, each with an
@@ -284,6 +314,9 @@ fn configs() -> Vec<Config> {
 
 in_parts! {
     both_do_the_same,
+}
+
+c_upgrade_in_parts! {
     both_upgrade_in_the_same_way,
     both_report_the_same_errors,
     crypto_failures_change_nothing,
@@ -342,20 +375,19 @@ impl Action {
         }
     }
 
-    /// Run the bootloader, and then this. The largest image has `count` pages.
+    /// Run the bootloader, and then this.
     fn boot(
         self,
         code: Code,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         accepted: &[TrustAnchor],
-        count: u32,
         buffer: &mut [u8],
     ) -> Outcome {
         match code.boot(devices, slots, accepted, buffer) {
             Ok(start) => Outcome {
                 start: Some(start),
-                result: self.run(code, devices, slots, count, buffer),
+                result: self.run(code, devices, slots, buffer),
             },
             Err(error) => Err(error).into(),
         }
@@ -367,12 +399,11 @@ impl Action {
         code: Code,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         match self {
             Action::CleanUp => code.clean_up(devices, slots, buffer),
-            Action::Request => code.request(devices, slots, count, buffer),
+            Action::Request => code.request(devices, slots, buffer),
             Action::Confirm => code.confirm(devices, slots, buffer),
             Action::Nothing => Ok(()),
         }
@@ -433,16 +464,13 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
     let image = |rng: &mut Rng| {
         let count = 1 + rng.below(most);
         let (pages, _) = random_pages(rng, count, 1);
-        (
-            count,
-            Image::new(config, seed, &pages).truncated(room.image),
-        )
+        Image::new(config, seed, &pages).truncated(room.image)
     };
     let mut machines = Machines::new(config, seed, unstable);
     // The last one is what the upgrade slot has, and those before it may be in
     // the primary slot.
     let mut images = vec![image(&mut rng)];
-    machines.each(|machine| machine.load(slots.primary(), 0, &images[0].1));
+    machines.each(|machine| machine.load(slots.primary(), 0, &images[0]));
 
     // About as many points as the longest boot has. Most of them are in a
     // swap, so half of the limits are for what is at the start.
@@ -460,21 +488,16 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         let action = Action::choose(next, &mut rng, machines.is_stable());
         let points = points[rng.below(2)];
         let limit = (losses > 0 && rng.below(3) == 0).then(|| rng.below(points) as u64);
-        // Usually, the table is large enough for both images.
-        let count = match rng.below(4) {
-            0 => 1 + rng.below(most),
-            _ => images.iter().map(|(count, _)| *count).max().unwrap(),
-        } as u32;
         // If a swap was interrupted and its image is then not accepted, the primary
         // slot can stay unstable, as `docs/security.md` says. This leaves that to
         // the tests of authentication.
         let is_stable = machines.is_stable();
         let accepted: Vec<_> = (images.iter())
             .filter(|_| rng.below(12) != 0 || !is_stable)
-            .map(|(_, image)| image.trust_anchor())
+            .map(Image::trust_anchor)
             .collect();
         let has = |machines: &Machines| {
-            let has = |(_, image): &(_, Image)| {
+            let has = |image: &Image| {
                 let check = machines.rust.check_image(slots.primary(), 0, image);
                 check.is_ok()
             };
@@ -482,7 +505,7 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         };
         let before = has(&machines);
         let result = machines.run(limit, |code, devices| {
-            action.boot(code, devices, slots, &accepted, count, &mut vec![0; len])
+            action.boot(code, devices, slots, &accepted, &mut vec![0; len])
         });
         let after = has(&machines);
         if result.is_ok() && before.is_some() && after != before {
@@ -493,18 +516,18 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
             totals.changed += 1;
         }
         if (result, action) == (Ok(()), Action::CleanUp) {
-            let (count, image) = image(&mut rng);
+            let image = image(&mut rng);
             machines.each(|machine| {
                 let result = machine.run(None, |machine| download(machine, room, &image));
                 assert_eq!(result, Ok(Ok(())), "{config}, seed {seed}");
             });
-            images.push((count, image));
+            images.push(image);
             let old = images.len().saturating_sub(3);
             images.drain(..old);
         }
         if after.is_none() && machines.is_stable() && rng.below(2) == 0 {
             // Without this, nothing more would start.
-            let (_, image) = &images[rng.below(images.len())];
+            let image = &images[rng.below(images.len())];
             machines.each(|machine| machine.load(slots.primary(), 0, image));
         }
         next = action.after(result, &mut rng, totals);
@@ -557,7 +580,7 @@ fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Resu
         }
         last = machines.run(None, |code, devices| {
             let buffer = &mut vec![0; room.buffer as usize];
-            action.boot(code, devices, slots, &accepted, 1, buffer)
+            action.boot(code, devices, slots, &accepted, buffer)
         });
         if (last, action) == (Ok(()), Action::CleanUp) {
             machines.each(|machine| download(machine, room, &images[1]).unwrap());
@@ -619,7 +642,7 @@ fn crypto_failures_change_nothing(index: usize) {
         let boot = |machine: &mut Machine| {
             Boot::new(&CCode, machine, None, None, |code, devices| {
                 let buffer = &mut vec![0; room.buffer as usize];
-                Action::Nothing.boot(code, devices, config.slots(), &accepted, 1, buffer)
+                Action::Nothing.boot(code, devices, config.slots(), &accepted, buffer)
             })
         };
         let before = |step| run_steps(&config, &STEPS[..step], None).0.c;
@@ -709,7 +732,7 @@ fn crypto_failures_stop_the_application(index: usize) {
             let act = |machine: &mut Machine| {
                 Boot::new(&CCode, machine, None, None, |code, devices| {
                     let buffer = &mut vec![0; room.buffer as usize];
-                    action.run(code, devices, slots, 1, buffer).into()
+                    action.run(code, devices, slots, buffer).into()
                 })
             };
             let complete = act(&mut before());

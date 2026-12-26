@@ -64,8 +64,13 @@ impl System {
     }
 
     /// Boot the same system on both implementations, check that they make the
-    /// same calls to the flash, and give the result.
-    pub fn boot_both(&self, machine: impl Fn() -> Machine) -> (Machine, Result<u32, Error>) {
+    /// same calls to the flash, and give the result. If there is an upgrade, that
+    /// depends on `C_UPGRADES` in `build.rs`.
+    pub fn boot_both(
+        &self,
+        is_upgrade: bool,
+        machine: impl Fn() -> Machine,
+    ) -> (Machine, Result<u32, Error>) {
         let boot = |code: Code| {
             let mut machine = machine();
             let mut result = Err(Error::Device);
@@ -80,9 +85,11 @@ impl System {
             (machine, result, calls)
         };
         let (machine, result, calls) = boot(&RustCode);
-        let (_, result_in_c, calls_in_c) = boot(&CCode);
-        assert_eq!(result, result_in_c, "the results differ");
-        assert!(calls == calls_in_c, "the calls differ");
+        if cfg!(c_upgrades) || !is_upgrade {
+            let (_, result_in_c, calls_in_c) = boot(&CCode);
+            assert_eq!(result, result_in_c, "the results differ");
+            assert!(!cfg!(c_upgrades) || calls == calls_in_c, "the calls differ");
+        }
         (machine, result)
     }
 
@@ -110,9 +117,8 @@ impl System {
         self.clean_up(machine)?;
         self.download(machine, image)?;
         let slots = self.config.slots();
-        let count = self.largest.div_ceil(self.config.page_size());
         self.code
-            .request(&mut machine.devices(), slots, count, &mut self.buffer())
+            .request(&mut machine.devices(), slots, &mut self.buffer())
     }
 
     fn download(&self, machine: &mut Machine, image: &[u8]) -> Result<(), Error> {

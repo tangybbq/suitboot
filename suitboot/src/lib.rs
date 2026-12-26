@@ -32,6 +32,7 @@ pub mod layout;
 mod marks;
 mod operations;
 mod pages;
+mod prepare;
 #[cfg(feature = "front-end-mcuboot")]
 mod signature;
 pub mod swap;

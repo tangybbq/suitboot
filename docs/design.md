@@ -48,7 +48,7 @@ This records what has been decided and what has not. Paths starting with
 - **The bootloader prepares the swap**: it makes the first copy and writes
   the hash table. The application only writes the new image and the marks.
   It may not have the key for an encrypted slot, or be able to read a
-  secure image. The code does not do this yet. See
+  secure image. The C does not do this yet. See
   [swap.md](swap.md#preparing-the-swap).
 - **Rollback protection will use a security counter in trusted storage**,
   raised only once an image was confirmed. It comes later, and nothing
@@ -91,7 +91,7 @@ This records what has been decided and what has not. Paths starting with
   MCUboot's trailer is unchanged does not apply here.
 - **Marks have no upgrade ID**, and mean the same in every upgrade. They
   are erased before each new one. An ID that came from the table would need
-  the application to read it. The code still has one. See
+  the application to read it. The C still has one. See
   [swap.md](swap.md#no-upgrade-id).
 - **The primary slot has no trailer**, on any kind of memory.
 - **The page hash is chosen at compile time**, starting with SHA-256, which

@@ -37,9 +37,9 @@ fn position_of(count: u32, direction: Direction, image: Image, page: u32) -> u32
 /// The copy that an install would start with, as its source and destination.
 /// It moves the last page of the old image to the end of the upgrade slot.
 ///
-/// That can be next to the table, where the bootloader could not erase it. So
-/// the application makes this copy before it writes the table, for images of
-/// `count` pages. This must be from 1 to the number that the largest has.
+/// That can be next to the table, where it cannot be erased. So this copy is made
+/// before the table is written, for images of `count` pages. This must be from 1
+/// to the number that the largest has.
 pub(crate) fn first_copy(pages: &Pages, count: u32) -> (Page, Page) {
     places(pages, Direction::Install, Image::Old, count - 1)
 }
@@ -142,8 +142,8 @@ impl<'a> Operations<'a> {
         Operations {
             table,
             direction,
-            // The first copy is always left out. For an install, the
-            // application has made it. For a revert, the page is still where
+            // The first copy is always left out. For an install, it was made
+            // before the table was written. For a revert, the page is still where
             // it would be copied to.
             next: 1,
         }

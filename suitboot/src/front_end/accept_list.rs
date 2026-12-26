@@ -52,8 +52,11 @@ impl TrustAnchor {
             return Ok(false);
         }
         let mut hasher = DigestHasher::like(&self.digest);
-        image.hash(devices, 0, self.size, &mut hasher, buffer)?;
-        Ok(hasher.finish() == self.digest)
+        match image.hash(devices, 0, self.size, &mut hasher, buffer) {
+            // Another on the list may be shorter, and not need that part.
+            Err(Error::NotAuthenticated) => Ok(false),
+            result => result.map(|()| hasher.finish() == self.digest),
+        }
     }
 }
 
@@ -87,6 +90,10 @@ impl FrontEnd {
             size: self.accepted.size,
             start: self.accepted.start,
         }
+    }
+
+    pub(crate) fn size(&self) -> u32 {
+        self.accepted.size
     }
 
     pub(crate) fn commands(&self, sequence: Sequence) -> Commands {

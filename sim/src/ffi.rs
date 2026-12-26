@@ -862,13 +862,20 @@ impl Implementation for CCode {
         result.map(|()| start)
     }
 
+    /// This still needs the number of pages, so give it the most that there can
+    /// be.
     fn request(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
+        let page_size = devices[slots.upgrade().device()].erase_size();
+        let trailer = self.trailers(devices, slots)?.upgrade;
+        // The last page may share the trailer, and one page is for the copy.
+        let shared = u32::from(trailer.image_end.is_some());
+        let count = (slots.upgrade().size() / page_size + shared - trailer.pages - 1)
+            .min(slots.primary().size() / page_size);
         // SAFETY: as for `write_table`.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
             c::sb_request(array, layout, count, buffer)

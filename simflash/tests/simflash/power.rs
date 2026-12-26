@@ -214,3 +214,36 @@ fn interrupts_first_writes_whatever_the_limit() {
         assert_eq!(board.adjusted_losses(), 0);
     }
 }
+
+/// Where the code can do without another write, the last rewrite is interrupted as
+/// any other write is. The one after that is not a violation, and does not work.
+#[test]
+fn interrupts_the_last_rewrite_where_nothing_depends_on_it() {
+    for (seed, is_noticed) in [(2, true), (3, false)] {
+        let board = board(seed);
+        let mut flash = SimFlash::new(sectored(), &board);
+        flash.set_expendable(0..16);
+        flash.write(0, &[1; 16]).unwrap();
+        interrupt(&board, &mut flash, Point::Partial, |f| f.write(0, &[1; 8]));
+        assert_eq!(flash.unstable_ranges(), [0..8]);
+        assert_eq!(flash.exhausted(), 0);
+
+        board.restart(None);
+        let result = flash.write(0, &[1; 8]);
+        assert_eq!(result.is_err(), is_noticed);
+        assert_eq!(flash.exhausted(), 1);
+        if !is_noticed {
+            assert_ne!(flash.inspect(0, 8).unwrap(), [1; 8]);
+        }
+        // Nor is it one the next time.
+        let result = flash.write(0, &[1; 8]);
+        assert_eq!(result.is_err(), is_noticed);
+        assert_eq!(flash.exhausted(), 2);
+        assert_eq!(board.first_violation(), None);
+
+        // An erase makes it usable again.
+        flash.erase(0, 64).unwrap();
+        flash.write(0, &[2; 8]).unwrap();
+        assert_eq!(flash.exhausted(), 2);
+    }
+}

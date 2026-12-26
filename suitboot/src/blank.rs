@@ -14,6 +14,11 @@ fn value(flash: &dyn Flash) -> u8 {
     flash.erased_value().unwrap_or(0)
 }
 
+/// Whether data is the same as blank flash.
+pub(crate) fn is_value(flash: &dyn Flash, data: &[u8]) -> bool {
+    data.iter().all(|&byte| byte == value(flash))
+}
+
 /// Make whole pages blank, whatever they hold.
 ///
 /// `buf` has to be a multiple of the write size.
@@ -37,6 +42,22 @@ pub(crate) fn wipe(
     Ok(())
 }
 
+/// Whether flash looks blank. What cannot be read is not.
+///
+/// As with [`check`], this does not show that it is stable.
+pub(crate) fn is_blank(
+    flash: &dyn Flash,
+    offset: u32,
+    size: u32,
+    buf: &mut [u8],
+) -> Result<bool, Error> {
+    match check(flash, offset, size, buf) {
+        Ok(()) => Ok(true),
+        Err(Error::NotErased) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Check that flash looks blank, and fail with [`Error::NotErased`] if not.
 ///
 /// This does not show that it is stable, as an erase may have been
@@ -47,7 +68,6 @@ pub(crate) fn check(
     size: u32,
     buf: &mut [u8],
 ) -> Result<(), Error> {
-    let blank = value(flash);
     let mut done = 0;
     while done < size {
         let len = buf.len().min((size - done) as usize);
@@ -59,7 +79,7 @@ pub(crate) fn check(
                 Error::Ecc => Error::NotErased,
                 error => error,
             })?;
-        if piece.iter().any(|&byte| byte != blank) {
+        if !is_value(flash, piece) {
             return Err(Error::NotErased);
         }
         done += len as u32;

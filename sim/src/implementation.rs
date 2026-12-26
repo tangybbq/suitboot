@@ -32,7 +32,7 @@ pub trait Implementation {
     fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error>;
 
     /// Write the hash table for the images in the slots, where the larger one
-    /// has `count` pages, as the application.
+    /// has `count` pages.
     ///
     /// If the earliest page of the trailer can hold image data, or a page of
     /// it holds more than the table, the pages of the trailer have to be
@@ -73,14 +73,12 @@ pub trait Implementation {
         buffer: &mut [u8],
     ) -> Result<Start, Error>;
 
-    /// Request an upgrade, as the application, where the larger image has
-    /// `count` pages. `clean_up` has to have completed before the new image was
-    /// written.
+    /// Request an upgrade, as the application. `clean_up` has to have completed
+    /// before the new image was written.
     fn request(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error>;
 
@@ -215,12 +213,11 @@ impl Implementation for RustCode {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
-        application::request(devices, &layout, count, &mut buffer)
+        application::request(devices, &layout, &mut buffer)
     }
 
     fn confirm(

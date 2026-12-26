@@ -81,6 +81,8 @@ impl TrustAnchor {
 pub(crate) struct FrontEnd {
     digest: Digest,
     content: Content,
+    /// The end of the last TLV.
+    size: u32,
 }
 
 /// The place in a sequence.
@@ -118,11 +120,16 @@ impl FrontEnd {
                 size: content_end,
                 start: header.size,
             },
+            size: unprotected.end,
         })
     }
 
     pub(crate) fn content(&self) -> Content {
         self.content
+    }
+
+    pub(crate) fn size(&self) -> u32 {
+        self.size
     }
 
     pub(crate) fn commands(&self, sequence: Sequence) -> Commands {

@@ -303,7 +303,7 @@ fn a_swap_needs_every_page_to_match_the_table() {
     commands[..6].copy_from_slice(&before_swap());
     // The digest does not cover these. They are in the last page of the
     // new image, and in each page of the old one. The last of those is
-    // where the application copied it to.
+    // where it was copied to first.
     for at in [
         UPGRADE_SLOT + 2 * PAGE - 1,
         PRIMARY_SLOT,

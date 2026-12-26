@@ -32,6 +32,14 @@ pub struct Buffer<'a> {
     data: &'a mut [u8],
     /// How much of it pages are copied through.
     used: usize,
+    /// How much of the smallest buffer they would be copied through.
+    piece: usize,
+}
+
+/// How much is copied at once with the smallest buffer, if nothing else has to
+/// fit in it.
+fn shortest(layout: &Layout) -> u32 {
+    unit(layout).max(SHORTEST.min(layout.page_size()))
 }
 
 impl<'a> Buffer<'a> {
@@ -41,8 +49,7 @@ impl<'a> Buffer<'a> {
     // For some formats, the longest read is zero.
     #[allow(clippy::unnecessary_min_or_max)]
     pub fn minimum_size(layout: &Layout) -> u32 {
-        let copying = unit(layout).max(SHORTEST.min(layout.page_size()));
-        copying.max(LONGEST_READ)
+        shortest(layout).max(LONGEST_READ)
     }
 
     /// Copy through as much of `data` as is a multiple of both write sizes, and
@@ -56,6 +63,7 @@ impl<'a> Buffer<'a> {
         let unit = unit(layout) as usize;
         Ok(Buffer {
             used: most / unit * unit,
+            piece: shortest(layout) as usize / unit * unit,
             data,
         })
     }
@@ -63,6 +71,13 @@ impl<'a> Buffer<'a> {
     /// The part to copy through, which is a multiple of both write sizes.
     pub(crate) fn data(&mut self) -> &mut [u8] {
         &mut self.data[..self.used]
+    }
+
+    /// The size of the pieces to use for something that a later boot may have to
+    /// go on with. It is a multiple of both write sizes, no more than
+    /// [`data`](Self::data) has, and does not depend on what the caller gave.
+    pub(crate) fn piece_size(&self) -> usize {
+        self.piece
     }
 
     /// All of it, for metadata that has to be read in one piece. This is at
@@ -90,12 +105,16 @@ mod tests {
         let minimum = minimum.max(LONGEST_READ);
         assert_eq!(Buffer::minimum_size(&layout), minimum);
 
+        // The first is for the smallest buffer without an image format.
+        let piece = used[0].1;
         let mut data = [0; 2048];
         let result = Buffer::new(&layout, &mut data[..minimum as usize - 1]);
         assert!(matches!(result, Err(Error::BufferTooSmall)));
         for &(size, expected) in used.iter().filter(|used| used.0 >= minimum as usize) {
             let mut buffer = Buffer::new(&layout, &mut data[..size]).unwrap();
             assert_eq!(buffer.data().len(), expected, "{size}");
+            assert_eq!(buffer.piece_size(), piece);
+            assert!(piece <= expected);
         }
     }
 

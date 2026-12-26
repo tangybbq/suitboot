@@ -6,18 +6,21 @@
 //! *unit*, and has a hash that covers everything else in it. If the upgrade
 //! slot is sectored, a unit is 16 bytes rounded up to the write size, and each
 //! mark has two of its own. If not, a unit is a page, and there are two, which
-//! the marks take turns to use.
+//! the marks take turns to use. "Finished" is written to both of them.
 //!
 //! | Offset | Size | Contents |
 //! |---|---|---|
 //! | 0 | 1 | the state, which is the value of the [`Mark`] |
-//! | 1 | 7 | reserved, written as zero |
+//! | 1 | 7 | reserved, and zero |
 //! | 8 | 8 | the hash |
-//! | 16 | the rest of the unit | reserved, written as zero |
+//! | 16 | the rest of the unit | reserved, and zero |
 //!
-//! The hash is of the ID of the upgrade, then the first 8 bytes, and then what
-//! is after the hash. The ID itself is not stored, so a mark is only valid
-//! together with the table that it was made for.
+//! The hash is of the first 8 bytes, and then what is after the hash. A mark
+//! where anything reserved is not zero is not valid. If that gets a meaning
+//! later, code that does not know it then does not act on the mark.
+//!
+//! A mark means the same in every upgrade. Nothing ties it to one, so the marks
+//! have to be erased before the next.
 //!
 //! A mark may always have been interrupted, so all of them are read as
 //! unstable.
@@ -26,7 +29,7 @@ use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
-use crate::hash::{Hasher, PAGE_HASH_SIZE, PageHash};
+use crate::hash::{Hasher, PAGE_HASH_SIZE};
 use crate::layout::Layout;
 use crate::trailer::{MARK_SIZE, Trailers, sectored_unit_size};
 
@@ -43,9 +46,9 @@ const SECTORED_COPIES: u32 = 2;
 /// The values are neither of those that erased flash has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// The application wrote the whole table.
+    /// The application wrote the whole of the new image.
     Requested = 1,
-    /// The bootloader accepted the request.
+    /// The bootloader accepted the request, and wrote the whole table.
     Started = 2,
     /// The install completed, and the new image may have been started.
     Testing = 3,
@@ -92,7 +95,7 @@ impl Found {
     }
 }
 
-/// Where the marks are, and the table that goes with them.
+/// Where the marks are, and the space for the table.
 ///
 /// This comes from the layout alone, so nothing in flash can change it. The
 /// offsets are in the device of the upgrade slot.
@@ -143,9 +146,19 @@ impl Marks {
         })
     }
 
-    /// How many units each mark in the trailer has.
-    fn copies(&self) -> u32 {
-        if self.sectored { SECTORED_COPIES } else { 1 }
+    /// How many units a mark in the trailer has.
+    ///
+    /// On paged flash, only "finished" has one on both pages. An earlier mark may
+    /// still be unstable when the upgrade ends, and can later read as the one that
+    /// it replaced. This leaves nothing of either page that could be.
+    fn copies(&self, mark: Mark) -> u32 {
+        if self.sectored {
+            SECTORED_COPIES
+        } else if mark == Mark::Finished {
+            2
+        } else {
+            1
+        }
     }
 
     /// Where one of the units of a mark is.
@@ -156,27 +169,28 @@ impl Marks {
             // What replaces each mark is always something that can take its
             // place, and losing both of them has to be safe.
             Mark::Started | Mark::Testing | Mark::Confirmed => 0,
-            Mark::Requested | Mark::Revert | Mark::Finished => 1,
+            Mark::Requested | Mark::Revert => 1,
+            // The first is where it replaces what asked for the swap.
+            Mark::Finished => 1 - copy,
         };
         self.start + index * self.unit_size
     }
 
-    /// Find every mark that is valid for the upgrade with this ID.
+    /// Find every mark that is valid.
     pub(crate) fn find(
         &self,
         devices: &[&mut dyn Flash],
-        id: &PageHash,
         buffer: &mut Buffer<'_>,
     ) -> Result<Found, Error> {
         let mut found = Found::default();
         for mark in Mark::IN_TRAILER {
-            for copy in 0..self.copies() {
-                if self.is_valid(devices, id, mark, self.unit(mark, copy), buffer)? {
+            for copy in 0..self.copies(mark) {
+                if self.is_valid(devices, mark, self.unit(mark, copy), buffer)? {
                     found.add(mark);
                 }
             }
         }
-        if self.sectored && self.is_valid(devices, id, Mark::Closed, self.first_page, buffer)? {
+        if self.sectored && self.is_valid(devices, Mark::Closed, self.first_page, buffer)? {
             found.add(Mark::Closed);
         }
         Ok(found)
@@ -187,12 +201,11 @@ impl Marks {
     fn is_valid(
         &self,
         devices: &[&mut dyn Flash],
-        id: &PageHash,
         mark: Mark,
         offset: u32,
         buffer: &mut Buffer<'_>,
     ) -> Result<bool, Error> {
-        match self.check_unit(&*devices[self.device], id, mark, offset, buffer.data()) {
+        match self.check_unit(&*devices[self.device], mark, offset, buffer.data()) {
             Err(Error::Ecc) => Ok(false),
             result => result,
         }
@@ -201,7 +214,6 @@ impl Marks {
     fn check_unit(
         &self,
         flash: &dyn Flash,
-        id: &PageHash,
         mark: Mark,
         offset: u32,
         buf: &mut [u8],
@@ -211,104 +223,141 @@ impl Marks {
         if header[0] != mark as u8 {
             return Ok(false);
         }
+        let mut is_zero = header[1..HASH].iter().all(|&byte| byte == 0);
         let mut hasher = Hasher::new();
-        hasher.update(id);
         hasher.update(&header[..HASH]);
         let mut done = MARK_SIZE;
         while done < self.unit_size {
             let len = buf.len().min((self.unit_size - done) as usize);
             flash.read_unstable(offset + done, &mut buf[..len])?;
+            is_zero &= buf[..len].iter().all(|&byte| byte == 0);
             hasher.update(&buf[..len]);
             done += len as u32;
         }
-        Ok(hasher.finish() == header[HASH..])
+        Ok(is_zero && hasher.finish() == header[HASH..])
+    }
+
+    /// Whether anything at all is in the place of a mark, once the marks were
+    /// erased. That shows that a write of it had started, and so that what
+    /// comes before the mark is complete, even if the mark itself is not valid.
+    pub(crate) fn has_begun(
+        &self,
+        devices: &[&mut dyn Flash],
+        mark: Mark,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        let flash = &*devices[self.device];
+        for copy in 0..self.copies(mark) {
+            let offset = self.unit(mark, copy);
+            if !blank::is_blank(flash, offset, self.unit_size, buffer.data())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Write a mark, and return once it is stable.
     ///
-    /// On paged flash, this replaces the mark that the page had. On sectored
+    /// On paged flash, this replaces the mark that each page had. On sectored
     /// flash it writes each unit that is not valid. If the write of one was
     /// interrupted, that repeats it. One that is valid is left alone, as the
     /// device may not allow it to be written again.
     pub(crate) fn write(
         &self,
         devices: &mut [&mut dyn Flash],
-        id: &PageHash,
         mark: Mark,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        if !self.sectored {
-            return self.replace_page(devices, id, mark, buffer);
-        }
-        for copy in 0..SECTORED_COPIES {
+        for copy in 0..self.copies(mark) {
             let offset = self.unit(mark, copy);
-            if !self.is_valid(devices, id, mark, offset, buffer)? {
-                self.write_unit(devices, id, mark, offset, buffer)?;
+            if !self.sectored {
+                self.replace_page(devices, mark, offset, buffer)?;
+            } else if !self.is_valid(devices, mark, offset, buffer)? {
+                self.write_unit(devices, mark, offset, buffer)?;
             }
         }
         Ok(())
     }
 
-    /// Write any unit that a mark lacks, before it is relied on.
+    /// Write any unit that a mark lacks, before it is relied on. The mark must have
+    /// been found.
     ///
-    /// On paged flash this does nothing. To write the mark again there would
-    /// put it at risk.
+    /// On paged flash, only "finished" can lack one, and which one matters. If it is
+    /// the second, the first may have been interrupted, and only look valid. It is
+    /// then written again before the second is, as what that replaces still shows
+    /// that the upgrade had got this far. If it is only the first, cleaning up has
+    /// started, and both are left alone.
     pub(crate) fn complete(
         &self,
         devices: &mut [&mut dyn Flash],
-        id: &PageHash,
         mark: Mark,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        if self.sectored {
-            self.write(devices, id, mark, buffer)?;
+        let last = self.unit(mark, self.copies(mark) - 1);
+        if self.sectored || !self.is_valid(devices, mark, last, buffer)? {
+            return self.write(devices, mark, buffer);
         }
         Ok(())
     }
 
-    /// Before the marks are erased, write "closed" if they share a sector with
-    /// the table. The upgrade must be over, if it was ever requested.
+    /// Write "closed" if the marks share a sector with each other, before they
+    /// are erased. The upgrade must be over, if it was ever requested.
     ///
     /// This does nothing unless every unit of "finished" is valid. If one is
     /// not, then either the upgrade was never requested, or the erase of the
     /// marks had started. That shows that "closed" is complete, and to write
-    /// it again would put it at risk.
+    /// it again would put it at risk. If "closed" is valid, "requested" has to be
+    /// as well, for the same reason. It may never have been completely valid, but
+    /// if "closed" is not valid either, the erase cannot have started.
     pub(crate) fn close(
         &self,
         devices: &mut [&mut dyn Flash],
-        id: &PageHash,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
         if !self.sectored {
             return Ok(());
         }
-        for copy in 0..SECTORED_COPIES {
-            let offset = self.unit(Mark::Finished, copy);
-            if !self.is_valid(devices, id, Mark::Finished, offset, buffer)? {
-                return Ok(());
-            }
+        if !self.has_every_unit(devices, Mark::Finished, buffer)? {
+            return Ok(());
         }
-        self.replace_page(devices, id, Mark::Closed, buffer)
+        if self.is_valid(devices, Mark::Closed, self.first_page, buffer)?
+            && !self.has_every_unit(devices, Mark::Requested, buffer)?
+        {
+            return Ok(());
+        }
+        self.replace_page(devices, Mark::Closed, self.first_page, buffer)
     }
 
-    /// Erase the page that a mark is in, and write it. On memory that needs no
+    fn has_every_unit(
+        &self,
+        devices: &[&mut dyn Flash],
+        mark: Mark,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        for copy in 0..self.copies(mark) {
+            if !self.is_valid(devices, mark, self.unit(mark, copy), buffer)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Erase the page at `offset`, and write a mark there. On memory that needs no
     /// erase, the write replaces what was there.
     fn replace_page(
         &self,
         devices: &mut [&mut dyn Flash],
-        id: &PageHash,
         mark: Mark,
+        offset: u32,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        let offset = self.unit(mark, 0);
         devices[self.device].erase(offset, self.page_size)?;
-        self.write_unit(devices, id, mark, offset, buffer)
+        self.write_unit(devices, mark, offset, buffer)
     }
 
     fn write_unit(
         &self,
         devices: &mut [&mut dyn Flash],
-        id: &PageHash,
         mark: Mark,
         offset: u32,
         buffer: &mut Buffer<'_>,
@@ -320,7 +369,6 @@ impl Marks {
         let mut header = [0; MARK_SIZE as usize];
         header[0] = mark as u8;
         let mut hasher = Hasher::new();
-        hasher.update(id);
         hasher.update(&header[..HASH]);
         let mut left = (self.unit_size - MARK_SIZE) as usize;
         while left > 0 {
@@ -344,25 +392,48 @@ impl Marks {
         Ok(())
     }
 
-    /// Erase the table, and then the marks. The upgrade must be over, and
-    /// "closed" written if it is needed.
+    /// Erase the table and the marks. `is_over` is whether the marks show that an
+    /// upgrade has finished. If not, one must never have been requested, or the
+    /// request must not have completed. "Closed" has to be there by now, if it is
+    /// needed.
+    ///
+    /// Marks that are left must not be misunderstood while others are erased, so
+    /// the order matters. `docs/swap.md` has the reasons.
     pub(crate) fn erase_all(
         &self,
         devices: &mut [&mut dyn Flash],
+        is_over: bool,
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        let flash = &mut *devices[self.device];
-        let (page_size, buf) = (self.page_size, buffer.data());
+        let page_size = self.page_size;
         if self.sectored {
-            // The table may start within a page. Slots start on a page.
-            let start = self.table - self.table % page_size;
-            // "Closed" stays, until the next image is written over it. It is
-            // only valid with a table that no longer exists.
-            return blank::wipe(flash, start, self.end - start, buf);
+            let flash = &mut *devices[self.device];
+            // The table and the marks may each start within a page. Slots start
+            // on a page. "Closed" stays, until the next image is written over
+            // it.
+            let table = self.table - self.table % page_size;
+            let marks = self.start - self.start % page_size;
+            blank::wipe(flash, marks, self.end - marks, buffer.data())?;
+            if table < marks {
+                blank::wipe(flash, table, marks - table, buffer.data())?;
+            }
+            return Ok(());
         }
-        blank::wipe(flash, self.table, self.start - self.table, buf)?;
-        for mark in [Mark::Requested, Mark::Started] {
-            blank::wipe(flash, self.unit(mark, 0), page_size, buf)?;
+
+        let table = (self.table, self.start - self.table);
+        let page = |mark| (self.unit(mark, 0), page_size);
+        // "Requested" may have been interrupted, and could still count later, so the
+        // page with that goes first. After an upgrade, both pages have "finished",
+        // and the other one stays until nothing else is left. That may have been
+        // interrupted too, and could read as the mark that it replaced.
+        let order = if is_over {
+            self.replace_page(devices, Mark::Finished, page(Mark::Started).0, buffer)?;
+            [page(Mark::Requested), table, page(Mark::Started)]
+        } else {
+            [page(Mark::Requested), page(Mark::Started), table]
+        };
+        for (offset, size) in order {
+            blank::wipe(&mut *devices[self.device], offset, size, buffer.data())?;
         }
         Ok(())
     }
@@ -385,9 +456,6 @@ mod tests {
     use super::*;
     use crate::layout::Slot;
     use crate::test_flash::{SIZE, TestFlash};
-
-    const ID: PageHash = [1, 2, 3, 4, 5, 6, 7, 8];
-    const OTHER_ID: PageHash = [1, 2, 3, 4, 5, 6, 7, 9];
 
     const ALL: [Mark; 7] = [
         Mark::Requested,
@@ -438,12 +506,12 @@ mod tests {
         }
 
         fn write(&mut self, mark: Mark) {
-            self.run(|marks, devices, buffer| marks.write(devices, &ID, mark, buffer))
+            self.run(|marks, devices, buffer| marks.write(devices, mark, buffer))
                 .unwrap();
         }
 
-        fn find(&mut self, id: &PageHash) -> Found {
-            self.run(|marks, devices, buffer| marks.find(devices, id, buffer))
+        fn find(&mut self) -> Found {
+            self.run(|marks, devices, buffer| marks.find(devices, buffer))
                 .unwrap()
         }
     }
@@ -464,7 +532,8 @@ mod tests {
     fn setups() -> [(TestFlash, [&'static [usize]; 7], usize); 4] {
         // Pages A and B are the last two.
         let (a, b): (&[usize], &[usize]) = (&[SIZE - 128], &[SIZE - 64]);
-        let paged = [b, a, a, a, b, b];
+        let both: &[usize] = &[SIZE - 64, SIZE - 128];
+        let paged = [b, a, a, a, b, both];
         let paged = |closed| {
             let [requested, started, testing, confirmed, revert, finished] = paged;
             [
@@ -514,7 +583,7 @@ mod tests {
                 if mark == Mark::Closed {
                     setup.write(Mark::Finished);
                     setup
-                        .run(|marks, devices, buffer| marks.close(devices, &ID, buffer))
+                        .run(|marks, devices, buffer| marks.close(devices, buffer))
                         .unwrap();
                 } else {
                     setup.write(mark);
@@ -524,7 +593,6 @@ mod tests {
                 let expected = &mut expected[..unit_size];
                 expected[0] = state;
                 let mut hasher = Hasher::new();
-                hasher.update(&ID);
                 hasher.update(&expected[..8]);
                 hasher.update(&expected[16..]);
                 expected[8..16].copy_from_slice(&hasher.finish());
@@ -532,9 +600,7 @@ mod tests {
                     let found = &setup.upgrade.data[place..place + unit_size];
                     assert_eq!(found, expected, "{mark:?}");
                 }
-                assert!(setup.find(&ID).has(mark));
-                // It does not count for any other upgrade.
-                assert!(setup.find(&OTHER_ID).is_empty());
+                assert!(setup.find().has(mark));
             }
         }
     }
@@ -557,15 +623,43 @@ mod tests {
                     for bit in 0..8 {
                         unit[at] ^= 1 << bit;
                         setup.upgrade.data[places[0]..][..unit_size].copy_from_slice(unit);
-                        assert!(setup.find(&ID).is_empty(), "{mark:?}, {at}");
+                        assert!(setup.find().is_empty(), "{mark:?}, {at}");
                         unit[at] ^= 1 << bit;
                     }
                 }
                 for place in (0..SIZE).step_by(unit_size) {
                     setup.upgrade.data = blank;
                     setup.upgrade.data[place..][..unit_size].copy_from_slice(unit);
-                    let found = !setup.find(&ID).is_empty();
+                    let found = !setup.find().is_empty();
                     assert_eq!(found, places.contains(&place), "{mark:?} at {place}");
+                }
+            }
+        }
+    }
+
+    /// Whatever is reserved has to be zero, even if the hash matches.
+    #[test]
+    fn rejects_what_uses_reserved_space() {
+        for (flash, places, unit_size) in setups() {
+            let blank = Setup::new(flash.clone()).upgrade.data;
+            for (mark, places) in ALL.into_iter().zip(places) {
+                let Some(&place) = places.first() else {
+                    continue;
+                };
+                for at in (1..8).chain(16..unit_size) {
+                    for value in [0, 1, 0x80, 0xff] {
+                        let mut setup = Setup::new(flash.clone());
+                        setup.upgrade.data = blank;
+                        let unit = &mut setup.upgrade.data[place..][..unit_size];
+                        unit.fill(0);
+                        unit[0] = mark as u8;
+                        unit[at] = value;
+                        let mut hasher = Hasher::new();
+                        hasher.update(&unit[..8]);
+                        hasher.update(&unit[16..]);
+                        unit[8..16].copy_from_slice(&hasher.finish());
+                        assert_eq!(setup.find().has(mark), value == 0, "{mark:?}, {at}");
+                    }
                 }
             }
         }
@@ -585,23 +679,33 @@ mod tests {
             let changes = setup.upgrade.changes;
             setup.upgrade.data[at] ^= 1;
             setup
-                .run(|marks, devices, buffer| marks.complete(devices, &ID, Mark::Finished, buffer))
+                .run(|marks, devices, buffer| marks.complete(devices, Mark::Finished, buffer))
                 .unwrap();
             assert_eq!(setup.upgrade.changes, changes + 1);
             assert_eq!(setup.upgrade.data, before);
         }
 
-        // On paged flash, that would put the mark at risk.
+        // On paged flash, the same goes for the pages.
         let mut setup = Setup::new(TestFlash::new(64, 64));
-        setup
-            .run(|marks, devices, buffer| marks.complete(devices, &ID, Mark::Finished, buffer))
-            .unwrap();
-        assert_eq!(setup.upgrade.changes, 0);
+        setup.write(Mark::Finished);
+        let before = setup.upgrade.data;
+        for (at, changes) in [(0, 0), (SIZE - 128, 4), (SIZE - 64, 0)] {
+            setup.upgrade.data = before;
+            setup.upgrade.data[at] ^= 1;
+            let damaged = setup.upgrade.data;
+            let start = setup.upgrade.changes;
+            setup
+                .run(|marks, devices, buffer| marks.complete(devices, Mark::Finished, buffer))
+                .unwrap();
+            assert_eq!(setup.upgrade.changes, start + changes, "{at}");
+            let expected = if changes == 0 { damaged } else { before };
+            assert_eq!(setup.upgrade.data, expected, "{at}");
+        }
     }
 
-    /// Every combination of marks, with a valid table, can be forged: each unit
-    /// may be blank, valid, or have something else in it. There is always a
-    /// good image to start. The flash panics if it is accessed outside the
+    /// Every combination of marks can be forged, with or without a valid table:
+    /// each unit may be blank, valid, or have something else in it. There is
+    /// always a good image to start. The flash panics if it is accessed outside the
     /// slots, which fill the devices.
     #[cfg(feature = "front-end-test")]
     #[test]
@@ -610,7 +714,7 @@ mod tests {
         use crate::boot::boot;
         use crate::digest::{Digest, DigestHasher};
         use crate::front_end::TrustAnchor;
-        use crate::table::{self, Table};
+        use crate::table;
 
         let mut results = [0; 3];
         for (flash, places, unit_size) in setups() {
@@ -634,10 +738,7 @@ mod tests {
             setup.with_layout(|devices, layout, buffer| {
                 table::write(devices, layout, 2, buffer).unwrap();
             });
-            let id = setup.with_layout(|devices, layout, buffer| {
-                Table::open(devices, layout, buffer).unwrap().id()
-            });
-            let start = (setup.primary.clone(), setup.upgrade.data);
+            let start = (setup.primary.clone(), [blank, setup.upgrade.data]);
 
             // What to put in one place: each valid mark, and then garbage.
             let sectored = !places[6].is_empty();
@@ -652,7 +753,7 @@ mod tests {
                     setup.upgrade.data = blank;
                     setup
                         .run(|marks, devices, buffer| {
-                            marks.write_unit(devices, &id, mark, place as u32, buffer)
+                            marks.write_unit(devices, mark, place as u32, buffer)
                         })
                         .unwrap();
                     unit[..unit_size].copy_from_slice(&setup.upgrade.data[place..][..unit_size]);
@@ -661,8 +762,9 @@ mod tests {
 
             // Each digit of the number says what one mark, or one page, has.
             let count: usize = if sectored { 5usize.pow(6) * 2 } else { 9 * 9 };
-            for number in 0..count {
-                (setup.primary, setup.upgrade.data) = start.clone();
+            for (number, table) in (0..count).flat_map(|number| [(number, 0), (number, 1)]) {
+                setup.primary = start.0.clone();
+                setup.upgrade.data = start.1[table];
                 let mut put = |place: usize, unit: usize| {
                     setup.upgrade.data[place..][..unit_size]
                         .copy_from_slice(&units[unit][..unit_size]);
@@ -703,7 +805,7 @@ mod tests {
                         }),
                         1 => application::confirm(devices, layout, buffer),
                         2 => application::clean_up(devices, layout, buffer),
-                        _ => application::request(devices, layout, 2, buffer),
+                        _ => application::request(devices, layout, buffer),
                     });
                     // Nothing in the marks can make a boot or a confirmation
                     // fail.
@@ -716,7 +818,7 @@ mod tests {
                         Ok(()) => results[0] += 1,
                         Err(Error::UpgradeInProgress) if operation == 3 => results[1] += 1,
                         Err(error) => {
-                            assert_eq!(Some(error), allowed, "{number}, {operation}");
+                            assert_eq!(Some(error), allowed, "{number}, {table}, {operation}");
                             results[2] += 1;
                         }
                     }

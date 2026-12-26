@@ -17,9 +17,10 @@ only for tests. `PLAN.md` has the order of the work.
 - `docs/power-loss.md`: what recovery may assume about flash after a reset.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
-  state marks. Read together with `docs/power-loss.md`. The swap is ahead
-  of the code here: the design has the bootloader make the first copy and
-  the hash table, and the code has the application do it.
+  state marks. Read together with `docs/power-loss.md`. The C is behind
+  here: the design and the Rust have the bootloader make the first copy and
+  the hash table, and the C has the application do it. Tests of whole
+  upgrades skip the C until `C_UPGRADES` in `sim/build.rs` is set.
 - `docs/security.md`: what must hold if the upgrade slot is tampered with.
   Read before working on anything that reads it, or that starts an image.
 - `docs/commands.md`: the loader runs SUIT commands for both image formats.
@@ -48,8 +49,8 @@ only for tests. `PLAN.md` has the order of the work.
   change anything in it. After cloning, run `git submodule update --init`.
 
 A build has only one image format, so the tests take three commands. The
-first uses the front end for tests, and takes about 85 seconds. The second
-uses signed MCUboot images, and takes about 15. The third has no image
+first uses the front end for tests, and takes about 45 seconds. The second
+uses signed MCUboot images, and takes about 10. The third has no image
 format, and checks that nothing is started.
 
 ```

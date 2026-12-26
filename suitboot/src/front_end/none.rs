@@ -44,6 +44,10 @@ impl FrontEnd {
         }
     }
 
+    pub(crate) fn size(&self) -> u32 {
+        0
+    }
+
     pub(crate) fn commands(&self, _sequence: Sequence) -> Commands {
         Commands
     }

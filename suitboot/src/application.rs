@@ -13,17 +13,17 @@
 //! step, even if everything looks complete. Something that was interrupted can
 //! read correctly now and not later, and cleaning up is what makes it stable.
 //!
-//! None of these authenticates an image.
+//! None of these authenticates an image, or reads the one in the primary slot. An
+//! application may not be able to.
 
 use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::layout::Layout;
-use crate::marks::{Mark, Marks};
+use crate::marks::Mark;
+use crate::operations::first_copy;
 use crate::pages::Pages;
-use crate::swap::save_last_page;
-use crate::table;
 use crate::upgrade::Upgrade;
 
 /// Erase what the last upgrade left, to prepare the upgrade slot for another
@@ -46,28 +46,26 @@ pub fn clean_up(
     layout: &Layout,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    match Upgrade::open(devices, layout, buffer) {
-        Ok(upgrade) if upgrade.is_under_way() => return Err(Error::UpgradeInProgress),
-        Ok(upgrade) => upgrade.close(devices, buffer)?,
-        Err(Error::InvalidTable) => (),
-        Err(error) => return Err(error),
+    let upgrade = Upgrade::open(devices, layout, buffer)?;
+    if upgrade.is_under_way() {
+        return Err(Error::UpgradeInProgress);
     }
-    Marks::new(layout)?.erase_all(devices, buffer)
+    // The bootloader did this, unless the device failed.
+    upgrade.settle(devices, buffer)?;
+    upgrade.close(devices, buffer)?;
+    upgrade.erase_all(devices, buffer)
 }
 
 /// Ask for the image in the upgrade slot to be installed at the next boot.
 ///
-/// The running image is in the primary slot, and the new one is at the start
-/// of the upgrade slot. `count` is the number of pages in the larger one.
+/// The new image is at the start of the upgrade slot. The bootloader finds out
+/// from the image itself how large it is, and refuses it if it does not fit.
 ///
-/// If `count` is every page before the trailer, the last of them can only be
-/// used up to [`Trailer::image_end`](crate::trailer::Trailer::image_end). The
-/// rest of it has to be erased, even if the new image is shorter and does not
-/// reach that page. This fails with [`Error::NotErased`] if it is not.
-///
-/// This first copies the last page of the old image to the page after those of
-/// the new one, where the swap would put it. It fails with
-/// [`Error::PageMismatch`] if that page reads differently while it is copied.
+/// If the largest image shares a page with the trailer, the last page that a new
+/// image can use is only usable up to
+/// [`Trailer::image_end`](crate::trailer::Trailer::image_end). The rest of it has
+/// to be erased, even if the new image is shorter and does not reach that page.
+/// This fails with [`Error::NotErased`] if it is not.
 ///
 /// [`clean_up`] has to have completed since the last upgrade, or since an
 /// earlier request that did not succeed, and the new image has to have been
@@ -76,34 +74,28 @@ pub fn clean_up(
 /// point before this succeeds, start again from [`clean_up`].
 ///
 /// If an upgrade is already under way, this fails with
-/// [`Error::UpgradeInProgress`]. It changes nothing in either case, or if it
-/// fails with [`Error::PageCount`].
+/// [`Error::UpgradeInProgress`]. It changes nothing in either case.
 pub fn request(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,
-    count: u32,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    match Upgrade::open(devices, layout, buffer) {
-        Ok(upgrade) if upgrade.is_under_way() => return Err(Error::UpgradeInProgress),
-        Ok(_) | Err(Error::InvalidTable) => (),
-        Err(error) => return Err(error),
-    }
-    Marks::new(layout)?.check_erased(devices, buffer)?;
-
-    let pages = Pages::from_layout(devices, layout)?;
-    if count == 0 || count > pages.largest_count() {
-        return Err(Error::PageCount);
-    }
-    let rest = pages.rest_of_last(count);
-    let flash = &*devices[rest.device()];
-    blank::check(flash, rest.offset(), rest.len(), buffer.data())?;
-
-    // The request shows that this is complete, so it has to come first.
-    save_last_page(devices, &pages, count, buffer)?;
-    table::write(devices, layout, count, buffer)?;
-    // This also checks what was written, before it is used.
     let upgrade = Upgrade::open(devices, layout, buffer)?;
+    if upgrade.is_under_way() {
+        return Err(Error::UpgradeInProgress);
+    }
+    upgrade.check_erased(devices, buffer)?;
+
+    // The bootloader needs what the largest images could use of the pages before
+    // that to be blank as well.
+    let pages = Pages::from_layout(devices, layout)?;
+    let (_, copy) = first_copy(&pages, pages.largest_count());
+    if pages.is_shared(&copy) {
+        for page in [copy, pages.rest_of_last(pages.largest_count())] {
+            let flash = &*devices[page.device()];
+            blank::check(flash, page.offset(), page.len(), buffer.data())?;
+        }
+    }
     upgrade.write(devices, Mark::Requested, buffer)
 }
 
@@ -117,10 +109,7 @@ pub fn confirm(
     layout: &Layout,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    let upgrade = match Upgrade::open(devices, layout, buffer) {
-        Err(Error::InvalidTable) => return Ok(()),
-        result => result?,
-    };
+    let upgrade = Upgrade::open(devices, layout, buffer)?;
     if upgrade.is_over() || !upgrade.has(Mark::Testing) {
         return Ok(());
     }

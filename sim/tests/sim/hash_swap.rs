@@ -73,7 +73,7 @@ impl Room {
 }
 
 /// Copy the last page of the old image to the end of the upgrade slot, for
-/// images of `count` pages. A request does this, and a swap relies on it.
+/// images of `count` pages. This is part of preparing a swap, which relies on it.
 pub fn save_last_page(machine: &mut Machine, room: Room, count: u32) {
     let slots = *machine.config().slots();
     let page_size = machine.config().page_size();

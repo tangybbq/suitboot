@@ -12,7 +12,7 @@ use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
 use crate::{part, seeds};
 
-on_both_in_parts! {
+upgrade_on_both_in_parts! {
     an_upgrade_can_be_confirmed,
     an_upgrade_can_be_reverted,
     an_upgrade_can_follow_another,
@@ -128,10 +128,8 @@ impl Setup {
         self.code
             .clean_up(&mut machine.devices(), &slots, &mut buffer)?;
         download(machine, self.room, image)?;
-        // Either image may be the larger, and the first is as large as any.
-        let count = self.room.pages(machine.config()) as u32;
         self.code
-            .request(&mut machine.devices(), &slots, count, &mut buffer)
+            .request(&mut machine.devices(), &slots, &mut buffer)
     }
 
     /// Boot, and run whatever image is in the primary slot, until `run` says

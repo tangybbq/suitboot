@@ -22,12 +22,16 @@ use crate::upgrades::download;
 
 on_both! {
     nothing_is_done_without_an_upgrade,
+}
+
+upgrade_on_both! {
     a_request_needs_a_clean_slot,
-    marks_only_count_with_their_own_table,
+    marks_with_another_table_do_no_harm,
+    marks_without_a_table_are_given_up,
     a_revert_that_has_begun_goes_on,
 }
 
-on_both_in_parts! {
+upgrade_on_both_in_parts! {
     a_damaged_byte_is_not_misunderstood,
     a_trailer_from_another_point_does_no_harm,
 }
@@ -125,7 +129,7 @@ impl Snapshots {
             let before = snapshots.trailer(&machine);
             for (action, during, after) in start.into_iter().chain(end) {
                 snapshots.follow(&mut machine, action, during, after);
-                if matches!(action, Action::Request) {
+                if snapshots.table_len == 0 && action == Action::Boot {
                     let after = snapshots.trailer(&machine);
                     snapshots.table_len = snapshots.find_table(&before, &after);
                 }
@@ -147,7 +151,7 @@ impl Snapshots {
     ) -> Result<(), Error> {
         let buffer = &mut vec![0; self.room.buffer as usize];
         match action {
-            Action::Request => self.code.request(devices, slots, self.count, buffer),
+            Action::Request => self.code.request(devices, slots, buffer),
             Action::Boot => {
                 let start = self.code.boot(devices, slots, &self.anchors, buffer)?;
                 self.start.replace(Some(start));
@@ -219,7 +223,7 @@ impl Snapshots {
     }
 
     /// How much of the trailer the table takes, given what was there before
-    /// and after the request.
+    /// the request, and after the install.
     fn find_table(&self, before: &[u8], after: &[u8]) -> u32 {
         // Another table has the same size, and there are no marks with it.
         let table = self.table_for(&self.new);
@@ -379,6 +383,72 @@ impl Flash for Damaged<'_> {
     }
 }
 
+/// A device that refuses a write over something else, as a real one may do. The
+/// simulator would report it instead.
+///
+/// The bootloader cannot tell a write that was interrupted from something that was
+/// forged, so it tries to repeat it. This is only for tests of that. In any other,
+/// it would hide a mistake.
+struct Refusing<'a>(&'a mut dyn Flash);
+
+impl Flash for Refusing<'_> {
+    fn size(&self) -> u32 {
+        self.0.size()
+    }
+
+    fn erase_size(&self) -> u32 {
+        self.0.erase_size()
+    }
+
+    fn write_size(&self) -> u32 {
+        self.0.write_size()
+    }
+
+    fn erased_value(&self) -> Option<u8> {
+        self.0.erased_value()
+    }
+
+    fn has_ecc(&self) -> bool {
+        self.0.has_ecc()
+    }
+
+    fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.0.read(offset, buf)
+    }
+
+    fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.0.read_unstable(offset, buf)
+    }
+
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
+        if let Some(erased) = self.0.erased_value() {
+            let mut found = vec![0; data.len()];
+            self.0.read_unstable(offset, &mut found)?;
+            let unit = self.0.write_size() as usize;
+            for (found, data) in found.chunks(unit).zip(data.chunks(unit)) {
+                if found != data && found.iter().any(|&byte| byte != erased) {
+                    return Err(Error::Device);
+                }
+            }
+        }
+        self.0.write(offset, data)
+    }
+
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
+        self.0.erase(offset, len)
+    }
+}
+
+/// Run code on devices that refuse to write over something else.
+pub fn refusing<R>(machine: &mut Machine, code: impl FnOnce(&mut [&mut dyn Flash]) -> R) -> R {
+    let mut refusing: Vec<_> = machine.devices().into_iter().map(Refusing).collect();
+    let mut devices: Vec<_> = refusing
+        .iter_mut()
+        .map(|flash| flash as &mut dyn Flash)
+        .collect();
+    code(&mut devices)
+}
+
 fn configs() -> Vec<Config> {
     let mut configs = tiny();
     configs.extend([Config::tiny_shared(1), Config::tiny_shared_pair(1)]);
@@ -389,8 +459,8 @@ fn configs() -> Vec<Config> {
 /// the other marks support. There is always a whole image, a confirmed one is
 /// not reverted, and a reverted one does not come back.
 ///
-/// Damage to the table means that there is no upgrade. That cannot be
-/// recovered from during a swap, but at any other time it changes nothing.
+/// Damage to the table means that nothing more can be swapped. That cannot be
+/// recovered from during a swap, but at any other time the image stays.
 fn a_damaged_byte_is_not_misunderstood(code: Code, index: usize) {
     let (mut marks, mut tables) = (0, 0);
     for (number, config) in part(configs().iter().enumerate(), index) {
@@ -435,8 +505,8 @@ fn a_damaged_byte_is_not_misunderstood(code: Code, index: usize) {
                     let found = snapshots.found(&machine);
                     assert!(found.is_some(), "a broken image: {}", what());
                     if in_table && damage.present.get() {
+                        // The table cannot be used, or not be written.
                         assert_eq!(found, before, "{}", what());
-                        assert_eq!(machine.board().points(), 0, "{}", what());
                         tables += 1;
                         break;
                     }
@@ -473,8 +543,11 @@ fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
                     }
                     for _ in 0..2 {
                         let is_whole = snapshots.found(&machine).is_some();
-                        let result =
-                            machine.run(None, |machine| snapshots.act(machine, Action::Boot));
+                        let result = machine.run(None, |machine| {
+                            refusing(machine, |devices| {
+                                snapshots.act_on(devices, Action::Boot, slots)
+                            })
+                        });
                         let what = || format!("{} on {}: {config}", other.name, snapshot.name);
                         match result {
                             Ok(Ok(())) => {
@@ -509,11 +582,13 @@ fn a_revert_that_has_begun_goes_on(code: Code) {
             snapshots.found(&machine)
         };
 
-        // This writes two marks, which take as long as each other, so the first
-        // half of it is only the confirmation.
+        // This writes "confirmed" and then "finished", which is on both pages if the
+        // marks have pages of their own. Each takes as long, so the first part of it
+        // is only the confirmation.
+        let marks = if is_sectored(&config) { 2 } else { 3 };
         let confirm = snapshots.during(Action::Confirm, 0);
         let before = &confirm[0].upgrade;
-        let confirmed = &confirm[(confirm.len() - 2) / 2];
+        let confirmed = &confirm[(confirm.len() - 2) / marks];
         assert_eq!(boot(confirmed), Some(Expected::New));
 
         // The first two boots are installs, and this is the revert. Once the
@@ -542,10 +617,11 @@ fn a_revert_that_has_begun_goes_on(code: Code) {
     assert!(count > 0);
 }
 
-/// If the table is replaced by one for another image, the marks that are left
-/// mean nothing, whatever they are. There is then an upgrade that was not
-/// requested.
-fn marks_only_count_with_their_own_table(code: Code) {
+/// The marks do not say which table they are for, so if it is replaced by one for
+/// another image, they still count. The table is then found to be wrong, unless
+/// no swap is needed, or the table can still be made again.
+fn marks_with_another_table_do_no_harm(code: Code) {
+    let (mut kept, mut installed, mut nothing) = (0, 0, 0);
     for config in configs() {
         let snapshots = Snapshots::new(code, &config);
         let slot = config.slots().upgrade();
@@ -558,24 +634,95 @@ fn marks_only_count_with_their_own_table(code: Code) {
         for snapshot in &snapshots.list {
             snapshots.restore(&mut machine, snapshot);
             machine.load_bytes(slot, trailer, table);
-            let is_whole = snapshots.found(&machine).is_some();
-            let result = machine.run(None, |machine| {
-                let result = snapshots.act(machine, Action::Boot);
-                let expected = if is_whole {
-                    Ok(())
-                } else {
-                    Err(Error::NotAuthenticated)
-                };
-                assert_eq!(result, expected);
-                snapshots.act(machine, Action::Confirm)
-            });
-            assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
-            assert_eq!(machine.board().points(), 0, "{}: {config}", snapshot.name);
+            let before = snapshots.found(&machine);
+            let what = || format!("{}: {config}", snapshot.name);
+            let result = machine.run(None, |machine| snapshots.act(machine, Action::Boot));
+            if before.is_none() {
+                assert_eq!(result, Ok(Err(Error::NotAuthenticated)), "{}", what());
+                assert_eq!(machine.board().points(), 0, "{}", what());
+                nothing += 1;
+                continue;
+            }
+            assert_eq!(result, Ok(Ok(())), "{}", what());
+            snapshots.check_start(&machine).unwrap();
+            if snapshots.found(&machine) != before {
+                // It had only been requested.
+                assert_eq!(snapshots.found(&machine), Some(Expected::New), "{}", what());
+                assert_eq!(snapshot.expected, Expected::Either, "{}", what());
+                assert!(!is_sectored(&config), "{}", what());
+                installed += 1;
+                continue;
+            }
             // It does not stop another upgrade either.
             let result = machine.run(None, |machine| snapshots.act(machine, Action::CleanUp));
-            assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
+            assert_eq!(result, Ok(Ok(())), "{}", what());
+            kept += 1;
         }
     }
+    println!("{kept} kept, {installed} installed, {nothing} started nothing");
+    assert!(kept > 0 && installed > 0 && nothing > 0);
+}
+
+/// Losing power never leaves "started" or what comes after it without a table.
+/// If someone did that, the image that is there is started, and the upgrade is
+/// over. If there is none, nothing is written.
+fn marks_without_a_table_are_given_up(code: Code) {
+    let (mut given_up, mut nothing) = (0, 0);
+    for config in configs() {
+        let snapshots = Snapshots::new(code, &config);
+        let slots = config.slots();
+        let trailer = snapshots.room.trailer;
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let write_size = config.devices()[slots.upgrade().device()].write_size();
+        let len = snapshots.table_len.next_multiple_of(write_size);
+        let blank = vec![config.upgrade_blank_value(); len as usize];
+        let actions = [(Action::Boot, 0), (Action::Boot, 1), (Action::Boot, 2)];
+        for snapshot in actions
+            .into_iter()
+            .flat_map(|(action, nth)| snapshots.during(action, nth))
+        {
+            // Until the table is there, this could be a real request. Its last
+            // bytes are not written before the rest.
+            let at = trailer as usize..trailer as usize + blank.len();
+            let is_valid = code.check_table(
+                &mut {
+                    snapshots.restore(&mut machine, snapshot);
+                    machine.devices()
+                },
+                slots,
+                &mut vec![0; snapshots.room.buffer as usize],
+            );
+            let before = snapshots.found(&machine);
+            // Without "started", the table is just made again.
+            let is_marked = before != Some(Expected::Old)
+                || snapshot.upgrade[at.end..]
+                    != snapshots.during(Action::Boot, 0)[0].upgrade[at.end..];
+            if is_valid.is_err() || !is_marked {
+                continue;
+            }
+            machine.load_bytes(slots.upgrade(), trailer, &blank);
+            let what = || format!("{}: {config}", snapshot.name);
+            let result = machine.run(None, |machine| snapshots.act(machine, Action::Boot));
+            if before.is_none() {
+                assert_eq!(result, Ok(Err(Error::NotAuthenticated)), "{}", what());
+                assert_eq!(machine.board().points(), 0, "{}", what());
+                nothing += 1;
+                continue;
+            }
+            assert_eq!(result, Ok(Ok(())), "{}", what());
+            snapshots.check_start(&machine).unwrap();
+            assert_eq!(snapshots.found(&machine), before, "{}", what());
+            let result = machine.run(None, |machine| {
+                snapshots.act(machine, Action::Boot)?;
+                snapshots.act(machine, Action::CleanUp)
+            });
+            assert_eq!(result, Ok(Ok(())), "{}", what());
+            assert_eq!(snapshots.found(&machine), before, "{}", what());
+            given_up += 1;
+        }
+    }
+    println!("{given_up} given up, {nothing} started nothing");
+    assert!(given_up > 0 && nothing > 0);
 }
 
 /// Neither the bootloader nor a confirmation changes anything in slots that
@@ -623,16 +770,15 @@ fn a_request_needs_a_clean_slot(code: Code) {
     for config in Config::all() {
         let room = Room::new(code, &config);
         let slots = config.slots();
-        let most = room.pages(&config) as u32;
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         let old = Image::new(&config, 1, "a").truncated(room.image);
         let new = Image::new(&config, 1, "b").truncated(room.image);
         machine.load(slots.primary(), 0, &old);
 
         let buffer = &mut vec![0; room.buffer as usize];
-        let refused = |machine: &mut Machine, count, expected, buffer: &mut [u8]| {
+        let refused = |machine: &mut Machine, expected, buffer: &mut [u8]| {
             let result = machine.run(None, |machine| {
-                code.request(&mut machine.devices(), slots, count, buffer)
+                code.request(&mut machine.devices(), slots, buffer)
             });
             assert_eq!(result, Ok(Err(expected)), "{config}");
             assert_eq!(machine.board().points(), 0, "{config}");
@@ -641,17 +787,14 @@ fn a_request_needs_a_clean_slot(code: Code) {
         let write_size = config.devices()[slot.device()].write_size();
         let last = vec![0x5a; write_size as usize];
         machine.load_bytes(slot, slot.size() - write_size, &last);
-        refused(&mut machine, 1, Error::NotErased, buffer);
+        refused(&mut machine, Error::NotErased, buffer);
 
         for keep in [true, false] {
             let devices = &mut machine.devices();
             code.clean_up(devices, slots, buffer).unwrap();
             download(&mut machine, room, &new).unwrap();
-            for count in [0, most + 1, u32::MAX] {
-                refused(&mut machine, count, Error::PageCount, buffer);
-            }
             let devices = &mut machine.devices();
-            code.request(devices, slots, 1, buffer).unwrap();
+            code.request(devices, slots, buffer).unwrap();
             let anchors = [old.trust_anchor(), new.trust_anchor()];
             code.boot(devices, slots, &anchors, buffer).unwrap();
             if keep {
@@ -659,7 +802,7 @@ fn a_request_needs_a_clean_slot(code: Code) {
             } else {
                 code.boot(devices, slots, &anchors, buffer).unwrap();
             }
-            refused(&mut machine, 1, Error::NotErased, buffer);
+            refused(&mut machine, Error::NotErased, buffer);
             machine.load(slots.primary(), 0, &old);
         }
 
@@ -670,7 +813,7 @@ fn a_request_needs_a_clean_slot(code: Code) {
                 code.clean_up(&mut machine.devices(), slots, buffer)
             });
             assert_eq!(result, Ok(Err(Error::PowerLoss)));
-            refused(&mut machine, 1, Error::NotErased, buffer);
+            refused(&mut machine, Error::NotErased, buffer);
         }
     }
 }

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The copy of the last page of the old image that a request makes, and what
-//! cleaning up leaves for it.
-//!
-//! The bootloader never writes that page. It relies on the request to show that
-//! the copy is complete.
+//! What a request needs, and what cleaning up leaves for it.
 
 use sim::{Config, Image, Machine, Scenario, Search, Stats};
 use simflash::Unstable;
@@ -16,32 +12,33 @@ use crate::swap::tiny;
 use crate::upgrades::{download, most_losses};
 use crate::{part, seeds};
 
-on_both! {
+upgrade_on_both! {
     a_page_that_is_not_blank_is_not_written,
     a_wrong_read_is_not_requested,
     a_request_can_follow_cleaning_up_directly,
+    cleaning_up_erases_the_request_first,
 }
 
-on_both_in_parts! {
+upgrade_on_both_in_parts! {
     a_request_can_start_again,
     the_largest_sectors_survive_losses,
     cleaning_up_again_changes_nothing,
 }
 
 /// The images to use on one configuration.
-struct System {
-    code: Code,
-    config: Config,
-    room: Room,
-    old: Image,
-    new: Image,
+pub struct System {
+    pub code: Code,
+    pub config: Config,
+    pub room: Room,
+    pub old: Image,
+    pub new: Image,
     /// The number of pages in the larger one.
-    count: u32,
-    buffer: usize,
+    pub count: u32,
+    pub buffer: usize,
 }
 
 impl System {
-    fn new(code: Code, config: &Config, old: &str, new: &str) -> Self {
+    pub fn new(code: Code, config: &Config, old: &str, new: &str) -> Self {
         let room = Room::new(code, config);
         let image = |pages| Image::new(config, 1, pages).truncated(room.image);
         System {
@@ -57,13 +54,13 @@ impl System {
 
     /// Put the old image in the primary slot, with something else after it if
     /// it does not use all of its last page.
-    fn load(&self, machine: &mut Machine) {
+    pub fn load(&self, machine: &mut Machine) {
         let slot = self.config.slots().primary();
         machine.load_bytes(slot, 0, &vec![0x3c; slot.size() as usize]);
         machine.load(slot, 0, &self.old);
     }
 
-    fn boot(&self, machine: &mut Machine) -> Result<(), Error> {
+    pub fn boot(&self, machine: &mut Machine) -> Result<(), Error> {
         let images = [self.old.clone(), self.new.clone()];
         let anchors = images.each_ref().map(Image::trust_anchor);
         let buffer = &mut vec![0; self.buffer];
@@ -75,47 +72,32 @@ impl System {
         Ok(())
     }
 
-    fn clean_up(&self, machine: &mut Machine) -> Result<(), Error> {
+    pub fn clean_up(&self, machine: &mut Machine) -> Result<(), Error> {
         let buffer = &mut vec![0; self.buffer];
         let slots = self.config.slots();
         self.code.clean_up(&mut machine.devices(), slots, buffer)
     }
 
-    fn request(&self, machine: &mut Machine) -> Result<(), Error> {
+    pub fn request(&self, machine: &mut Machine) -> Result<(), Error> {
         let buffer = &mut vec![0; self.buffer];
         let slots = self.config.slots();
-        self.code
-            .request(&mut machine.devices(), slots, self.count, buffer)
+        self.code.request(&mut machine.devices(), slots, buffer)
     }
 
-    fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
+    pub fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
         let buffer = &mut vec![0; self.buffer];
         let slots = self.config.slots();
         self.code.confirm(&mut machine.devices(), slots, buffer)
     }
 
-    fn has(&self, machine: &Machine, image: &Image) -> bool {
+    pub fn has(&self, machine: &Machine, image: &Image) -> bool {
         let slot = self.config.slots().primary();
         machine.check_image(slot, 0, image).is_ok()
     }
 
-    /// Check that the last page of the old image has its copy, and that
-    /// everything before the trailer is stable.
-    fn check_copy(&self, machine: &Machine) {
-        let (page_size, slots) = (self.config.page_size(), self.config.slots());
-        let start = self.count * page_size;
-        let len = page_size.min(self.room.trailer - start);
-        let copy = machine.inspect(slots.upgrade(), start, len);
-        let page = machine.inspect(slots.primary(), start - page_size, len);
-        assert!(page.is_ok() && copy == page, "wrong copy: {}", self.config);
-        machine
-            .check_stable_in(slots.upgrade(), 0..self.room.trailer)
-            .unwrap();
-    }
-
     /// Ask for the new image until it is installed. Whatever happens to a
     /// request, the application starts again from cleaning up.
-    fn scenario(&self) -> Scenario<'_> {
+    pub fn scenario(&self) -> Scenario<'_> {
         Scenario::new(
             format!("{} asks for {} pages", self.code.name(), self.count),
             &self.config,
@@ -129,7 +111,6 @@ impl System {
                 self.clean_up(machine)?;
                 download(machine, self.room, &self.new)?;
                 self.request(machine)?;
-                self.check_copy(machine);
                 self.boot(machine)
             },
             |machine| {
@@ -163,8 +144,8 @@ const TWO_PAGES: [(&str, &str); 7] = [
     ("a", "bc"),
 ];
 
-/// Wherever a request is interrupted, including in the copy, the application
-/// can start again. Once one succeeds, the copy is there and stable.
+/// Wherever a request is interrupted, the application can start again. Once one
+/// succeeds, the bootloader goes on with it.
 fn a_request_can_start_again(code: Code, index: usize) {
     let mut total = Stats::default();
     let work = [(1, &ONE_PAGE[..]), (2, &TWO_PAGES)]
@@ -225,12 +206,18 @@ fn the_largest_sectors_survive_losses(code: Code, index: usize) {
 }
 
 /// The part of the last two pages that has to be blank, if there is one, is
-/// checked before anything is written. This is the place of the copy, and the
-/// end of a new image that is too long.
+/// checked before anything is written. This is where the bootloader puts the copy
+/// of the last page of the old image, and the end of a new image that is too
+/// long. It is checked whatever the size of the images.
 fn a_page_that_is_not_blank_is_not_written(code: Code) {
     for count in [1, 2] {
-        for config in [Config::tiny_shared(count), Config::tiny_shared_pair(count)] {
-            let images = [("a", "b"), ("ab", "cd")][count as usize - 1];
+        // The second of these for two pages does not reach the last one.
+        let images = [&[("a", "b")][..], &[("ab", "cd"), ("a", "c")]][count as usize - 1];
+        let configs = [Config::tiny_shared(count), Config::tiny_shared_pair(count)];
+        for (config, images) in configs
+            .iter()
+            .flat_map(|config| images.iter().map(move |images| (config.clone(), images)))
+        {
             let system = System::new(code, &config, images.0, images.1);
             let mut machine = Machine::new(&config, 1, Unstable::Varying);
             system.load(&mut machine);
@@ -247,13 +234,14 @@ fn a_page_that_is_not_blank_is_not_written(code: Code) {
             }
             let result = machine.run(None, |machine| system.request(machine));
             assert_eq!(result, Ok(Ok(())), "{config}");
-            system.check_copy(&machine);
+            let result = machine.run(None, |machine| system.boot(machine));
+            assert_eq!(result, Ok(Ok(())), "{config}");
+            assert!(system.has(&machine, &system.new));
         }
     }
 }
 
-/// Whichever read goes wrong, a request either fails, or the copy is right and
-/// both images are the ones that are there.
+/// Whichever read goes wrong, a request either fails, or the upgrade works.
 fn a_wrong_read_is_not_requested(code: Code) {
     let mut failures = 0;
     for config in configs(1) {
@@ -266,18 +254,17 @@ fn a_wrong_read_is_not_requested(code: Code) {
             let wrong = WrongRead::new(number, false);
             let result = wrong.run(&mut machine, |devices| {
                 let buffer = &mut vec![0; system.buffer];
-                code.request(devices, config.slots(), 1, buffer)
+                code.request(devices, config.slots(), buffer)
             });
             match result {
                 Ok(()) => {
-                    system.check_copy(&machine);
                     for image in [&system.new, &system.old] {
                         let result = machine.run(None, |machine| system.boot(machine));
                         assert_eq!(result, Ok(Ok(())), "read {number}: {config}");
                         assert!(system.has(&machine, image), "read {number}: {config}");
                     }
                 }
-                Err(Error::PageMismatch | Error::InvalidTable | Error::NotErased) => failures += 1,
+                Err(Error::NotErased) => failures += 1,
                 Err(error) => panic!("{error:?} from read {number}"),
             }
             if !wrong.has_happened() {
@@ -334,9 +321,9 @@ fn cleaning_up_again_changes_nothing(code: Code, index: usize) {
 }
 
 /// Nothing requires an image to be written after cleaning up. A request then
-/// asks for whatever is in the slot, which on sectored flash starts with
-/// "closed". That never counts as a mark for the new table, so the image that
-/// was running is there again once the upgrade is over.
+/// asks for whatever is in the slot. On sectored flash that starts with "closed",
+/// so there is nothing to do, and the application can still clean up. Whatever
+/// happens, the image that was running is there again in the end.
 fn a_request_can_follow_cleaning_up_directly(code: Code) {
     let mut closed = 0;
     for config in configs(1) {
@@ -352,12 +339,12 @@ fn a_request_can_follow_cleaning_up_directly(code: Code) {
                 confirmed(&system, &mut machine);
                 let _ = machine.run(Some(limit), |machine| system.clean_up(machine));
                 let result = machine.run(None, |machine| {
+                    // An interrupted "finished" may be gone, and this writes it.
+                    system.boot(machine)?;
                     for _ in 0..again {
                         system.clean_up(machine)?;
                     }
                     system.request(machine)?;
-                    // It is under way, so "closed" did not count.
-                    assert_eq!(system.clean_up(machine), Err(Error::UpgradeInProgress));
                     Ok(())
                 });
                 assert_eq!(result, Ok(Ok(())), "{limit}: {config}");
@@ -366,9 +353,84 @@ fn a_request_can_follow_cleaning_up_directly(code: Code) {
                     assert_eq!(result, Ok(Ok(())), "{limit}: {config}");
                 }
                 assert!(system.has(&machine, &system.new), "{limit}: {config}");
+                let result = machine.run(None, |machine| system.clean_up(machine));
+                assert_eq!(result, Ok(Ok(())), "{limit}: {config}");
                 closed += usize::from(is_sectored(&config));
             }
         }
     }
     assert!(closed > 0);
+}
+
+/// What an interrupted "requested" could still count for goes after it. If the
+/// upgrade is over, one mark that says so goes last. A search does not show this,
+/// as it takes several mistakes to need it.
+fn cleaning_up_erases_the_request_first(code: Code) {
+    for config in configs(1) {
+        let system = System::new(code, &config, "a", "b");
+        let slot = config.slots().upgrade();
+        let page_size = config.page_size();
+        let size = slot.size();
+        // The marks and the table can share all of their pages, or have several.
+        let order = |is_over: bool| {
+            let table = (
+                system.room.trailer - system.room.trailer % page_size,
+                "table",
+            );
+            if is_sectored(&config) {
+                let marks = size - 12 * 16;
+                return vec![(marks - marks % page_size, "marks"), table];
+            }
+            let (a, b) = ((size - 2 * page_size, "A"), (size - page_size, "B"));
+            if is_over {
+                vec![b, table, a]
+            } else {
+                vec![b, a, table]
+            }
+        };
+        for is_over in [true, false] {
+            let start = |machine: &mut Machine| {
+                confirmed(&system, machine);
+                if !is_over {
+                    // Leave something on every page, but nothing that is valid.
+                    machine.load_bytes(
+                        slot,
+                        system.room.trailer,
+                        &vec![0x5a; (size - system.room.trailer) as usize],
+                    );
+                }
+            };
+            let mut erased = Vec::new();
+            for limit in (3..).step_by(4) {
+                let mut machine = Machine::new(&config, 0, Unstable::Varying);
+                start(&mut machine);
+                let result = machine.run(Some(limit), |machine| system.clean_up(machine));
+                for (offset, what) in order(is_over) {
+                    let page = machine.inspect(slot, offset, page_size).unwrap();
+                    let is_blank = page
+                        .iter()
+                        .all(|&byte| byte == config.upgrade_blank_value());
+                    // Without an erase, blank is some other value throughout.
+                    let is_uniform = page.iter().all(|&byte| byte == page[0]) && page[0] != 0x5a;
+                    if !(is_blank || is_uniform) {
+                        // A mark can be written again before it goes.
+                        erased.retain(|&other| other != what);
+                    } else if !erased.contains(&what) {
+                        erased.push(what);
+                    }
+                }
+                if result == Ok(Ok(())) {
+                    break;
+                }
+            }
+            let mut expected: Vec<_> = order(is_over).iter().map(|part| part.1).collect();
+            if order(is_over)[0].0 == order(is_over).last().unwrap().0 {
+                // They are in one page.
+                assert_eq!(erased.len(), expected.len());
+                continue;
+            }
+            expected.dedup();
+            assert_eq!(erased, expected, "{is_over}: {config}");
+        }
+    }
 }

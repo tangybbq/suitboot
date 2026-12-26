@@ -5,7 +5,7 @@
 //! Each of them is tried on both implementations, which have to agree on all of
 //! the calls to the flash as well.
 
-use sim::{CCode, Machine};
+use sim::{CCode, Machine, RustCode};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
@@ -48,7 +48,7 @@ impl Signed {
 /// Whether an image in the primary slot starts. If not, the image has to be the
 /// reason. The upgrade slot is blank.
 fn starts(system: &System, image: &[u8]) -> bool {
-    let (_, result) = system.boot_both(|| {
+    let (_, result) = system.boot_both(false, || {
         let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
         system.load(&mut machine, image);
         machine
@@ -95,7 +95,7 @@ fn no_changed_bit_is_accepted() {
 fn no_changed_byte_is_installed() {
     let signed = Signed::new();
     for config in [sectored(), two_devices()] {
-        let system = System::new(&CCode, config, vec![signed.key.anchor()]);
+        let system = System::new(&RustCode, config, vec![signed.key.anchor()]);
         let old = Content::new(9, 64, 30).signed(&signed.key);
         let end = signed.image.len() - 9;
         for at in 0..=end {
@@ -103,7 +103,7 @@ fn no_changed_byte_is_installed() {
             // After the last of these, only bytes that do not matter are left.
             changed[at] ^= 0x10;
             let is_good = at == end;
-            let (mut machine, start) = system.boot_both(|| {
+            let (mut machine, start) = system.boot_both(true, || {
                 let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
                 system.load(&mut machine, &old);
                 system.upgrade(&mut machine, &changed).unwrap();

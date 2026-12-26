@@ -12,6 +12,8 @@
 //!   the trust anchors. It fails unless the metadata is authenticated. The
 //!   buffer is free for it to use, such as for a signature.
 //! - `FrontEnd::content`, which says where the parts of the image are.
+//! - `FrontEnd::size`, which is how much of a slot the image takes, with all
+//!   of its metadata. A swap moves this much.
 //! - `FrontEnd::commands`, which starts a `Sequence` and gives a `Commands`
 //!   to keep the place in it.
 //! - `FrontEnd::next`, which gives the next command, or `None` at the end. The

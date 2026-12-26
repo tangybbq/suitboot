@@ -143,6 +143,12 @@ impl Pages {
         self.largest_count
     }
 
+    /// How many pages an image of `size` bytes takes. Even an empty one counts as
+    /// one, and none has more than the largest.
+    pub(crate) fn count_for(&self, size: u32) -> u32 {
+        size.div_ceil(self.page_size).clamp(1, self.largest_count)
+    }
+
     /// The size in bytes of a page.
     pub(crate) fn page_size(&self) -> u32 {
         self.page_size

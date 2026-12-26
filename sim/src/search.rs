@@ -29,6 +29,9 @@ pub struct Scenario<'a> {
     check: Check<'a>,
     /// Where the trailer starts in the upgrade slot, if it may be unstable.
     unstable_trailer: Option<u32>,
+    /// Where in the device of the upgrade slot a swap is prepared, if it shares
+    /// pages with the marks.
+    shared: Range<u32>,
 }
 
 impl<'a> Scenario<'a> {
@@ -57,6 +60,7 @@ impl<'a> Scenario<'a> {
             code: Box::new(code),
             check: Box::new(check),
             unstable_trailer: None,
+            shared: 0..0,
         }
     }
 
@@ -65,14 +69,26 @@ impl<'a> Scenario<'a> {
     ///
     /// A mark that was interrupted, but reads as valid, is not always written
     /// again. The marks are allowed to go bad once an upgrade has finished.
+    ///
+    /// On sectored flash, this also allows for a limit of preparing a swap. The
+    /// copy of the last page and the table then share pages with the marks, so
+    /// they cannot be erased, and what was written last is written again by every
+    /// boot that finds it like that. A device that allows this once can refuse it
+    /// after a second interruption, whether or not either was a loss. The request
+    /// is then given up. [`Stats::exhausted`] counts these, and
+    /// [`Machine::exhausted`] shows it. The scenario has to complete all the same.
+    /// It is a failure if this takes only one interruption, or happens anywhere
+    /// else.
     pub fn with_unstable_trailer(mut self, offset: u32) -> Self {
         self.unstable_trailer = Some(offset);
+        self.shared = self.config.preparation_space(offset);
         self
     }
 
     /// A machine that is ready for the first boot.
     fn prepare(&self, seed: u64, unstable: Unstable) -> Machine {
         let mut machine = Machine::new(&self.config, seed, unstable);
+        machine.set_expendable(self.shared.clone());
         (self.setup)(&mut machine);
         machine
     }
@@ -88,7 +104,13 @@ impl<'a> Scenario<'a> {
         };
         let slots = self.config.slots();
         machine.check_stable_in(slots.primary(), 0..slots.primary().size())?;
-        machine.check_stable_in(slots.upgrade(), 0..trailer)
+        // A copy that was given up can still be in the page with the marks.
+        let end = if machine.exhausted() > 0 {
+            trailer - trailer % self.config.page_size()
+        } else {
+            trailer
+        };
+        machine.check_stable_in(slots.upgrade(), 0..end)
     }
 
     /// Run a boot that ends early.
@@ -154,6 +176,9 @@ pub struct Stats {
     /// operation had finished, to protect a unit with no rewrites left. They
     /// were not tested. For a first loss, this is a failure instead.
     pub adjusted: u64,
+    /// In how many of the runs a device allowed no more rewrites where a swap was
+    /// prepared, so a request was given up. See [`Scenario::with_unstable_trailer`].
+    pub exhausted: u64,
 }
 
 impl Stats {
@@ -161,6 +186,7 @@ impl Stats {
     pub fn add(&mut self, other: Stats) {
         self.runs += other.runs;
         self.adjusted += other.adjusted;
+        self.exhausted += other.exhausted;
     }
 }
 
@@ -359,6 +385,12 @@ impl Search {
 
         scenario.complete(&mut machine).map_err(failure)?;
         stats.runs += 1;
+        if machine.exhausted() > 0 {
+            if steps.len() < 2 {
+                return Err(failure("one interruption used every rewrite".into()));
+            }
+            stats.exhausted += 1;
+        }
 
         let operations = machine.take_trace();
         let points = machine.board().points();

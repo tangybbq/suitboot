@@ -4,12 +4,12 @@
 //!
 //! The design, and the reasons that it is safe, are in `docs/swap.md`.
 
-use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::{Hasher, PageHash};
-use crate::operations::{Operation, Operations, Progress, first_copy};
+use crate::image::ImageView;
+use crate::operations::{Operation, Operations, Progress};
 use crate::pages::{Contents, Image, Page, Pages, Reading};
 use crate::table::Table;
 
@@ -32,38 +32,10 @@ impl Direction {
     }
 }
 
-/// Make the first copy of an install, as the application: put the last page of
-/// the old image at the end of the upgrade slot. `count` is the number of pages
-/// in the larger image, which must be from 1 to the number that the largest
-/// has.
-///
-/// The bootloader never writes that page, and relies on it being complete. So
-/// this has to come before "requested", and be done again if it is interrupted.
-///
-/// If the page is shared with the trailer, it can only be erased along with
-/// that. This fails with [`Error::NotErased`] if it does not look erased, and
-/// then writes nothing.
-pub(crate) fn save_last_page(
-    devices: &mut [&mut dyn Flash],
-    pages: &Pages,
-    count: u32,
-    buffer: &mut Buffer<'_>,
-) -> Result<(), Error> {
-    let (source, dest) = first_copy(pages, count);
-    let contents = pages.contents(devices, &source, Reading::Stable, buffer.data())?;
-    let flash = &mut *devices[dest.device()];
-    if pages.is_shared(&dest) {
-        blank::check(flash, dest.offset(), dest.len(), buffer.data())?;
-    } else {
-        flash.erase(dest.offset(), pages.page_size())?;
-    }
-    copy_contents(devices, pages, (&source, &dest), &contents, buffer)
-}
-
 /// Start a swap, or resume one in the same direction that was interrupted.
 ///
-/// An install relies on the copy of the last page of the old image that
-/// [`request`](crate::application::request) makes.
+/// An install relies on a copy of the last page of the old image, which has to be
+/// made before the table is written. [`boot`](crate::boot::boot) does that.
 ///
 /// If a swap had already completed, this only repeats the last copy, which may
 /// have been interrupted. It must not be called again once something else
@@ -133,10 +105,31 @@ impl<'a> Swap<'a> {
         })
     }
 
+    /// Whether an install of this table seems to have started. That is so if the
+    /// first page to change no longer has its old contents.
+    pub(crate) fn has_started(
+        devices: &[&mut dyn Flash],
+        table: &Table,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        let first = Operations::new(table, Direction::Install).next(devices)?;
+        let Some(first) = first else {
+            // Nothing is to change, so it makes no difference.
+            return Ok(false);
+        };
+        let found = hash_unstable(devices, table.pages(), first.dest(), buffer)?;
+        Ok(found != Some(first.before()))
+    }
+
     /// Where every page is now.
     pub(crate) fn progress(&self) -> Progress {
         let first = self.redo.as_ref().or(self.next.as_ref());
         Progress::new(self.table, self.direction, first)
+    }
+
+    /// The image that ends up in the primary slot, wherever its pages are now.
+    pub(crate) fn image(&self) -> ImageView<'a> {
+        ImageView::swapped(self.table.pages(), self.direction.target(), self.progress())
     }
 
     /// The table that it goes by.
@@ -212,7 +205,7 @@ fn copy(
 
 /// Copy what a page was found to hold to another, which was erased. This fails
 /// with [`Error::PageMismatch`] if it now reads differently.
-fn copy_contents(
+pub(crate) fn copy_contents(
     devices: &mut [&mut dyn Flash],
     pages: &Pages,
     (source, dest): (&Page, &Page),
@@ -327,7 +320,7 @@ mod tests {
             let data = &mut flash.flash.data;
             data[..2 * PAGE].copy_from_slice(&old);
             data[2 * PAGE..4 * PAGE].copy_from_slice(&new);
-            // The application saves the last page of the old image.
+            // The copy that is made before the table is written.
             data[4 * PAGE..5 * PAGE].copy_from_slice(&old[PAGE..]);
 
             let devices: &mut [&mut dyn Flash] = &mut [&mut flash];

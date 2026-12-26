@@ -223,12 +223,15 @@ What is in flash, and the application's part:
 - [x] **Decide** who makes the first copy of a swap. The bootloader makes
       it, and the table, so that the slot can be encrypted and the
       application does not have to read the primary slot.
-- [ ] **Prepare the swap in the bootloader**, in Rust and then in C, as in
+- [x] **Prepare the swap in the bootloader**, in Rust, as in
       `docs/swap.md`. This removes the ID of the marks, and changes the
-      order of cleaning up. Writing the copy and the table on sectored
-      flash has to be resumed without an erase.
-- [ ] **Decide** how the number of pages is found, including when the
-      primary slot has no valid image.
+      order of cleaning up. Marks and tables with reserved bytes that are
+      not zero are refused.
+- [ ] **The same in C.** Until then, the tests of whole upgrades only run
+      on the Rust. `C_UPGRADES` in `sim/build.rs` turns them on again.
+- [x] **Decide** how the number of pages is found. Each image's metadata
+      says how large it is. If the old one is not accepted, every page that
+      an image can use is kept.
 
 Interfaces:
 

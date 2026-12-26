@@ -15,6 +15,8 @@ use crate::table::Table;
 enum Place {
     /// All in the primary slot, in order.
     Primary(Reading),
+    /// All at the start of the upgrade slot, in order, where they were written.
+    Upgrade,
     /// Wherever a swap has got to with them.
     Swapped(Image, Progress),
 }
@@ -39,6 +41,20 @@ impl<'a> ImageView<'a> {
             pages,
             count: pages.largest_count(),
             place: Place::Primary(reading),
+        }
+    }
+
+    /// The new image, before a swap has started. Its size has the same limit, as
+    /// it is to be moved to the primary slot.
+    ///
+    /// All of it was written before the upgrade was requested. But the swap may
+    /// have started, if the mark that showed it was lost. The end of the image
+    /// can then be unstable, if it reads as it did.
+    pub(crate) fn requested(pages: &'a Pages) -> Self {
+        ImageView {
+            pages,
+            count: pages.largest_count(),
+            place: Place::Upgrade,
         }
     }
 
@@ -76,6 +92,11 @@ impl<'a> ImageView<'a> {
     fn page(&self, index: u32) -> (Page, Reading) {
         match self.place {
             Place::Primary(reading) => (self.pages.primary(index), reading),
+            Place::Upgrade => {
+                let page = self.pages.upgrade(Image::New, index);
+                let limited = page.limited_to(&self.pages.primary(index));
+                (limited, Reading::Unstable)
+            }
             Place::Swapped(image, progress) => progress.place(self.pages, image, index),
         }
     }
@@ -136,7 +157,7 @@ impl<'a> ImageView<'a> {
 ///
 /// Those are the pages that the rest of the swap copies from, and those that a
 /// later revert would. Before an install, that includes the copy of the last
-/// page of the old image that the application made. The one in the primary slot
+/// page of the old image that was made first. The one in the primary slot
 /// is about to be replaced, and nothing depends on it. It cannot be checked
 /// either, as an install that was interrupted there may have left no mark of
 /// its own. The first page of the new image is the same for a revert.

@@ -9,18 +9,19 @@
 
 use std::cell::Cell;
 
-use sim::{Config, Image, Machine, Scenario, Search, Start, Stats};
+use sim::{Call, Config, Image, Machine, Scenario, Search, Start, Stats, record};
 use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
-use crate::damage::{Action, Snapshot, Snapshots};
+use crate::damage::{Action, Snapshot, Snapshots, refusing};
 use crate::hash_swap::{Code, Room, WrongRead, save_last_page};
+use crate::hash_table::is_sectored;
 use crate::part;
 use crate::swap::tiny;
 use crate::upgrades::download;
 
-on_both_in_parts! {
+upgrade_on_both_in_parts! {
     a_new_image_that_is_not_accepted_is_not_installed,
     an_old_image_that_is_not_accepted_does_not_come_back,
     a_refused_swap_is_not_undone,
@@ -29,7 +30,7 @@ on_both_in_parts! {
     any_call_to_the_flash_can_fail,
 }
 
-on_both! {
+upgrade_on_both! {
     an_interrupted_primary_slot_is_read_as_unstable,
     a_wrong_entry_in_the_table_is_found_before_the_swap,
     a_damaged_copy_of_the_last_page_stops_the_install,
@@ -39,6 +40,37 @@ on_both! {
     an_image_that_is_longer_than_the_table_is_not_installed,
     nothing_is_written_if_nothing_is_accepted,
     a_mark_that_cannot_be_written_does_not_stop_a_good_image,
+}
+
+/// Boot, and count the points before the first change to the primary slot. Until
+/// then, the bootloader only prepares the swap.
+pub fn points_to_prepare(
+    machine: &mut Machine,
+    boot: impl FnOnce(&mut [&mut dyn Flash]) -> Result<(), Error>,
+) -> u64 {
+    let config = machine.config().clone();
+    let slot = config.slots().primary();
+    let mut points = 0;
+    let result = machine.run(None, |machine| {
+        let (result, calls) = record(machine.devices(), None, boot);
+        for (call, _) in calls {
+            let (device, offset, is_erase) = match call {
+                Call::Write(device, offset, _) => (device, offset, false),
+                Call::Erase(device, offset, _) => (device, offset, true),
+                _ => continue,
+            };
+            let range = slot.offset()..slot.offset() + slot.size();
+            if device == slot.device() && range.contains(&offset) {
+                break;
+            }
+            // Without an erase, one does nothing.
+            let needs_erase = config.devices()[device].erased_value().is_some();
+            points += if is_erase && !needs_erase { 0 } else { 4 };
+        }
+        result
+    });
+    assert_eq!(result, Ok(Ok(())));
+    points
 }
 
 /// The tiny configurations, and those that have a limited page for images of
@@ -107,11 +139,30 @@ impl System {
             .clean_up(&mut machine.devices(), slots, &mut self.buffer())
     }
 
-    fn request(&self, machine: &mut Machine, count: usize) -> Result<(), Error> {
+    fn request(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
-        let devices = &mut machine.devices();
         self.code
-            .request(devices, slots, count as u32, &mut self.buffer())
+            .request(&mut machine.devices(), slots, &mut self.buffer())
+    }
+
+    /// Ask for one image to replace another, and stop the bootloader once it has
+    /// written "started", before the first page of an image changes. Both have to
+    /// be accepted.
+    fn prepared(&self, old: &str, new: &str) -> Machine {
+        let requested = || {
+            let mut machine = Machine::new(&self.config, 1, Unstable::Varying);
+            self.load(&mut machine, old);
+            self.upgrade(&mut machine, new).unwrap();
+            machine
+        };
+        let limit = points_to_prepare(&mut requested(), |devices| {
+            self.boot_on(devices).map(|_| ())
+        });
+        let mut machine = requested();
+        let result = machine.run(Some(limit - 1), |machine| self.boot(machine));
+        assert_eq!(result, Ok(Err(Error::PowerLoss)), "{}", self.config);
+        assert!(self.has(&machine, old) && machine.check_stable().is_ok());
+        machine
     }
 
     fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
@@ -124,7 +175,7 @@ impl System {
     fn upgrade(&self, machine: &mut Machine, pages: &str) -> Result<(), Error> {
         self.clean_up(machine)?;
         download(machine, self.room, &self.image(pages))?;
-        self.request(machine, pages.len())
+        self.request(machine)
     }
 
     fn load(&self, machine: &mut Machine, pages: &str) {
@@ -341,7 +392,12 @@ fn boot_forged(system: &System, machine: &mut Machine, what: impl Fn() -> String
     let is_good = system.accepted.iter().any(is_whole);
     for _ in 0..3 {
         // This checks what is started.
-        match system.run(machine) {
+        let result = machine.run(None, |machine| {
+            let start = refusing(machine, |devices| system.boot_on(devices))?;
+            machine.check_start(&start, &system.accepted).unwrap();
+            Ok(())
+        });
+        match result.unwrap() {
             Ok(()) => (),
             Err(Error::NotAuthenticated) => {
                 assert!(!is_good, "nothing was started: {}", what());
@@ -434,19 +490,17 @@ fn a_damaged_image_is_not_started(code: Code, index: usize) {
 fn a_wrong_entry_in_the_table_is_found_before_the_swap(code: Code) {
     let mut count = 0;
     for config in Config::all() {
-        let system = System::new(code, &config, &["abcd", "efgh"]);
-        let most = system.room.pages(&config).min(4);
+        let most = Room::new(code, &config).pages(&config).min(4);
         let (old, new) = (&"abcd"[..most], &"efgh"[..most]);
-        let system = System::new(code, &config, &[old, new]);
         let slots = config.slots();
         for (slot, is_old, pages) in [(slots.primary(), true, old), (slots.upgrade(), false, new)] {
             for page in 0..most {
                 let mut wrong = pages.to_string();
                 wrong.replace_range(page..page + 1, "x");
-                let mut machine = Machine::new(&config, 1, Unstable::Varying);
-                system.load(&mut machine, if is_old { &wrong } else { old });
-                let asked = if is_old { new } else { &wrong };
-                system.upgrade(&mut machine, asked).unwrap();
+                let images = if is_old { [&wrong, new] } else { [old, &wrong] };
+                let mut system = System::new(code, &config, &images);
+                let mut machine = system.prepared(images[0], images[1]);
+                system.accept(&[old, new]);
                 // Now that the table has been written, this is the good image.
                 machine.load(slot, 0, &system.image(pages));
                 save_last_page(&mut machine, system.room, most as u32);
@@ -555,7 +609,7 @@ fn changes_to_primary(system: &System, machine: &mut Machine) -> usize {
 }
 
 /// The install replaces the last page of the old image first, and a revert
-/// needs the copy that the request made. If that was damaged since, nothing in
+/// needs the copy that was made before it. If that was damaged since, nothing in
 /// the primary slot is written, and the old image starts.
 fn a_damaged_copy_of_the_last_page_stops_the_install(code: Code) {
     for config in configs() {
@@ -563,9 +617,7 @@ fn a_damaged_copy_of_the_last_page_stops_the_install(code: Code) {
         let page_size = config.page_size();
         let end = system.room.trailer.min(3 * page_size);
         for offset in 2 * page_size..end {
-            let mut machine = Machine::new(&config, 1, Unstable::Varying);
-            system.load(&mut machine, "ab");
-            system.upgrade(&mut machine, "cd").unwrap();
+            let mut machine = system.prepared("ab", "cd");
             machine.corrupt(config.slots().upgrade(), offset, 1 << (offset % 8));
             for _ in 0..2 {
                 let changes = changes_to_primary(&system, &mut machine);
@@ -601,10 +653,9 @@ fn a_refused_image_does_not_change_the_primary_slot(code: Code) {
 fn a_damaged_page_is_not_put_back_from_its_copy(code: Code) {
     for config in configs() {
         let primary = config.slots().primary();
-        let mut machine = Machine::new(&config, 1, Unstable::Varying);
-        let system = System::new(code, &config, &["ab"]);
-        system.load(&mut machine, "ab");
-        system.upgrade(&mut machine, "cd").unwrap();
+        let mut system = System::new(code, &config, &["ab", "cd"]);
+        let mut machine = system.prepared("ab", "cd");
+        system.accept(&["ab"]);
         machine.corrupt(primary, config.page_size(), 1);
         check_nothing_is_done(&system, &mut machine, "install");
 
@@ -622,9 +673,10 @@ fn a_damaged_page_is_not_put_back_from_its_copy(code: Code) {
 
 /// Once something has been written, a page that reads differently from when it
 /// was checked is only a failure of this boot. The next one goes on with the
-/// request, instead of giving it up.
+/// request, instead of giving it up. The exception is a wrong read that got into
+/// the copy or the table, if those cannot be written again.
 fn a_wrong_read_during_the_swap_does_not_end_the_request(code: Code) {
-    let mut resumed = 0;
+    let (mut resumed, mut given_up) = (0, 0);
     for config in configs() {
         let system = System::new(code, &config, &["ab", "cd"]);
         let requested = || {
@@ -647,25 +699,41 @@ fn a_wrong_read_during_the_swap_does_not_end_the_request(code: Code) {
                 break;
             }
             // If it was all installed, it may already count as tested.
-            if !system.has(&machine, "cd") {
-                assert_eq!(system.run(&mut machine), Ok(()));
-                assert!(system.has(&machine, "cd"), "read {number}: {config}");
-                resumed += 1;
+            if system.has(&machine, "cd") {
+                continue;
             }
+            let was_old = system.has(&machine, "ab");
+            assert_eq!(system.run(&mut machine), Ok(()));
+            if system.has(&machine, "cd") {
+                resumed += 1;
+                continue;
+            }
+            // What was written wrongly next to the marks cannot be written again
+            // without an erase, and that would lose the request. It must be given
+            // up before either image changes.
+            assert!(is_sectored(&config), "read {number}: {config}");
+            assert!(was_old && system.has(&machine, "ab"));
+            system.clean_up(&mut machine).unwrap();
+            given_up += 1;
         }
     }
-    assert!(resumed > 0);
+    assert!(0 < given_up && given_up < resumed, "{given_up}, {resumed}");
 }
 
-/// The table has fewer pages than the image, so the rest would not be moved.
+/// The table has fewer pages than the image, so the rest would not be moved. The
+/// bootloader never makes one like that, so it was forged.
 fn an_image_that_is_longer_than_the_table_is_not_installed(code: Code) {
     for config in configs() {
         let system = System::new(code, &config, &["ab", "cd"]);
-        let mut machine = Machine::new(&config, 1, Unstable::Varying);
-        system.load(&mut machine, "ab");
-        system.clean_up(&mut machine).unwrap();
-        download(&mut machine, system.room, &system.image("cd")).unwrap();
-        system.request(&mut machine, 1).unwrap();
+        let slots = config.slots();
+        // Only the table is used from this one.
+        let short = System::new(code, &config, &["a", "c"]).prepared("a", "c");
+        let write_size = config.devices()[slots.upgrade().device()].write_size();
+        let len = (24u32 + 16).next_multiple_of(write_size);
+        let table = short.inspect(slots.upgrade(), system.room.trailer, len);
+
+        let mut machine = system.prepared("ab", "cd");
+        machine.load_bytes(slots.upgrade(), system.room.trailer, &table.unwrap());
         let before = system.pages(&machine);
         assert_eq!(system.run(&mut machine), Ok(()));
         assert!(system.has(&machine, "ab"));
@@ -772,23 +840,21 @@ impl Flash for Faulty<'_> {
 fn boot_with(system: &System, machine: &mut Machine, fault: Fault) -> (Result<(), Error>, usize) {
     let calls = Cell::new(0);
     let result = machine.run(None, |machine| {
-        let mut faulty: Vec<_> = machine
-            .devices()
-            .into_iter()
-            .map(|flash| Faulty {
-                flash,
-                fault,
-                calls: &calls,
-            })
-            .collect();
-        let mut devices: Vec<_> = faulty
-            .iter_mut()
-            .map(|flash| flash as &mut dyn Flash)
-            .collect();
-        let result = system.boot_on(&mut devices);
-        drop(devices);
-        drop(faulty);
-        let start = result?;
+        let start = refusing(machine, |devices| {
+            let mut faulty: Vec<_> = devices
+                .iter_mut()
+                .map(|flash| Faulty {
+                    flash: &mut **flash,
+                    fault,
+                    calls: &calls,
+                })
+                .collect();
+            let mut devices: Vec<_> = faulty
+                .iter_mut()
+                .map(|flash| flash as &mut dyn Flash)
+                .collect();
+            system.boot_on(&mut devices)
+        })?;
         machine.check_start(&start, &system.accepted).unwrap();
         Ok(())
     });
@@ -796,14 +862,17 @@ fn boot_with(system: &System, machine: &mut Machine, fault: Fault) -> (Result<()
 }
 
 /// Whichever call fails in an install, there is something to start by the next
-/// boot. A request is not given up because of a device that failed. Bad ECC is
-/// different, as that is wrong contents.
+/// boot. A request is not given up because of a device that failed, other than in
+/// a write that cannot be done again. Bad ECC is different, as that is wrong
+/// contents.
 fn any_call_to_the_flash_can_fail(code: Code, index: usize) {
-    let (mut old, mut new, mut nothing) = (0, 0, 0);
+    let (mut old, mut new, mut nothing, mut given_up) = (0, 0, 0, 0);
     for config in part(configs(), index) {
         let system = System::new(code, &config, &["ab", "cd"]);
         let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        // Each snapshot is an interruption, and so is the fault.
+        machine.set_expendable(config.preparation_space(system.room.trailer));
         for snapshot in snapshots.during(Action::Boot, 0) {
             // The last ones may have been tested already.
             snapshots.restore(&mut machine, snapshot);
@@ -830,8 +899,17 @@ fn any_call_to_the_flash_can_fail(code: Code, index: usize) {
                     Ok(()) => {
                         old += 1;
                         assert_eq!(system.run(&mut machine), Ok(()), "{}", what());
-                        let kept = error == Error::Ecc || system.has(&machine, "cd");
-                        assert!(kept, "{}", what());
+                        if !system.has(&machine, "cd") {
+                            // This can also be a write next to the marks that failed,
+                            // as nothing there can be tried again for ever. The
+                            // application can then ask again.
+                            assert!(error == Error::Ecc || is_sectored(&config), "{}", what());
+                            given_up += 1;
+                            system.clean_up(&mut machine).unwrap();
+                            system.upgrade(&mut machine, "cd").unwrap();
+                            assert_eq!(system.run(&mut machine), Ok(()), "{}", what());
+                            assert!(system.has(&machine, "cd"), "{}", what());
+                        }
                     }
                     Err(_) => {
                         nothing += 1;
@@ -842,7 +920,9 @@ fn any_call_to_the_flash_can_fail(code: Code, index: usize) {
         }
     }
     println!("{old} started the old image, {new} the new one, and {nothing} nothing");
+    println!("{given_up} requests were given up");
     assert!(old > 0 && new > 0 && nothing > 0);
+    assert!(given_up < old / 2);
 }
 
 /// A device can refuse to write over a mark that was forged. A good image is

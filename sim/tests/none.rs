@@ -31,8 +31,7 @@ fn nothing_is_accepted() {
             machine.load(slots.upgrade(), 0, &image("b"));
             for is_requested in [false, true] {
                 if is_requested {
-                    code.request(&mut machine.devices(), slots, 1, buffer)
-                        .unwrap();
+                    code.request(&mut machine.devices(), slots, buffer).unwrap();
                 }
                 let result = machine.run(None, |machine| {
                     code.boot(&mut machine.devices(), slots, &[], buffer)
