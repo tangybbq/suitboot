@@ -494,6 +494,43 @@ An image larger than one sector needs at least five, two and three.
 
 ## Open questions
 
+### Placing the new image at the start of the slot
+This is a proposal to swap the roles of an install and a revert. **The new
+image would be written to the start of the upgrade slot**, as with most
+other schemes, instead of at the second page:
+
+| | Before | After install |
+|---|---|---|
+| `old` | `P[0..k-1]` | `U[1..k]` |
+| `new` | `U[0..k-1]` | `P[0..k-1]` |
+
+Install then works from the end to the beginning, and revert from the
+beginning to the end. These are the same copies as now, in the same orders,
+with the images exchanged.
+
+- **An application does not need to know about the offset**, and a tool
+  that reads the slot finds the image where it expects it. After a revert,
+  the new image is back at the start of the slot.
+- **`U[k]` needs care.** The first copy of an install would be of the last
+  page of the old image to `U[k]`. On sectored flash that can share a
+  sector with the table and the marks, which cannot be erased at that
+  point. So the application makes this copy, when it requests the upgrade
+  and before it writes the table. "Requested" then shows that the copy is
+  complete, and the bootloader never writes `U[k]`, as now.
+- **The table must also be checked against that copy** before the swap
+  starts, along with the other pages.
+- **A download never writes to the sector with the trailer**, which it does
+  now for the largest images.
+- **One erase is saved.** "Closed" is in `U[0]`, where the next image
+  replaces it, so it does not need to be erased first.
+- After an install, `U[0]` still has the first page of the new image, and
+  the old image starts at `U[1]`. A tool that lists what is in the slot
+  would see a header without the rest of its image.
+
+A modified copy of the model gives the same results as in [What it
+survives](#what-it-survives), in all of its cases. It does not model that
+`U[k]` shares a sector while the bootloader runs.
+
 ### Sequencing and recovery
 
 - When the two images differ in size, can the operations on pages beyond

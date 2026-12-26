@@ -171,7 +171,12 @@ Each part is done when the suite passes on every configuration it supports.
 - [ ] MCUboot front end, with ECDSA P-256. Check it against the samples in
       `docs/suit/samples`.
 - [ ] ECDSA P-384 with SHA-384, and a build without P-256.
-- [ ] LMS. It needs a TLV in the MCUboot format, and a larger buffer.
+- [ ] LMS, as in MCUboot pull request 2707. It needs a larger buffer.
+- [ ] **Decide** whether to move the new image to the start of the upgrade
+      slot, as `docs/swap.md` proposes. This is best done before the
+      MCUboot front end. Change the model, then both languages.
+- [ ] **Decide** on rollback protection, as `docs/security.md` proposes.
+      The executor checks a counter, and the platform stores it.
 - [ ] Tampering tests: forged tables and marks, damaged images, and changes
       made while a swap is interrupted. Nothing unauthenticated may start.
       The simulator does not know the encoding, so it damages bytes, or

@@ -22,6 +22,8 @@ authenticated. `PLAN.md` has the order of the work.
 - `docs/commands.md`: the loader runs SUIT commands for both image formats.
   Read before working on metadata, image formats, signatures or what starts
   an image.
+- `docs/features.md`: other MCUboot features, and which of them the design
+  has to allow for.
 - `model/`: an exhaustive model of that design. Run
   `python3 model/swap_model.py` after changing the design of the swap or
   its marks, and keep the two in step.

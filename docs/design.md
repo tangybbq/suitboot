@@ -137,6 +137,16 @@ is. See [security.md](security.md).
 Whether to formally verify the swap and recovery, perhaps in Lean, rather
 than relying only on testing. See [power-loss.md](power-loss.md).
 
+### Position of the new image
+Whether to write the new image to the start of the upgrade slot, and
+install it from the last page to the first. See
+[swap.md](swap.md#placing-the-new-image-at-the-start-of-the-slot).
+
+### Other MCUboot features
+[features.md](features.md) lists them, and which ones affect the design.
+The first to settle is rollback protection, in
+[security.md](security.md#downgrades).
+
 ### Swap-offset gaps
 
 List what the other algorithms can do that swap-offset cannot, and decide

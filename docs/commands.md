@@ -162,11 +162,21 @@ copies from is still good.
   in the MCUboot format. This is separate from the hash of the pages.
 - **A signature is read whole into the caller's buffer**, so the smallest
   size of the buffer depends on the algorithms that are built in. The two
-  ECDSA ones take about 100 bytes, which makes no difference. An LMS
-  signature takes one or more kilobytes, depending on its parameters.
+  ECDSA ones take about 100 bytes, which makes no difference.
+LMS follows [MCUboot pull request
+2707](https://github.com/mcu-tools/mcuboot/pull/2707), which is still open.
+It has one set of parameters, SHA-256 with a height of 10 and W8, as that
+is all that Mbed TLS supports:
 
-MCUboot has no TLV for LMS yet. The SUIT algorithm profiles recommend
-HSS/LMS, and have none for P-384.
+- The signature is 1452 bytes, in TLV `0x26`, so the buffer has to be at
+  least that large. It signs the SHA-256 digest of the image.
+- The public key is 56 bytes. The key hash is the SHA-256 of those.
+- There is no PSA interface for it yet, so C has to call Mbed TLS directly
+  for this.
+- A key can sign 1024 images, and must never use the same index twice.
+  Tests need a key that is made for them, not one that is checked in.
+
+The SUIT algorithm profiles recommend HSS/LMS, and have none for P-384.
 
 ## The MCUboot format
 
