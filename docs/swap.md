@@ -191,8 +191,16 @@ erased. There, everything is written in order, to space that was blank:
   compared with what it should be, but not written again. Otherwise, every
   reset at this point would use up some of the rewrites that the device
   allows.
-- If anything there differs from what it should be, it did not come from
-  the bootloader, and the request is refused.
+- If anything there differs from what it should be, the request is refused.
+  Both images are still whole, so the old one is started, "finished" is
+  written, and the application can clean up and try again.
+
+**Several interruptions can use up the rewrites that the device allows.**
+If power is lost during a write, and there is another reset after it was
+repeated but before the next write starts, it has to be repeated once more.
+Nothing in flash can show that it was already repeated. A device that only
+allows one repeat may then refuse it, or damage what is there. The request
+is refused, as above, and the device can still be upgraded later.
 
 This only counts for space that cleaning up has erased. On paged flash
 `U[k]` has a page of its own, which can have old data in it. That says
@@ -343,9 +351,7 @@ The marks are:
 
 "Started" is needed to survive a single loss on paged flash. The model
 finds no difference without "revert", but it takes no space of its own, and
-a revert which has begun then does not depend on "testing". It also covers
-something that the model leaves out, where an interrupted "finished" goes
-bad and later reads as valid again.
+a revert which has begun then does not depend on "testing".
 
 At boot, the first of these that applies decides what to do. In every case,
 "boot" includes authenticating the image in the primary slot first. A swap
@@ -354,7 +360,8 @@ and [security.md](security.md#limiting-the-damage) has what happens if that
 fails. The check comes before "started" or "revert" is written:
 
 1. "Finished" or "closed" (see [Cleaning up](#cleaning-up)) is present, or
-   there are no marks: boot the primary slot.
+   there are no marks: boot the primary slot. An ending that was
+   interrupted is completed first, as each encoding describes.
 2. "Revert" is present, or "testing" without "confirmed": write "revert",
    run or resume the revert, write "finished", and boot.
 3. "Confirmed" is present: write "finished", and boot.
@@ -410,12 +417,12 @@ was not completed.
 Marks that are left must never give a wrong answer while others are being
 erased. The order depends on whether an upgrade has finished:
 
-- **After an upgrade, on paged flash or memory that needs no erase:** write
-  "finished" again, then erase the page with "started", "testing" and
-  "confirmed", then the table, and the page with "finished" last. The first
-  step matters. "Finished" may have been interrupted, and could later read
-  as the "requested" that it replaced. Until it is written again, the other
-  marks show that the upgrade is over.
+- **After an upgrade, on paged flash or memory that needs no erase:**
+  "finished" is on both pages (see [Paged encoding](#paged-encoding)).
+  Write it again on page A, then erase page B, the table, and page A last.
+  The first step matters. Page A may have been interrupted, and could later
+  read as the mark that was there before. Until it is written again, page B
+  shows that the upgrade is over.
 - **After a request that was not completed:** erase the page with
   "requested" first, and then the rest. It may have been interrupted, and
   only look as if it is not there. If it counted again later, some of what
@@ -437,9 +444,12 @@ that it wrote is not affected, since an upgrade that was never requested
 does not need "closed". After an upgrade that finished, "closed" replaces
 the first page of what is in the slot.
 
-If this is interrupted, "closed" is only written again if the table and
-every unit of "finished" are still valid. If one is not, the erase had
-started, which shows that "closed" is complete.
+If this is interrupted, the erase may have started, which shows that
+"closed" is complete, and it must not be put at risk. So it is only written
+if every unit of "finished" is valid, and either every unit of "requested"
+is too, or "closed" is not there. The last part is for a "requested" that
+was itself interrupted. This does not use the table, as there is none after
+a request that was refused.
 
 ### Paged encoding
 
@@ -468,6 +478,18 @@ to something that is safe to repeat:
   finds nothing left to do.
 - **"Confirmed" and "finished" are both lost.** There are no marks, and the
   primary slot is booted, which is the confirmed image.
+
+**"Finished" is then written on page A as well**, once it is complete on
+page B. Either one shows that the upgrade is over. Without this, an
+interrupted "testing" on page A could later read as the "started" that it
+replaced, as the assumption ends with the upgrade. If "finished" on page B
+was then lost while cleaning up, the upgrade would start again. The
+simulator found this.
+
+A boot that finds "finished" on page B but not on page A writes both again,
+page B first. Page B may only look complete, and what is on page A still
+leads to the same result. If only page A has it, cleaning up had started,
+and nothing is written.
 
 The model tried every way to divide the marks among pages. A single page
 does not survive one loss. The same grouping is used for memory that needs
@@ -596,7 +618,7 @@ losses survived is:
 | Encoding | Without: any failure | With: any failure |
 |---|---|---|
 | Paged, grouped as above | 1 | any number |
-| No erase, grouped | 1 | any number |
+| No erase, grouped | 1 | 2 |
 | Sectored, 2 units per mark | at least 1 | 2 |
 
 These give the same results as far as they were tried. All were tried with
@@ -620,8 +642,7 @@ applies.
 That limit does not come from how often the device allows a write to be
 repeated, and a third unit for each mark does not raise it. It comes from
 marks that were interrupted near the end of an upgrade, and go bad after
-it. If they never went bad, five losses were survived with one-page images,
-and more were not tried.
+it.
 
 The model never interrupts a repeated write, as in
 [power-loss.md](power-loss.md). A device that allows more repeats would
@@ -629,11 +650,17 @@ survive more losses that all hit the same write.
 
 Two other paged encodings were considered: a page for every mark, which
 takes five, and three pages used in turn. Neither always gives the right
-result after two losses, and both can fail to boot after three.
+result after two losses, and both can then fail to boot.
 `swap_model.py --all` checks them.
 
-**Memory that needs no erase** gives the same results as paged flash, for
-the swap alone and for the marks, where each one is overwritten in place.
+**Memory that needs no erase** gives the same results as paged flash for
+the swap alone. The marks, which are overwritten in place, can fail after
+three losses. An interrupted "finished" on page A reads correctly at first,
+and later as the "started" that was there before. Page B is then written
+again, as above, and the third loss interrupts that. Nothing in flash shows
+which of the two pages was the good one. With an erase, "started" is gone
+before anything is written over it.
+
 The argument for recovery still holds, since it only needs to know whether
 the next operation had started, and not whether that was an erase or a
 write. Two differences matter:

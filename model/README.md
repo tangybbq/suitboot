@@ -6,7 +6,7 @@ images can reach, with power lost during any erase or write, and finds the
 fewest losses that cause a failure.
 
 ```
-python3 swap_model.py        # check everything, in a minute or two
+python3 swap_model.py        # check everything, in several minutes
 python3 swap_model.py -v     # also show a failing case for each failure
 python3 swap_model.py -o two # only the sections with this in the title
 ```
@@ -23,6 +23,11 @@ only checked with `--all`.
 It also covers an encrypted upgrade slot, two images that are upgraded
 together, and upgrades that are never reverted. The code has none of these
 yet.
+
+Interrupted flash that stays as it first reads may still change once the
+upgrade has finished. Where that depends on the assumption, the model lets
+it change then, to anything it could have been, including the mark that was
+there before.
 
 This is a check on the design, not on any code. It is meant to inform the
 simulator, and any formal proof, and not to replace them. It does not

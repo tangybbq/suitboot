@@ -29,10 +29,6 @@ BLANK = "-"     # erased; also the contents of a blank page.  Without an
 BAD = "#"       # reads as neither valid nor blank
 
 
-# Marks that may be the last thing written in an upgrade.
-LASTING = ("confirmed", "finished", "closed")
-
-
 class Failure(Exception):
     """The design did something it must never do."""
 
@@ -52,6 +48,9 @@ class Cell:
     # What an interrupted write was writing, as only that can be written
     # again.  None if an erase was interrupted, or if nothing was.
     writing: object = None
+    # What else it may read as once the upgrade has finished, as the
+    # assumption does not hold after that.
+    later: frozenset = frozenset()
 
 
 def firm(value):
@@ -115,6 +114,14 @@ class Boot:
         (value,) = self.cells[loc].values
         return value
 
+    def end_assumption(self):
+        """Let interrupted flash change after this boot."""
+        for loc, cell in list(self.cells.items()):
+            if cell.later:
+                self.reads[loc] = self.read(loc)
+                self.cells[loc] = replace(cell, later=frozenset(),
+                                          values=cell.values | cell.later)
+
     def cut(self, losses, cells=None):
         self.cuts.append((losses, dict(self.cells if cells is None
                                        else cells), self.outcome))
@@ -140,7 +147,8 @@ class Boot:
                     if len(keep) == 1:
                         keep = frozenset({self.read(a)})
                     after[a] = Cell(frozenset({BAD}) if a in bad else keep,
-                                    True)
+                                    True, later=keep | {BAD}
+                                    | self.cells[a].later)
                 self.cut(1, after)
         else:
             after = dict(self.cells)
@@ -169,10 +177,9 @@ class Boot:
             if len(old) == 1:
                 old = frozenset({self.read(loc)})
             for values in (frozenset({value}), frozenset({BAD}), old):
-                if str(value).startswith(LASTING) and value in values:
-                    # Not rewritten, so these outlive the assumption.
-                    values |= {BAD}
-                self.cut(1, {**self.cells, loc: Cell(values, True)})
+                self.cut(1, {**self.cells, loc: Cell(
+                    values, True, later=old | {value, BAD}
+                    | self.cells[loc].later)})
         else:
             self.cut(1, {**self.cells,
                          loc: Cell(old | {value, BAD}, True)})
@@ -202,14 +209,13 @@ class Boot:
         if not continued:
             self.cut(0)
         if not cell.suspect:
-            torn = [frozenset({value, BAD, BLANK})]
+            anything = frozenset({value, BAD, BLANK})
+            torn, later = [anything], frozenset()
             if self.cfg.assume:
-                torn = [frozenset({v}) for v in (value, BAD, BLANK)]
-                if str(value).startswith(LASTING):
-                    # Not rewritten, so this outlives the assumption.
-                    torn[0] |= {BAD}
+                torn, later = [frozenset({v}) for v in anything], anything
             for values in torn:
-                self.cut(1, {**self.cells, loc: Cell(values, True, value)})
+                self.cut(1, {**self.cells,
+                             loc: Cell(values, True, value, later)})
         self.set(loc, firm(value))
 
 
@@ -375,11 +381,15 @@ class Upgrade:
         self.first = self.swaps[0].U[0]
         self.tables = [("table", i) for i in range(len(pairs))]
         self.count = ("upgrades", 0)    # bookkeeping, not real flash
+        self.ended = ("upgrades", 1)
+        self.both = None        # another place for "finished"
         if cfg.encoding == "sectored":
             self.where = {m: [(m, i) for i in range(cfg.units)]
                           for m in MARKS}
         elif cfg.encoding == "grouped":
             a, b = [("mark", 0)], [("mark", 1)]
+            if "finish-both" not in cfg.without:
+                self.both = a[0]
             self.where = {"started": a, "testing": a, "confirmed": a,
                           "requested": b, "revert": b, "finished": b}
         elif cfg.encoding == "write-once":
@@ -392,7 +402,7 @@ class Upgrade:
                           "finished": [("finished", 0)]}
 
     def flash(self):
-        cells = {self.count: firm(0)}
+        cells = {self.count: firm(0), self.ended: firm(False)}
         for swap, table in zip(self.swaps, self.tables):
             cells.update(swap.flash("install"))
             cells[swap.U[-1]] = firm("z")
@@ -427,7 +437,25 @@ class Upgrade:
         # Cleaning up sectored flash erases "finished" along with the table,
         # so it first records the same thing in U[0], which is free by then.
         return self.has(run, "finished") or (
-            self.cfg.sectored and run.read(self.first) == "closed")
+            self.cfg.sectored and run.read(self.first) == "closed") or (
+            self.both is not None and run.read(self.both) == "finished")
+
+    def finish(self, run):
+        """Write "finished", and then also replace what is on the other page.
+
+        If the last write to that was interrupted, it could later read as the
+        mark before it.  By then, nothing would be left to contradict it.
+        """
+        self.mark(run, "finished")
+        if self.both:
+            run.replace([self.both], self.both, "finished")
+        self.end(run)
+
+    def end(self, run):
+        """The upgrade has finished."""
+        if not run.read(self.ended):
+            run.cells[self.ended] = firm(True)
+            run.end_assumption()
 
     def has_tables(self, run):
         return all(str(run.read(a)).startswith("table") for a in self.tables)
@@ -458,6 +486,13 @@ class Upgrade:
             if self.cfg.sectored and has("finished") \
                     and run.read(self.first) != "closed":
                 self.complete(run, "finished")
+            if self.both and run.read(self.both) != "finished":
+                # The first may only look complete.  The other page still
+                # shows the same, so write both again, in order.
+                if "first-again" not in self.cfg.without:
+                    self.mark(run, "finished")
+                run.replace([self.both], self.both, "finished")
+            self.end(run)
             if run.outcome == "started":
                 # Power was lost after this was recorded.
                 was_reverted = self.is_old(run) and not self.cfg.permanent
@@ -473,13 +508,13 @@ class Upgrade:
             self.mark(run, "revert")
             for swap in self.swaps:
                 swap.run(run, "revert")
-            self.mark(run, "finished")
+            self.finish(run)
             run.outcome = "reverted"
         elif has("confirmed"):
             # Not rewritten first, since that would put it at risk.
             if self.cfg.sectored:
                 self.complete(run, "confirmed")
-            self.mark(run, "finished")
+            self.finish(run)
             run.outcome = "confirmed"
         elif has("started") or has("requested"):
             # A permanent install may be resumed after it completed, as
@@ -502,7 +537,7 @@ class Upgrade:
             for swap in self.swaps:
                 swap.run(run, "install")
             if self.cfg.permanent:
-                self.mark(run, "finished")
+                self.finish(run)
                 run.outcome = "confirmed"
             else:
                 self.mark(run, "testing")
@@ -574,7 +609,7 @@ class Upgrade:
                 and self.has(run, "testing"):
             self.mark(run, "confirmed")
             run.outcome = "confirmed"
-            self.mark(run, "finished")
+            self.finish(run)
         elif choice == "clean up" and self.closed(run):
             self.clean_up(run)
         elif choice == "request" and run.outcome in (None, "reverted"):
@@ -589,6 +624,7 @@ class Upgrade:
             if again:
                 run.cells[self.count] = firm(run.read(self.count) + 1)
             run.outcome = None
+            run.cells[self.ended] = firm(False)
             for swap in self.swaps:
                 for a, value in zip(swap.U, swap.new_in_U):
                     run.replace([a], a, value)
@@ -599,13 +635,13 @@ class Upgrade:
         """Remove the marks, so that they do not count in the next upgrade.
         "Closed" stays until the next download replaces it."""
         if self.cfg.sectored:
-            # The bootloader wrote every unit of "finished".  If any is
-            # gone, its erase had started, which shows that "closed" is
-            # complete.  Do not put it at risk.
-            if "closed" not in self.cfg.without \
-                    and str(run.read(self.tables[0])).startswith("table") \
-                    and all(run.read(a) == "finished"
-                            for a in self.where["finished"]):
+            # Everything here was complete.  If any of it is gone, the erase
+            # had started, which shows that "closed" is complete.  Do not put
+            # it at risk.  "Requested" may never have been complete.
+            all_ = lambda mark: all(run.read(a) == mark
+                                    for a in self.where[mark])
+            if "closed" not in self.cfg.without and all_("finished") and (
+                    all_("requested") or run.read(self.first) != "closed"):
                 run.replace([self.first], self.first, "closed")
             # The slot with the marks is the first, as "requested" may have
             # been interrupted, and could still count later.
@@ -622,14 +658,15 @@ class Upgrade:
                                            for a in self.where[m])
                   if a != finished]
         if self.closed(run):
-            # "Finished" has to outlast every other mark.  It may have been
-            # interrupted, and later read as "requested" again.  Until it is
-            # rewritten, the others still show that the upgrade is over.
-            if "finish-again" not in self.cfg.without:
-                self.mark(run, "finished")
-            order = others + self.tables + [finished]
-            if "finished-last" in self.cfg.without:
-                order.reverse()
+            # "Finished" has to outlast every other mark.  The second one may
+            # have been interrupted.  The first still counts until it is
+            # rewritten, and is then no longer needed.
+            if self.both:
+                if "finish-again" not in self.cfg.without:
+                    run.replace([self.both], self.both, "finished")
+                order = [finished] + self.tables + [self.both]
+            else:
+                order = others + self.tables + [finished]
         else:
             # An interrupted "requested" could still count later, so it has
             # to go before anything that it needs.
@@ -730,7 +767,7 @@ SECTIONS = {
     ],
     "Whole upgrade, assumption, any wrong result": [
         Check("grouped", Config(assume=True), None),
-        Check("grouped, no erase", Config(assume=True, no_erase=True), None),
+        Check("grouped, no erase", Config(assume=True, no_erase=True), 3, 3),
         Check("sectored, 1 page", held("sectored", outcomes=True), 3, 3,
               pages=(1,)),
         Check("sectored, 2 pages", held("sectored", outcomes=True), 2,
@@ -767,9 +804,12 @@ SECTIONS = {
               without("leave-out", encrypted=True), 1, 1, True),
         Check("table made again without looking first",
               without("look-first"), 1, 1),
-        Check("no erase: finished not written again",
+        Check('no erase: "finished" not written again',
               without("finish-again", no_erase=True), 1, 1),
-        Check('"finished" erased first', without("finished-last"), 0, 0),
+        Check('no erase: "finished" on one page',
+              without("finish-both", no_erase=True), 1, 1),
+        Check('no erase: only the second "finished" written again',
+              without("first-again", assume=True, no_erase=True), 2, 2),
         Check("two images: old copies taken as evidence",
               without("stale-copies"), 0, 0, pages=(1,), pairs=2),
         Check("two images: tables erased before marks",
@@ -817,8 +857,8 @@ REJECTED = {
         Check("alternating", Config("alternating"), 2, 2),
     ],
     "Not chosen, assumption, nothing valid to boot": [
-        Check("write-once", held("write-once"), 3, 3),
-        Check("alternating", held("alternating"), 3, 3),
+        Check("write-once", held("write-once"), 2, 2),
+        Check("alternating", held("alternating"), 2, 2),
     ],
     "Not chosen, assumption, any wrong result": [
         Check("write-once", held("write-once", outcomes=True), 2, 2),
