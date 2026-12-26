@@ -168,15 +168,12 @@ Each part is done when the suite passes on every configuration it supports.
       Every boot authenticates the primary slot, and says where to start
       it. An image can be read while its pages are in both slots, and is
       checked before a swap starts or resumes.
+- [ ] Move the new image to the start of the upgrade slot, as in
+      `docs/swap.md`. Change the model, then both languages.
 - [ ] MCUboot front end, with ECDSA P-256. Check it against the samples in
       `docs/suit/samples`.
 - [ ] ECDSA P-384 with SHA-384, and a build without P-256.
 - [ ] LMS, as in MCUboot pull request 2707. It needs a larger buffer.
-- [ ] **Decide** whether to move the new image to the start of the upgrade
-      slot, as `docs/swap.md` proposes. This is best done before the
-      MCUboot front end. Change the model, then both languages.
-- [ ] **Decide** on rollback protection, as `docs/security.md` proposes.
-      The executor checks a counter, and the platform stores it.
 - [ ] Tampering tests: forged tables and marks, damaged images, and changes
       made while a swap is interrupted. Nothing unauthenticated may start.
       The simulator does not know the encoding, so it damages bytes, or
@@ -202,3 +199,12 @@ show up while they are cheap to fix.
       the tests build.
 - [ ] Commands and the executor.
 - [ ] MCUboot front end, with the same signature algorithms.
+
+## 6. After the first signature algorithm
+
+The order here is not decided. One option is to start on SUIT once P-256
+works, so that the rest can be built for both image formats together.
+
+- [ ] SUIT manifests, starting with the commands that are there already.
+- [ ] Rollback protection with a counter, as in `docs/security.md`.
+- [ ] Encryption. See `docs/features.md`.

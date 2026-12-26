@@ -492,12 +492,11 @@ three 128 KB sectors in total: one for the primary slot, and two for the
 upgrade slot. The image is then limited to a little less than one sector.
 An image larger than one sector needs at least five, two and three.
 
-## Open questions
+## Placing the new image at the start of the slot
 
-### Placing the new image at the start of the slot
-This is a proposal to swap the roles of an install and a revert. **The new
-image would be written to the start of the upgrade slot**, as with most
-other schemes, instead of at the second page:
+This is decided, but **neither the code nor the rest of this document has
+it yet**. It swaps the roles of an install and a revert. The new image is
+written to the start of the upgrade slot, instead of at the second page:
 
 | | Before | After install |
 |---|---|---|
@@ -530,6 +529,8 @@ with the images exchanged.
 A modified copy of the model gives the same results as in [What it
 survives](#what-it-survives), in all of its cases. It does not model that
 `U[k]` shares a sector while the bootloader runs.
+
+## Open questions
 
 ### Sequencing and recovery
 

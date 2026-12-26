@@ -108,12 +108,14 @@ read again. The check before starting the image still does.
 An old image can be properly signed. Someone who can write to the upgrade
 slot could supply one, either as an install or in place of the image that a
 revert would restore. Authentication does not prevent this.
+
 A revert goes back to an older image by design, so it has to be told apart
 from a downgrade. **The marks cannot do that**, since they can be forged:
 an old image with a "testing" mark looks just like a revert.
 
-This is a proposal. **The device keeps a counter in storage that the
-application cannot lower**, and every image has a signed security counter.
+This is decided, but comes after the first version, which has no rollback
+protection. **The device keeps a counter in storage that the application
+cannot lower**, and every image has a signed security counter.
 
 - **No image is started, or swapped in, if its counter is lower than that
   of the device.** The check is the same for an install, a revert and an
@@ -135,6 +137,7 @@ Some limits remain:
 - Forged marks could make the counter rise while an image is still being
   tested. It would then not be possible to revert, but nothing old can run.
 - An image without a counter has to be treated as having the lowest one.
+
 The platform provides the counter, and has to make raising it safe against
 a power loss. **Without such storage, comparing versions only prevents
 mistakes.** A new image could be required to be newer than the one in the
@@ -143,6 +146,10 @@ primary slot, but a revert has to be exempt, and it can be forged.
 In the MCUboot format the counter is a protected TLV, which is only
 authenticated by image-match. In SUIT it is the manifest's sequence number,
 which is authenticated before any command.
+
+To leave room for it, the front end can supply a value that is read after
+image-match, the executor is the only way to start an image, and `boot`
+knows when no upgrade is under way.
 
 ## Open questions
 
@@ -154,5 +161,3 @@ which is authenticated before any command.
   way.
 - What the bootloader does when nothing authenticates: stop, or offer some
   form of recovery, such as over a serial port.
-- Whether to adopt the counter as proposed under [Downgrades](#downgrades),
-  and whether the first version has it.

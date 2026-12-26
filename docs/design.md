@@ -39,6 +39,16 @@ This records what has been decided and what has not. Paths starting with
   destroy a good image. See [security.md](security.md#limiting-the-damage).
 - **The primary slot is still started if the upgrade state is broken**, but
   only if its image is correctly signed and intact.
+- **The new image goes at the start of the upgrade slot**, and is installed
+  from the last page to the first. This differs from MCUboot's swap-offset,
+  where it starts at the second page. It is not implemented yet. See
+  [swap.md](swap.md#placing-the-new-image-at-the-start-of-the-slot).
+- **Rollback protection will use a security counter in trusted storage**,
+  raised only once an image was confirmed. It comes later, and nothing
+  before then may rule it out. See [security.md](security.md#downgrades).
+- **Encryption waits** until at least one signature algorithm works. It
+  does not have to be compatible with MCUboot's. See
+  [features.md](features.md#encryption).
 - **C returns errors, and never uses `longjmp`.** This includes a power
   loss in the simulator, which is an error from the flash operation.
 - **The code is a Cargo workspace, with the C beside it.** `suitboot` is
@@ -137,15 +147,8 @@ is. See [security.md](security.md).
 Whether to formally verify the swap and recovery, perhaps in Lean, rather
 than relying only on testing. See [power-loss.md](power-loss.md).
 
-### Position of the new image
-Whether to write the new image to the start of the upgrade slot, and
-install it from the last page to the first. See
-[swap.md](swap.md#placing-the-new-image-at-the-start-of-the-slot).
-
 ### Other MCUboot features
 [features.md](features.md) lists them, and which ones affect the design.
-The first to settle is rollback protection, in
-[security.md](security.md#downgrades).
 
 ### Swap-offset gaps
 

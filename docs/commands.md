@@ -163,6 +163,7 @@ copies from is still good.
 - **A signature is read whole into the caller's buffer**, so the smallest
   size of the buffer depends on the algorithms that are built in. The two
   ECDSA ones take about 100 bytes, which makes no difference.
+
 LMS follows [MCUboot pull request
 2707](https://github.com/mcu-tools/mcuboot/pull/2707), which is still open.
 It has one set of parameters, SHA-256 with a height of 10 and W8, as that
