@@ -12,9 +12,18 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["hash-sha256"]
+default = ["hash-sha256", "digest-sha256"]
 # The hash of the pages of an image. Exactly one of these has to be selected.
 hash-sha256 = ["dep:sha2"]
+# The digest of a whole image, as its metadata gives it. At least one of these
+# has to be selected.
+digest-sha256 = ["dep:sha2"]
+# The image format. At most one of these can be selected. Without one, no image
+# is accepted, so nothing is ever started.
+#
+# This one is only for tests, and does not build for a bare metal target. It has
+# no signatures: it is given the digests of the images to accept.
+front-end-test = ["digest-sha256"]
 
 [dependencies]
 sha2 = { version = "0.11.3", default-features = false, optional = true }

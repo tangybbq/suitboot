@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use simflash::{Board, Policy, SimFlash, Unstable};
+use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
@@ -132,6 +133,22 @@ impl Machine {
                     slot.device()
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Check what the bootloader gave to start. It has to be one of `accepted`,
+    /// which is all there in the primary slot. More than one can be, if one
+    /// starts with another.
+    pub fn check_start(&self, start: &Start, accepted: &[Image]) -> Result<(), String> {
+        let slot = self.config.slots().primary();
+        let is_started = |image: &Image| {
+            start.device() == slot.device()
+                && start.offset() == slot.offset() + image.start()
+                && self.check_image(slot, 0, image).is_ok()
+        };
+        if !accepted.iter().any(is_started) {
+            return Err(format!("{start:?} is not an accepted image"));
         }
         Ok(())
     }

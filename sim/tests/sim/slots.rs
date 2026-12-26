@@ -20,7 +20,7 @@ fn assert_rejected(config: &Config, expected: Error) {
         let mut machine = machine(config);
         let result = implementation.trailers(&mut machine.devices(), config.slots());
         assert_eq!(result, Err(expected), "{name}: {config}");
-        let result = implementation.boot(&mut machine.devices(), config.slots(), &mut []);
+        let result = implementation.boot(&mut machine.devices(), config.slots(), &[], &mut []);
         assert_eq!(result, Err(expected), "{name}: {config}");
     }
 }

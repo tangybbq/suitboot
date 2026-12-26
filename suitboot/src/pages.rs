@@ -42,7 +42,7 @@ impl Page {
 }
 
 /// What the caller knows about the flash that it reads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reading {
     /// It is stable.
     Stable,
@@ -52,12 +52,21 @@ pub(crate) enum Reading {
 
 impl Reading {
     /// Read from a device.
-    fn read(self, flash: &dyn Flash, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+    pub(crate) fn read(self, flash: &dyn Flash, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         match self {
             Reading::Stable => flash.read(offset, buf),
             Reading::Unstable => flash.read_unstable(offset, buf),
         }
     }
+}
+
+/// One of the two images that an upgrade exchanges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Image {
+    /// The one that was in the primary slot before the upgrade.
+    Old,
+    /// The one that the upgrade installs.
+    New,
 }
 
 /// What a page was found to hold.
@@ -122,6 +131,12 @@ impl Pages {
         }
     }
 
+    /// Find the pages of both slots. This fails with [`Error::SlotTooSmall`] if
+    /// there is no room for an image.
+    pub(crate) fn from_layout(devices: &[&mut dyn Flash], layout: &Layout) -> Result<Self, Error> {
+        Ok(Self::new(devices, layout, &Trailers::new(layout)?))
+    }
+
     /// How many pages the largest image has.
     pub(crate) fn largest_count(&self) -> u32 {
         self.largest_count
@@ -130,6 +145,11 @@ impl Pages {
     /// The size in bytes of a page.
     pub(crate) fn page_size(&self) -> u32 {
         self.page_size
+    }
+
+    /// The slot that images run from.
+    pub(crate) fn primary_slot(&self) -> &Slot {
+        &self.primary
     }
 
     /// The slot that has the trailer.
@@ -142,8 +162,13 @@ impl Pages {
         self.page(&self.primary, index, self.largest_count - 1)
     }
 
-    /// A page of the upgrade slot, which must be at most `largest_count`.
-    pub(crate) fn upgrade(&self, index: u32) -> Page {
+    /// Where the upgrade slot has a page of an image that is there, which must
+    /// be less than `largest_count`. The new image starts one page further on.
+    pub(crate) fn upgrade(&self, image: Image, index: u32) -> Page {
+        let index = match image {
+            Image::Old => index,
+            Image::New => index + 1,
+        };
         self.page(&self.upgrade, index, self.largest_count)
     }
 

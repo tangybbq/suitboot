@@ -4,11 +4,14 @@
 //! flash, in the same order, whatever is in it and wherever power is lost.
 //!
 //! The other tests only show that each of them is right.
+//!
+//! C does not authenticate images yet. So this compares it with the parts of
+//! the Rust that it has, which are what the whole bootloader is made of.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sim::{CCode, Config, Image, Machine, Rng, RustCode, Slots, random_pages};
+use sim::{CCode, Config, Image, Machine, Rng, Slots, UncheckedRustCode, random_pages};
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
@@ -211,7 +214,7 @@ impl Machines {
         limit: Option<u64>,
         boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let rust = Boot::new(&RustCode, &mut self.rust, limit, self.fault, &boot);
+        let rust = Boot::new(&UncheckedRustCode, &mut self.rust, limit, self.fault, &boot);
         let c = Boot::new(&CCode, &mut self.c, limit, self.fault, &boot);
         let what = &self.description;
         assert_eq!(rust.result, c.result, "the results differ: {what}");
@@ -280,7 +283,7 @@ struct Totals {
 /// compared as well.
 fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     let mut rng = Rng::new(seed);
-    let room = Room::new(&RustCode, config);
+    let room = Room::new(&UncheckedRustCode, config);
     let slots = config.slots();
     let page_size = config.page_size();
     let most = room.pages(config);
@@ -426,7 +429,7 @@ impl Action {
         count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
-        code.boot(devices, slots, buffer)?;
+        code.boot(devices, slots, &[], buffer)?;
         match self {
             Action::CleanUp => code.clean_up(devices, slots, buffer),
             Action::Request => code.request(devices, slots, count, buffer),
@@ -482,7 +485,7 @@ struct UpgradeTotals {
 /// implementation may misuse the flash, which is a violation.
 fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
     let mut rng = Rng::new(seed);
-    let room = Room::new(&RustCode, config);
+    let room = Room::new(&UncheckedRustCode, config);
     let slots = config.slots();
     let page_size = config.page_size();
     let most = room.pages(config);
@@ -565,7 +568,7 @@ const STEPS: [Action; 7] = [
 /// Do some of [`STEPS`], all with images of one page. In the last of them, a
 /// call to the flash can fail.
 fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Result<(), Error>) {
-    let room = Room::new(&RustCode, config);
+    let room = Room::new(&UncheckedRustCode, config);
     let slots = config.slots();
     let image = |page| Image::new(config, 1, page).truncated(room.image);
     let mut machines = Machines::new(config, 1, Unstable::Varying);

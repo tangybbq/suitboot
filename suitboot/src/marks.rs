@@ -386,10 +386,7 @@ impl Marks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application;
-    use crate::boot::boot;
     use crate::layout::Slot;
-    use crate::table::{self, Table};
     use crate::test_flash::{SIZE, TestFlash};
 
     const ID: PageHash = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -606,11 +603,19 @@ mod tests {
     }
 
     /// Every combination of marks, with a valid table, can be forged: each unit
-    /// may be blank, valid, or have something else in it. The flash panics if
-    /// it is accessed outside the slots, which fill the devices.
+    /// may be blank, valid, or have something else in it. There is always a
+    /// good image to start. The flash panics if it is accessed outside the
+    /// slots, which fill the devices.
+    #[cfg(feature = "front-end-test")]
     #[test]
     fn forged_marks_do_no_more_than_real_ones() {
-        let mut results = [0; 4];
+        use crate::application;
+        use crate::boot::boot;
+        use crate::digest::{Digest, DigestHasher};
+        use crate::front_end::TrustAnchor;
+        use crate::table::{self, Table};
+
+        let mut results = [0; 3];
         for (flash, places, unit_size) in setups() {
             let mut setup = Setup::new(flash);
             for (index, byte) in setup.primary.data.iter_mut().enumerate() {
@@ -620,6 +625,14 @@ mod tests {
             for (index, byte) in setup.upgrade.data[..3 * page_size].iter_mut().enumerate() {
                 *byte = (index / 3) as u8;
             }
+            // Each image has two pages, and says that it starts somewhere else.
+            let anchors = [(&setup.primary, 0, 1), (&setup.upgrade, page_size, 2)].map(
+                |(flash, offset, start)| {
+                    let mut hasher = DigestHasher::like(&Digest::Sha256([0; 32]));
+                    hasher.update(&flash.data[offset..][..2 * page_size]);
+                    TrustAnchor::new(hasher.finish(), 2 * page_size as u32, start)
+                },
+            );
             let blank = setup.upgrade.data;
             setup.with_layout(|devices, layout, buffer| {
                 table::write(devices, layout, 2, buffer).unwrap();
@@ -687,15 +700,18 @@ mod tests {
                 for operation in 0..4 {
                     (setup.primary, setup.upgrade.data) = forged.clone();
                     let result = setup.with_layout(|devices, layout, buffer| match operation {
-                        0 => boot(devices, layout, buffer),
+                        0 => boot(devices, layout, &anchors, buffer).map(|start| {
+                            assert_eq!(start.device(), 0);
+                            assert!([1, 2].contains(&start.offset()));
+                        }),
                         1 => application::confirm(devices, layout, buffer),
                         2 => application::clean_up(devices, layout, buffer),
                         _ => application::request(devices, layout, 2, buffer),
                     });
-                    // Nothing in the marks can make a confirmation fail.
+                    // Nothing in the marks can make a boot or a confirmation
+                    // fail.
                     let allowed = match operation {
-                        0 => Some(Error::PageMismatch),
-                        1 => None,
+                        0 | 1 => None,
                         2 => Some(Error::UpgradeInProgress),
                         _ => Some(Error::NotErased),
                     };
@@ -704,7 +720,7 @@ mod tests {
                         Err(Error::UpgradeInProgress) if operation == 3 => results[1] += 1,
                         Err(error) => {
                             assert_eq!(Some(error), allowed, "{number}, {operation}");
-                            results[2 + usize::from(operation == 0)] += 1;
+                            results[2] += 1;
                         }
                     }
                 }

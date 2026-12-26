@@ -30,7 +30,7 @@ use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::{HASH_FUNCTION, Hasher, PAGE_HASH_SIZE, PageHash};
 use crate::layout::Layout;
-use crate::pages::{Pages, Reading};
+use crate::pages::{Image, Pages, Reading};
 use crate::trailer::{TABLE_ENTRY_SIZE, TABLE_HASH_SIZE, TABLE_HEADER_SIZE, Trailers, table_size};
 
 /// The version of the format. This is neither value that erased flash has.
@@ -233,7 +233,7 @@ pub fn write(
     let mut hasher = Hasher::new();
     hasher.update(&header);
     for index in 0..count {
-        for page in [pages.primary(index), pages.upgrade(index + 1)] {
+        for page in [pages.primary(index), pages.upgrade(Image::New, index)] {
             let contents = pages.contents(devices, &page, Reading::Stable, buffer.data())?;
             hasher.update(&contents.hash());
         }
@@ -251,7 +251,7 @@ pub fn write(
     writer.push(devices, &header)?;
     writer.push(devices, &hasher.finish())?;
     for index in 0..count {
-        for page in [pages.primary(index), pages.upgrade(index + 1)] {
+        for page in [pages.primary(index), pages.upgrade(Image::New, index)] {
             let contents = pages.contents(devices, &page, Reading::Stable, writer.unused())?;
             writer.push(devices, &contents.hash())?;
         }

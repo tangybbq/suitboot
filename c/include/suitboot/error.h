@@ -81,6 +81,21 @@ enum sb_error {
 	 * cannot be erased or replaced.
 	 */
 	SB_ERROR_UPGRADE_IN_PROGRESS = 15,
+
+	/*
+	 * An image is not one that can be trusted: it has no valid signature,
+	 * its digest is wrong, or it cannot be read.
+	 */
+	SB_ERROR_NOT_AUTHENTICATED = 16,
+
+	/*
+	 * The metadata of an image has a command that is not supported, or
+	 * that is not allowed at that point.
+	 */
+	SB_ERROR_COMMAND_REFUSED = 17,
+
+	/* The metadata of an image refers to something outside of it. */
+	SB_ERROR_IMAGE_BOUNDS = 18,
 };
 
 #endif

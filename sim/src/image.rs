@@ -2,6 +2,9 @@
 
 //! Images to install.
 
+use suitboot::digest::{Digest, DigestHasher};
+use suitboot::front_end::TrustAnchor;
+
 use crate::config::Config;
 use crate::rng::Rng;
 
@@ -74,6 +77,24 @@ impl Image {
     /// The bytes of the image.
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Where it says that it starts. This depends on all of its contents, so it
+    /// shows which image was accepted.
+    pub fn start(&self) -> u32 {
+        let Digest::Sha256(digest) = self.digest();
+        u32::from(digest[0]) % self.data.len() as u32
+    }
+
+    fn digest(&self) -> Digest {
+        let mut hasher = DigestHasher::like(&Digest::Sha256([0; 32]));
+        hasher.update(&self.data);
+        hasher.finish()
+    }
+
+    /// What makes the bootloader accept it.
+    pub fn trust_anchor(&self) -> TrustAnchor {
+        TrustAnchor::new(self.digest(), self.data.len() as u32, self.start())
     }
 
     /// The first `count` pages of flash that holds the image. What the image

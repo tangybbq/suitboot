@@ -11,9 +11,17 @@ pub mod application;
 mod blank;
 pub mod boot;
 pub mod buffer;
+// Without an image format, nothing gives any commands.
+#[cfg_attr(not(feature = "front-end-test"), allow(dead_code))]
+mod command;
+pub mod digest;
 pub mod error;
+mod executor;
 pub mod flash;
+#[cfg_attr(not(feature = "front-end-test"), allow(dead_code))]
+pub mod front_end;
 pub mod hash;
+mod image;
 pub mod layout;
 mod marks;
 mod operations;
@@ -23,4 +31,6 @@ pub mod table;
 #[cfg(test)]
 mod test_flash;
 pub mod trailer;
+#[cfg(feature = "front-end-test")]
+pub mod unchecked;
 mod upgrade;

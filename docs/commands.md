@@ -74,7 +74,9 @@ operations:
 
 1. **Open** finds the metadata and checks its signature. Nothing else can
    be done with metadata that fails.
-2. **Next** gives the next command of a sequence, or the end of it.
+2. **Next** gives the next command of a sequence, or the end of it. It is
+   only given the image to read once image-match has succeeded, so what it
+   reads then is authenticated.
 
 The two formats turn out to be alike. In both, the signature authenticates
 a digest, and image-match compares the image with a digest that is by then
@@ -104,11 +106,17 @@ component, and where in the image its code starts.
 The executor does not rely on the metadata being sensible, only on it being
 authenticated. It refuses:
 
-- **invoke**, unless image-match succeeded on that component during this
-  boot, after the last write to it
+- **invoke**, unless it is for component 0, and image-match succeeded on
+  that component during this boot, after the last write to it
 - **swap**, unless image-match succeeded on its source during this boot,
   and every page of both images matches the hash table
-- a range that is not within the image
+- an image-match without a digest and a size, or where the size is not that
+  of the content that the front end reported
+- an image-match on component 0 before the swap, when the primary slot may
+  have parts of both images
+- a range that is not within the image, or a start that is not within the
+  content
+- an install sequence that does not swap, or that tries to invoke
 
 A manifest that leaves out a check is then rejected, instead of trusted
 because it is signed. See [security.md](security.md).
@@ -200,7 +208,8 @@ bootloader.
 Most tests of upgrades use images of a few very small pages, which have no
 room for a header and a signature. For those there is a front end used only
 by the tests, where the keys are the digests of the images to accept. It
-must not be possible to select it for a bootloader.
+must not be possible to select it for a bootloader, so it does not compile
+for a bare metal target. If no front end is selected, no image is accepted.
 
 ## Open questions
 
@@ -214,4 +223,6 @@ must not be possible to select it for a bootloader.
 - In the proposed SUIT layout, the offset of the body is not signed. A
   signed body could then be moved, and start at the wrong address. The
   executor has to be given a start that is authenticated.
+- Where a SUIT front end keeps the manifest. The executor uses the caller's
+  buffer between commands, so it cannot stay there.
 - How the code size compares with fixed templates.

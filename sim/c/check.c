@@ -132,6 +132,9 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_INVALID_TABLE:
 	case SB_ERROR_PAGE_MISMATCH:
 	case SB_ERROR_UPGRADE_IN_PROGRESS:
+	case SB_ERROR_NOT_AUTHENTICATED:
+	case SB_ERROR_COMMAND_REFUSED:
+	case SB_ERROR_IMAGE_BOUNDS:
 		return true;
 	}
 	return false;
@@ -176,6 +179,9 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_INVALID_TABLE,
 		SB_ERROR_PAGE_MISMATCH,
 		SB_ERROR_UPGRADE_IN_PROGRESS,
+		SB_ERROR_NOT_AUTHENTICATED,
+		SB_ERROR_COMMAND_REFUSED,
+		SB_ERROR_IMAGE_BOUNDS,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),

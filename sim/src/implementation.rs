@@ -4,12 +4,14 @@
 
 use std::fmt;
 
+use suitboot::boot::{self, Start};
 use suitboot::buffer::Buffer;
 use suitboot::flash::{Error, Flash};
+use suitboot::front_end::TrustAnchor;
 use suitboot::layout::Layout;
 use suitboot::swap::{self, Direction};
 use suitboot::table::{self, Table};
-use suitboot::{application, boot, trailer};
+use suitboot::{application, trailer, unchecked};
 
 use crate::config::Slots;
 
@@ -61,14 +63,20 @@ pub trait Implementation {
         buffer: &mut [u8],
     ) -> Result<(), Error>;
 
-    /// Run the bootloader, up to where it would authenticate the image in the
-    /// primary slot.
+    /// Whether it authenticates images. If not, it does what the marks ask for
+    /// whatever the images are, and cannot say what to start.
+    fn authenticates(&self) -> bool;
+
+    /// Run the bootloader. If it [authenticates](Self::authenticates) images,
+    /// this accepts those in `accepted`, and gives where to start the one in
+    /// the primary slot.
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
+        accepted: &[TrustAnchor],
         buffer: &mut [u8],
-    ) -> Result<(), Error>;
+    ) -> Result<Option<Start>, Error>;
 
     /// Request an upgrade, as the application, where the larger image has
     /// `count` pages. `clean_up` has to have completed before the new image was
@@ -130,6 +138,12 @@ pub struct Trailers {
 /// The implementation in Rust.
 #[derive(Clone, Copy, Debug)]
 pub struct RustCode;
+
+/// The parts of the implementation in Rust that there are in C as well, to
+/// compare the two. Only the bootloader differs, which does not authenticate
+/// anything.
+#[derive(Clone, Copy, Debug)]
+pub struct UncheckedRustCode;
 
 impl RustCode {
     fn layout(devices: &[&mut dyn Flash], slots: &Slots) -> Result<Layout, Error> {
@@ -195,15 +209,20 @@ impl Implementation for RustCode {
         swap::swap(devices, &table, direction, &mut buffer)
     }
 
+    fn authenticates(&self) -> bool {
+        true
+    }
+
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
+        accepted: &[TrustAnchor],
         buffer: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Start>, Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
-        boot::boot(devices, &layout, &mut buffer)
+        boot::boot(devices, &layout, accepted, &mut buffer).map(Some)
     }
 
     fn request(
@@ -238,5 +257,94 @@ impl Implementation for RustCode {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
         application::clean_up(devices, &layout, &mut buffer)
+    }
+}
+
+impl Implementation for UncheckedRustCode {
+    fn name(&self) -> &'static str {
+        "unchecked Rust"
+    }
+
+    fn authenticates(&self) -> bool {
+        false
+    }
+
+    fn boot(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        _accepted: &[TrustAnchor],
+        buffer: &mut [u8],
+    ) -> Result<Option<Start>, Error> {
+        let layout = RustCode::layout(devices, slots)?;
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        unchecked::boot(devices, &layout, &mut buffer).map(|()| None)
+    }
+
+    // Everything else is the same.
+
+    fn trailers(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<Trailers, Error> {
+        RustCode.trailers(devices, slots)
+    }
+
+    fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error> {
+        RustCode.minimum_buffer(devices, slots)
+    }
+
+    fn write_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        RustCode.write_table(devices, slots, count, buffer)
+    }
+
+    fn check_table(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<u32, Error> {
+        RustCode.check_table(devices, slots, buffer)
+    }
+
+    fn swap(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        direction: Direction,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        RustCode.swap(devices, slots, direction, buffer)
+    }
+
+    fn request(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        RustCode.request(devices, slots, count, buffer)
+    }
+
+    fn confirm(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        RustCode.confirm(devices, slots, buffer)
+    }
+
+    fn clean_up(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        RustCode.clean_up(devices, slots, buffer)
     }
 }

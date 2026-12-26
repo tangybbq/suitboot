@@ -4,8 +4,9 @@ suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
 manifests. The first step is a new swap algorithm with the current MCUboot
 image format, and SUIT comes after that. The hash table, the swap, the
 state marks and the boot decision work in Rust and C, and are tested
-against simulated flash. There are no image formats yet, so nothing is
-authenticated. `PLAN.md` has the order of the work.
+against simulated flash. The commands and the authentication of images only
+work in Rust, with a front end that is only for tests. There are no real
+image formats yet. `PLAN.md` has the order of the work.
 
 ## Read first
 

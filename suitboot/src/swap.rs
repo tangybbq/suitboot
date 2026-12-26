@@ -8,8 +8,8 @@ use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::{Hasher, PageHash};
-use crate::operations::{Operation, Operations};
-use crate::pages::{Contents, Page, Pages, Reading};
+use crate::operations::{Operation, Operations, Progress};
+use crate::pages::{Contents, Image, Page, Pages, Reading};
 use crate::table::Table;
 
 /// Which way to swap.
@@ -19,6 +19,24 @@ pub enum Direction {
     Install,
     /// Put the old image back, once an install has completed.
     Revert,
+}
+
+impl Direction {
+    /// The image that ends up in the primary slot.
+    pub(crate) fn target(self) -> Image {
+        match self {
+            Direction::Install => Image::New,
+            Direction::Revert => Image::Old,
+        }
+    }
+
+    /// The other direction.
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Direction::Install => Direction::Revert,
+            Direction::Revert => Direction::Install,
+        }
+    }
 }
 
 /// Start a swap, or resume one in the same direction that was interrupted.
@@ -36,35 +54,88 @@ pub fn swap(
     direction: Direction,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    let pages = table.pages();
-    let mut operations = Operations::new(table, direction);
+    Swap::find(devices, table, direction, buffer)?.run(devices, buffer)
+}
 
-    // Find the last copy that looks complete, before the first that does not.
-    let mut last = None;
-    let mut next = operations.next(devices)?;
-    let mut next_started = false;
-    while let Some(operation) = next {
-        let found = hash_unstable(devices, pages, operation.dest(), buffer)?;
-        if found != Some(operation.contents()) {
-            next_started = found.is_none() || found != operation.before();
-            break;
+/// A swap that has yet to be started or resumed, and how far it got.
+///
+/// This is worked out once, so that whatever is checked before the swap is
+/// what the swap then relies on.
+#[derive(Debug)]
+pub(crate) struct Swap<'a> {
+    table: &'a Table,
+    direction: Direction,
+    /// The last copy that looks complete, if it has to be repeated.
+    redo: Option<Operation>,
+    /// The first copy that is not complete.
+    next: Option<Operation>,
+    /// Those after it.
+    operations: Operations<'a>,
+}
+
+impl<'a> Swap<'a> {
+    /// Find how far a swap in this direction got.
+    pub(crate) fn find(
+        devices: &[&mut dyn Flash],
+        table: &'a Table,
+        direction: Direction,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<Self, Error> {
+        let pages = table.pages();
+        let mut operations = Operations::new(table, direction);
+
+        // Find the last copy that looks complete, before the first that does
+        // not. It may be only partly complete, unless the one after it had
+        // started.
+        let mut redo = None;
+        let mut next = operations.next(devices)?;
+        while let Some(operation) = next {
+            let found = hash_unstable(devices, pages, operation.dest(), buffer)?;
+            if found != Some(operation.contents()) {
+                if found.is_none() || found != operation.before() {
+                    redo = None;
+                }
+                break;
+            }
+            redo = next;
+            next = operations.next(devices)?;
         }
-        last = next;
-        next = operations.next(devices)?;
+        Ok(Swap {
+            table,
+            direction,
+            redo,
+            next,
+            operations,
+        })
     }
 
-    // It may be only partly complete, unless the one after it had started.
-    if let Some(operation) = last
-        && !next_started
-    {
-        copy(devices, pages, &operation, buffer)?;
+    /// Where every page is now.
+    pub(crate) fn progress(&self) -> Progress {
+        let first = self.redo.as_ref().or(self.next.as_ref());
+        Progress::new(self.table, self.direction, first)
     }
 
-    while let Some(operation) = next {
-        copy(devices, pages, &operation, buffer)?;
-        next = operations.next(devices)?;
+    /// The table that it goes by.
+    pub(crate) fn table(&self) -> &'a Table {
+        self.table
     }
-    Ok(())
+
+    /// Do what is left of it.
+    pub(crate) fn run(
+        mut self,
+        devices: &mut [&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        let pages = self.table.pages();
+        if let Some(operation) = self.redo {
+            copy(devices, pages, &operation, buffer)?;
+        }
+        while let Some(operation) = self.next {
+            copy(devices, pages, &operation, buffer)?;
+            self.next = self.operations.next(devices)?;
+        }
+        Ok(())
+    }
 }
 
 /// What a page holds, or `None` if it cannot be read. It may be unstable.

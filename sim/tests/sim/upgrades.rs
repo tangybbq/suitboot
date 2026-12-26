@@ -100,7 +100,17 @@ impl Setup {
     fn boot(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = *machine.config().slots();
         let mut buffer = vec![0; self.room.buffer as usize];
-        self.code.boot(&mut machine.devices(), &slots, &mut buffer)
+        let accepted = [&self.first, &self.second, &self.third];
+        let anchors = accepted.map(Image::trust_anchor);
+        let start = self
+            .code
+            .boot(&mut machine.devices(), &slots, &anchors, &mut buffer)?;
+        if let Some(start) = start {
+            machine
+                .check_start(&start, &accepted.map(Image::clone))
+                .unwrap();
+        }
+        Ok(())
     }
 
     fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {

@@ -37,6 +37,8 @@ This records what has been decided and what has not. Paths starting with
 - **The result of a swap is authenticated before any page is written**,
   both when starting and when resuming. A forged request then cannot
   destroy a good image. See [security.md](security.md#limiting-the-damage).
+  C does not have the commands or any authentication yet. Until it does,
+  tests compare it with a version of the Rust that leaves them out.
 - **The primary slot is still started if the upgrade state is broken**, but
   only if its image is correctly signed and intact.
 - **The new image goes at the start of the upgrade slot**, and is installed

@@ -98,6 +98,7 @@ macro_rules! on_both_in_parts {
     };
 }
 
+mod authentication;
 mod compare;
 mod config;
 mod damage;

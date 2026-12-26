@@ -64,4 +64,15 @@ pub enum Error {
     /// An upgrade has been requested and has not finished, so what it needs
     /// cannot be erased or replaced.
     UpgradeInProgress,
+
+    /// An image is not one that can be trusted: it has no valid signature, its
+    /// digest is wrong, or it cannot be read.
+    NotAuthenticated,
+
+    /// The metadata of an image has a command that is not supported, or that
+    /// is not allowed at that point.
+    CommandRefused,
+
+    /// The metadata of an image refers to something outside of it.
+    ImageBounds,
 }

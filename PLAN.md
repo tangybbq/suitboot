@@ -164,7 +164,7 @@ Each part is done when the suite passes on every configuration it supports.
 - [x] **Decide** the interface to the image format, and whether to
       authenticate the resulting image before writing any page. See
       `docs/commands.md` and `docs/security.md`.
-- [ ] Commands and the executor, with the front end that is only for tests.
+- [x] Commands and the executor, with the front end that is only for tests.
       Every boot authenticates the primary slot, and says where to start
       it. An image can be read while its pages are in both slots, and is
       checked before a swap starts or resumes.

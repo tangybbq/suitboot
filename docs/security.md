@@ -55,8 +55,8 @@ A forged "finished" can stop an upgrade, but not start one.
 ## Limiting the damage
 
 **Before writing any page, whether starting or resuming, the bootloader
-checks the image that the primary slot will end up with.** This is decided,
-but not implemented yet. Two things are checked:
+checks the image that the primary slot will end up with.** Two things are
+checked:
 
 - **The image authenticates**: its signature, and its digest. When
   resuming, its pages are split between the slots, and are read from
@@ -77,9 +77,23 @@ What happens next is the first of these that applies:
    ends up with an image that is valid, and then write "finished".
 4. **Nothing authenticates.** Write nothing, and start nothing.
 
-If going the other way is interrupted, the marks still ask for the first
-image. The next boot finds the same things wrong with it, and comes to the
-same decision.
+Case 3 is not tried after an error from the device, as the first image may
+be good. If it is interrupted, the marks still ask for the first image. The
+next boot finds the same things wrong with it, and comes to the same
+decision.
+
+Case 3 has limits:
+
+- **It does not help if a page is damaged.** Both images have to match the
+  table, so one bad page rules out both directions.
+- **One power loss in its last copy may not be recovered.** If the page
+  then reads correctly, the next boot takes case 2 and starts the image,
+  without writing that page again. It may go bad later. An image that is
+  not accepted still never runs.
+
+A swap only starts once the first image has passed, so it can only be
+refused later if the state was forged or damaged, or the keys changed. Case
+3 may not be worth having, and dropping it is an open question.
 
 **The primary slot is also tried if the work fails**, such as when a page
 matches nothing, or a write is refused. On sectored flash, a mark with bad
@@ -153,6 +167,8 @@ knows when no upgrade is under way.
 
 ## Open questions
 
+- Whether to drop case 3 under [Limiting the
+  damage](#limiting-the-damage), where the other image is put back.
 - Whether some of the marks should be in the primary slot. That makes them
   harder to forge where it is in internal flash, but on sectored flash a
   revert may erase them.

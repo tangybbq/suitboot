@@ -11,10 +11,11 @@
 //! flash. It has every state that the upgrade can be in, as a loss leaves more
 //! than one.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use sim::{Config, Image, Machine, Rng, Scenario, Search, Stats, random_pages};
 use suitboot::flash::Error;
+use suitboot::front_end::TrustAnchor;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
@@ -187,6 +188,8 @@ struct Lifetime {
     probe: bool,
     buffer: usize,
     record: RefCell<Option<Record>>,
+    /// Every image, and what makes the bootloader accept it.
+    accepted: OnceCell<(Vec<Image>, Vec<TrustAnchor>)>,
 }
 
 impl Lifetime {
@@ -202,11 +205,26 @@ impl Lifetime {
             probe: false,
             buffer: room.buffer as usize,
             record: RefCell::new(None),
+            accepted: OnceCell::new(),
         }
     }
 
     fn image(&self, pages: &str) -> Image {
         Image::new(&self.config, self.image_seed, pages).truncated(self.room.image)
+    }
+
+    fn accepted(&self) -> &(Vec<Image>, Vec<TrustAnchor>) {
+        self.accepted.get_or_init(|| {
+            let mut names = vec![self.first.as_str()];
+            for step in &self.steps {
+                if !names.contains(&step.image.as_str()) {
+                    names.push(&step.image);
+                }
+            }
+            let images: Vec<_> = names.into_iter().map(|pages| self.image(pages)).collect();
+            let anchors = images.iter().map(Image::trust_anchor).collect();
+            (images, anchors)
+        })
     }
 
     fn primary(&self, machine: &Machine, len: usize) -> Vec<u8> {
@@ -265,17 +283,21 @@ impl Lifetime {
     fn boot(&self, machine: &mut Machine, record: &mut Record) -> Result<(), Error> {
         let slots = self.config.slots();
         let points = machine.board().points();
+        let (images, anchors) = self.accepted();
+        let buffer = &mut vec![0; self.buffer];
         let result = self
             .code
-            .boot(&mut machine.devices(), slots, &mut vec![0; self.buffer]);
+            .boot(&mut machine.devices(), slots, anchors, buffer);
         let primary = self.primary(machine, record.old.len());
         let stable = machine.check_stable_in(slots.primary(), 0..slots.primary().size());
         if result == Err(Error::PowerLoss) {
             let installed = stable.is_ok() && primary == record.new;
             record.update(|state| state.after_lost_boot(installed));
-            return result;
+            return Err(Error::PowerLoss);
         }
-        result?;
+        if let Some(start) = result? {
+            machine.check_start(&start, images).unwrap();
+        }
         stable.unwrap();
         record.boot(&primary, machine.board().points() != points);
         if record.all(State::is_over) {
@@ -553,7 +575,9 @@ fn after_the_test(
     download(machine, room, &image("b")).unwrap();
     code.request(&mut machine.devices(), slots, 1, buffer)
         .unwrap();
-    code.boot(&mut machine.devices(), slots, buffer).unwrap();
+    let anchors = ["a", "b"].map(|page| image(page).trust_anchor());
+    code.boot(&mut machine.devices(), slots, &anchors, buffer)
+        .unwrap();
     next(machine, buffer);
 }
 
@@ -562,7 +586,11 @@ fn boot_to(code: Code, machine: &mut Machine, room: Room, page: &str) -> Result<
     let config = machine.config().clone();
     let slots = config.slots();
     let buffer = &mut vec![0; room.buffer as usize];
-    code.boot(&mut machine.devices(), slots, buffer)?;
+    let images = ["a", "b"].map(|page| Image::new(&config, 1, page).truncated(room.image));
+    let anchors = images.each_ref().map(Image::trust_anchor);
+    if let Some(start) = code.boot(&mut machine.devices(), slots, &anchors, buffer)? {
+        machine.check_start(&start, &images).unwrap();
+    }
     let size = slots.primary().size();
     machine.check_stable_in(slots.primary(), 0..size).unwrap();
     let image = Image::new(&config, 1, page).truncated(room.image);

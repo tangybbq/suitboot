@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 simflash = { path = "../simflash" }
-suitboot = { path = "../suitboot" }
+suitboot = { path = "../suitboot", features = ["front-end-test"] }
 
 [dev-dependencies]
 # What the SHA-256 in C is compared with.

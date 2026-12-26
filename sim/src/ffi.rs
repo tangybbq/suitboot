@@ -15,7 +15,9 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
+use suitboot::front_end::TrustAnchor;
 use suitboot::hash::{PAGE_HASH_SIZE, PageHash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
@@ -253,7 +255,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 15] = [
+const ERRORS: [Error; 18] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -269,6 +271,9 @@ const ERRORS: [Error; 15] = [
     Error::InvalidTable,
     Error::PageMismatch,
     Error::UpgradeInProgress,
+    Error::NotAuthenticated,
+    Error::CommandRefused,
+    Error::ImageBounds,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -290,6 +295,9 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::InvalidTable => 13,
         Error::PageMismatch => 14,
         Error::UpgradeInProgress => 15,
+        Error::NotAuthenticated => 16,
+        Error::CommandRefused => 17,
+        Error::ImageBounds => 18,
     }
 }
 
@@ -678,17 +686,22 @@ impl Implementation for CCode {
         result_from_c(value)
     }
 
+    fn authenticates(&self) -> bool {
+        false
+    }
+
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
+        _accepted: &[TrustAnchor],
         buffer: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Start>, Error> {
         // SAFETY: as for `write_table`.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
             c::sb_boot(array, layout, buffer)
         })?;
-        result_from_c(value)
+        result_from_c(value).map(|()| None)
     }
 
     fn request(

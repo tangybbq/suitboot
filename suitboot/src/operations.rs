@@ -5,13 +5,40 @@
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::PageHash;
-use crate::pages::Page;
+use crate::pages::{Image, Page, Pages};
 use crate::swap::Direction;
 use crate::table::Table;
+
+/// Where a swap copies a page of an image from, and where to. The page must be
+/// less than the number of pages in the table.
+fn places(pages: &Pages, direction: Direction, image: Image, page: u32) -> (Page, Page) {
+    let (primary, upgrade) = (pages.primary(page), pages.upgrade(image, page));
+    let (source, dest) = if image == direction.target() {
+        (upgrade, primary)
+    } else {
+        (primary, upgrade)
+    };
+    // The two can only differ for the last page of the largest image, which is
+    // no longer than the shorter of them.
+    (source.limited_to(&dest), dest)
+}
+
+/// The position of the copy that moves a page of an image, for images of
+/// `count` pages. This counts the copies that are left out.
+fn position_of(count: u32, direction: Direction, image: Image, page: u32) -> u32 {
+    let pairs = match direction {
+        Direction::Install => page,
+        Direction::Revert => count - 1 - page,
+    };
+    // Each pair first moves one image out of the way of the other.
+    2 * pairs + u32::from(image == direction.target())
+}
 
 /// The copy of one page to another.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Operation {
+    /// Where it is among the copies, counting those that are left out.
+    position: u32,
     source: Page,
     dest: Page,
     contents: PageHash,
@@ -38,6 +65,49 @@ impl Operation {
     /// has it.
     pub(crate) fn before(&self) -> Option<PageHash> {
         self.before
+    }
+}
+
+/// How far a swap got: up to the first copy that it still has to do, or do
+/// again.
+///
+/// What comes before that copy has been moved, and is known to be complete.
+/// Everything else is still where it is to be copied from. That includes the
+/// page of a copy that may be incomplete.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Progress {
+    direction: Direction,
+    /// The number of pages in the larger image.
+    count: u32,
+    /// The position of that copy, counting those that are left out.
+    position: u32,
+}
+
+impl Progress {
+    /// The first operation that is left, or `None` if they were all done.
+    pub(crate) fn new(table: &Table, direction: Direction, first: Option<&Operation>) -> Self {
+        Progress {
+            direction,
+            count: table.count(),
+            position: first.map_or(2 * table.count(), |operation| operation.position),
+        }
+    }
+
+    /// The number of pages in the larger image.
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Where a page of an image is, and whether the swap has moved it there.
+    /// The page must be less than `count`.
+    pub(crate) fn place(&self, pages: &Pages, image: Image, page: u32) -> (Page, bool) {
+        let (source, dest) = places(pages, self.direction, image, page);
+        if position_of(self.count, self.direction, image, page) < self.position {
+            // Not all of it is used, if the source is shorter.
+            (dest.limited_to(&source), true)
+        } else {
+            (source, false)
+        }
     }
 }
 
@@ -88,7 +158,7 @@ impl<'a> Operations<'a> {
     /// Each pair of copies moves a page of the old image out of the way, and
     /// then the same page of the new image into its place.
     fn install(&self, devices: &[&mut dyn Flash], position: u32) -> Result<Operation, Error> {
-        let (table, pages) = (self.table, self.table.pages());
+        let table = self.table;
         let page = position / 2;
         let old = table.old_hash(devices, page)?;
         if position.is_multiple_of(2) {
@@ -97,42 +167,41 @@ impl<'a> Operations<'a> {
             } else {
                 Some(table.new_hash(devices, page - 1)?)
             };
-            let (source, dest) = (pages.primary(page), pages.upgrade(page));
-            Ok(Self::operation(source, dest, old, before))
+            Ok(self.operation(position, Image::Old, page, old, before))
         } else {
             let new = table.new_hash(devices, page)?;
-            let (source, dest) = (pages.upgrade(page + 1), pages.primary(page));
-            Ok(Self::operation(source, dest, new, Some(old)))
+            Ok(self.operation(position, Image::New, page, new, Some(old)))
         }
     }
 
     /// This undoes the copies of an install, starting from the last.
     fn revert(&self, devices: &[&mut dyn Flash], position: u32) -> Result<Operation, Error> {
-        let (table, pages) = (self.table, self.table.pages());
+        let table = self.table;
         let page = table.count() - 1 - position / 2;
         let new = table.new_hash(devices, page)?;
         if position.is_multiple_of(2) {
             // The last page never gets here, as its copy is left out.
             let before = table.old_hash(devices, page + 1)?;
-            let (source, dest) = (pages.primary(page), pages.upgrade(page + 1));
-            Ok(Self::operation(source, dest, new, Some(before)))
+            Ok(self.operation(position, Image::New, page, new, Some(before)))
         } else {
             let old = table.old_hash(devices, page)?;
-            let (source, dest) = (pages.upgrade(page), pages.primary(page));
-            Ok(Self::operation(source, dest, old, Some(new)))
+            Ok(self.operation(position, Image::Old, page, old, Some(new)))
         }
     }
 
     fn operation(
-        source: Page,
-        dest: Page,
+        &self,
+        position: u32,
+        image: Image,
+        page: u32,
         contents: PageHash,
         before: Option<PageHash>,
     ) -> Operation {
+        debug_assert!(position == position_of(self.table.count(), self.direction, image, page));
+        let (source, dest) = places(self.table.pages(), self.direction, image, page);
         Operation {
-            // The two can only differ for the last page of the largest image,
-            // which is no longer than the shorter of them.
-            source: source.limited_to(&dest),
+            position,
+            source,
             dest,
             contents,
             before,

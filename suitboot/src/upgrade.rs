@@ -7,7 +7,17 @@ use crate::error::Error;
 use crate::flash::Flash;
 use crate::layout::Layout;
 use crate::marks::{Found, Mark, Marks};
+use crate::swap::Direction;
 use crate::table::Table;
+
+/// What the bootloader has to do for an upgrade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Task {
+    /// Only what [`Upgrade::settle`] does.
+    Settle,
+    /// Start or resume a swap in this direction.
+    Swap(Direction),
+}
 
 /// An upgrade that has a valid table, and the marks that it had when it was
 /// opened.
@@ -57,6 +67,45 @@ impl Upgrade {
         !self.is_over() && !self.found.is_empty()
     }
 
+    /// Decide what to do, from the marks. `docs/swap.md` has the reasons.
+    pub(crate) fn task(&self) -> Task {
+        if self.is_over() {
+            return Task::Settle;
+        }
+        if self.has(Mark::Revert) || (self.has(Mark::Testing) && !self.has(Mark::Confirmed)) {
+            return Task::Swap(Direction::Revert);
+        }
+        if self.has(Mark::Confirmed) {
+            return Task::Settle;
+        }
+        if self.has(Mark::Started) || self.has(Mark::Requested) {
+            return Task::Swap(Direction::Install);
+        }
+        // The request was not completed.
+        Task::Settle
+    }
+
+    /// Make sure of the marks that show that the images stay where they are,
+    /// if there are any.
+    pub(crate) fn settle(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        if self.has(Mark::Closed) {
+            // "Finished" may be partly erased, so leave it alone.
+            return Ok(());
+        }
+        if self.has(Mark::Finished) {
+            return self.complete(devices, Mark::Finished, buffer);
+        }
+        if self.has(Mark::Confirmed) {
+            self.complete(devices, Mark::Confirmed, buffer)?;
+            return self.write(devices, Mark::Finished, buffer);
+        }
+        Ok(())
+    }
+
     /// Write a mark. See [`Marks::write`].
     pub(crate) fn write(
         &self,
@@ -68,7 +117,7 @@ impl Upgrade {
     }
 
     /// Write what a mark lacks. See [`Marks::complete`].
-    pub(crate) fn complete(
+    fn complete(
         &self,
         devices: &mut [&mut dyn Flash],
         mark: Mark,

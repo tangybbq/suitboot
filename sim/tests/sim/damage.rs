@@ -7,11 +7,14 @@
 //! operation, and then damage every byte of the trailer, or exchange it with
 //! one from another point.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 
 use sim::{Config, Image, Machine, Rng};
 use simflash::Unstable;
+use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
+use suitboot::front_end::TrustAnchor;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::{is_sectored, table_len};
@@ -23,6 +26,7 @@ on_both! {
     nothing_is_done_without_an_upgrade,
     a_request_needs_a_clean_slot,
     marks_only_count_with_their_own_table,
+    a_revert_that_has_begun_goes_on,
 }
 
 on_both_in_parts! {
@@ -32,7 +36,7 @@ on_both_in_parts! {
 
 /// What the primary slot may have after a boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Expected {
+pub enum Expected {
     /// The upgrade was not requested, or was reverted.
     Old,
     /// The new image was confirmed.
@@ -42,30 +46,40 @@ enum Expected {
 }
 
 /// Everything in both slots, between two operations of an upgrade.
-struct Snapshot {
+pub struct Snapshot {
     /// What was being done, and how many operations of it were.
-    name: String,
-    primary: Vec<u8>,
-    upgrade: Vec<u8>,
-    expected: Expected,
+    pub name: String,
+    pub primary: Vec<u8>,
+    pub upgrade: Vec<u8>,
+    pub expected: Expected,
 }
 
 /// Every snapshot of one upgrade that is confirmed and one that is reverted.
-struct Snapshots {
+pub struct Snapshots {
     code: Code,
     config: Config,
-    room: Room,
+    pub room: Room,
+    /// The number of pages in each image.
+    count: u32,
     old: Vec<u8>,
     new: Vec<u8>,
+    /// Both images.
+    pub accepted: [Image; 2],
+    anchors: [TrustAnchor; 2],
     /// How much of the trailer the table takes. The marks come after it.
     table_len: u32,
-    list: Vec<Snapshot>,
+    pub list: Vec<Snapshot>,
+    /// Which of them are from each time that something was done.
+    done: Vec<(Action, Range<usize>)>,
+    /// What the last boot gave to start.
+    start: RefCell<Option<Start>>,
 }
 
 /// What the application or the bootloader does next.
-#[derive(Clone, Copy, Debug)]
-enum Action {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
     Request,
+    /// This installs or reverts, whichever is next.
     Boot,
     Confirm,
     CleanUp,
@@ -73,17 +87,28 @@ enum Action {
 
 impl Snapshots {
     fn new(code: Code, config: &Config) -> Self {
+        Self::with_images(code, config, "a", "b")
+    }
+
+    /// The images have to have the same number of pages.
+    pub fn with_images(code: Code, config: &Config, old: &str, new: &str) -> Self {
         let room = Room::new(code, config);
-        let image = |page| Image::new(config, 1, page).truncated(room.image);
-        let (old, new) = (image("a"), image("b"));
+        let count = old.len() as u32;
+        let image = |pages| Image::new(config, 1, pages).truncated(room.image);
+        let (old, new) = (image(old), image(new));
         let mut snapshots = Snapshots {
             code,
             config: config.clone(),
             room,
+            count,
             old: old.data().to_vec(),
             new: new.data().to_vec(),
+            anchors: [&old, &new].map(Image::trust_anchor),
+            accepted: [old.clone(), new.clone()],
             table_len: 0,
             list: Vec::new(),
+            done: Vec::new(),
+            start: RefCell::new(None),
         };
 
         // Each action, and what is expected while it is done and after it.
@@ -124,10 +149,33 @@ impl Snapshots {
     ) -> Result<(), Error> {
         let buffer = &mut vec![0; self.room.buffer as usize];
         match action {
-            Action::Request => self.code.request(devices, slots, 1, buffer),
-            Action::Boot => self.code.boot(devices, slots, buffer),
+            Action::Request => self.code.request(devices, slots, self.count, buffer),
+            Action::Boot => {
+                let start = self.code.boot(devices, slots, &self.anchors, buffer)?;
+                assert_eq!(start.is_some(), self.code.authenticates());
+                self.start.replace(start);
+                Ok(())
+            }
             Action::Confirm => self.code.confirm(devices, slots, buffer),
             Action::CleanUp => self.code.clean_up(devices, slots, buffer),
+        }
+    }
+
+    /// Check what the last boot gave to start, if it could.
+    fn check_start(&self, machine: &Machine) -> Result<(), String> {
+        match self.start.take() {
+            Some(start) => machine.check_start(&start, &self.accepted),
+            None => Ok(()),
+        }
+    }
+
+    /// The error that a boot can fail with, if the primary slot has a whole
+    /// image or not. One that authenticates it only fails if it has none.
+    fn allowed_failure(&self, is_whole: bool) -> Option<Error> {
+        match (self.code.authenticates(), is_whole) {
+            (true, true) => None,
+            (true, false) => Some(Error::NotAuthenticated),
+            (false, _) => Some(Error::PageMismatch),
         }
     }
 
@@ -157,6 +205,7 @@ impl Snapshots {
         // The last one is after the whole action.
         let end = self.snapshot(machine, format!("after {action:?}"), after);
         self.list.push(end);
+        self.done.push((action, start..self.list.len()));
     }
 
     fn snapshot(&self, machine: &Machine, name: String, expected: Expected) -> Snapshot {
@@ -171,8 +220,14 @@ impl Snapshots {
         }
     }
 
+    /// The snapshots from the `nth` time that an action was done.
+    pub fn during(&self, action: Action, nth: usize) -> &[Snapshot] {
+        let mut done = self.done.iter().filter(|(done, _)| *done == action);
+        &self.list[done.nth(nth).unwrap().1.clone()]
+    }
+
     /// Put a snapshot back.
-    fn restore(&self, machine: &mut Machine, snapshot: &Snapshot) {
+    pub fn restore(&self, machine: &mut Machine, snapshot: &Snapshot) {
         let slots = self.config.slots();
         machine.load_bytes(slots.primary(), 0, &snapshot.primary);
         machine.load_bytes(slots.upgrade(), 0, &snapshot.upgrade);
@@ -202,7 +257,7 @@ impl Snapshots {
         machine.load_bytes(slots.upgrade(), self.config.page_size(), new);
         let buffer = &mut vec![0; self.room.buffer as usize];
         self.code
-            .write_table(&mut machine.devices(), slots, 1, buffer)
+            .write_table(&mut machine.devices(), slots, self.count, buffer)
             .unwrap();
         self.trailer(&machine)
     }
@@ -385,10 +440,14 @@ fn a_damaged_byte_is_not_misunderstood(code: Code, index: usize) {
                         })
                     });
                     // The only copy of a page may be in the first page.
-                    if offset < page_size && result == Ok(Err(Error::PageMismatch)) {
+                    if offset < page_size
+                        && let Ok(Err(error)) = result
+                        && snapshots.allowed_failure(before.is_some()) == Some(error)
+                    {
                         break;
                     }
                     assert_eq!(result, Ok(Ok(())), "{}", what());
+                    snapshots.check_start(&machine).unwrap();
                     machine.check_stable().unwrap();
                     let found = snapshots.found(&machine);
                     assert!(found.is_some(), "a broken image: {}", what());
@@ -430,12 +489,17 @@ fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
                         machine.load_bytes(slots.upgrade(), 0, page);
                     }
                     for _ in 0..2 {
+                        let allowed = snapshots.found(&machine).is_some();
+                        let allowed = snapshots.allowed_failure(allowed);
                         let result =
                             machine.run(None, |machine| snapshots.act(machine, Action::Boot));
                         let what = || format!("{} on {}: {config}", other.name, snapshot.name);
                         match result {
-                            Ok(Ok(())) => completed += 1,
-                            Ok(Err(Error::PageMismatch)) => refused += 1,
+                            Ok(Ok(())) => {
+                                snapshots.check_start(&machine).unwrap();
+                                completed += 1;
+                            }
+                            Ok(Err(error)) if allowed == Some(error) => refused += 1,
                             _ => panic!("{result:?}: {}", what()),
                         }
                     }
@@ -445,6 +509,55 @@ fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
     }
     println!("{completed} boots completed, {refused} were refused");
     assert!(completed > 0 && refused > 0);
+}
+
+/// A confirmation that was interrupted can be missed on one boot, which then
+/// starts to revert, and be there on the next. The revert has to go on.
+fn a_revert_that_has_begun_goes_on(code: Code) {
+    let mut count = 0;
+    for config in configs() {
+        let snapshots = Snapshots::new(code, &config);
+        let trailer = snapshots.room.trailer as usize;
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let mut boot = |snapshot: &Snapshot| {
+            snapshots.restore(&mut machine, snapshot);
+            let result = machine.run(None, |machine| snapshots.act(machine, Action::Boot));
+            assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
+            snapshots.check_start(&machine).unwrap();
+            snapshots.found(&machine)
+        };
+
+        // This writes two marks, which take as long as each other, so the first
+        // half of it is only the confirmation.
+        let confirm = snapshots.during(Action::Confirm, 0);
+        let before = &confirm[0].upgrade;
+        let confirmed = &confirm[(confirm.len() - 2) / 2];
+        assert_eq!(boot(confirmed), Some(Expected::New));
+
+        // The first two boots are installs, and this is the revert. Once the
+        // primary slot has changed, it has been recorded.
+        for snapshot in snapshots.during(Action::Boot, 2) {
+            if snapshot.primary == confirm[0].primary {
+                continue;
+            }
+            let mut both = snapshot.upgrade.clone();
+            for at in trailer..both.len() {
+                if confirmed.upgrade[at] != before[at] {
+                    both[at] = confirmed.upgrade[at];
+                }
+            }
+            assert_ne!(both, snapshot.upgrade);
+            let found = boot(&Snapshot {
+                name: format!("confirmed, and {}", snapshot.name),
+                primary: snapshot.primary.clone(),
+                upgrade: both,
+                expected: Expected::Old,
+            });
+            assert_eq!(found, Some(Expected::Old), "{}: {config}", snapshot.name);
+            count += 1;
+        }
+    }
+    assert!(count > 0);
 }
 
 /// If the table is replaced by one for another image, the marks that are left
@@ -463,8 +576,16 @@ fn marks_only_count_with_their_own_table(code: Code) {
         for snapshot in &snapshots.list {
             snapshots.restore(&mut machine, snapshot);
             machine.load_bytes(slot, trailer, table);
+            let is_whole = snapshots.found(&machine).is_some();
             let result = machine.run(None, |machine| {
-                snapshots.act(machine, Action::Boot)?;
+                let result = snapshots.act(machine, Action::Boot);
+                let starts = is_whole || !snapshots.code.authenticates();
+                let expected = if starts {
+                    Ok(())
+                } else {
+                    Err(Error::NotAuthenticated)
+                };
+                assert_eq!(result, expected);
                 snapshots.act(machine, Action::Confirm)
             });
             assert_eq!(result, Ok(Ok(())), "{}: {config}", snapshot.name);
@@ -494,12 +615,15 @@ fn nothing_is_done_without_an_upgrade(code: Code) {
                 let data: Vec<u8> = (0..slot.size()).map(|_| rng.next_u64() as u8).collect();
                 machine.load_bytes(slot, 0, &data);
             }
+            let image = Image::new(&config, 1, "a").truncated(room.image);
+            machine.load(config.slots().primary(), 0, &image);
+            let anchors = [image.trust_anchor()];
             let before = snapshots(&machine);
             let buffer = &mut vec![0; room.buffer as usize];
             let result = machine.run(None, |machine| {
                 let (devices, slots) = (&mut machine.devices(), config.slots());
                 for _ in 0..2 {
-                    code.boot(devices, slots, buffer)?;
+                    code.boot(devices, slots, &anchors, buffer)?;
                     code.confirm(devices, slots, buffer)?;
                 }
                 Ok(())
@@ -547,11 +671,12 @@ fn a_request_needs_a_clean_slot(code: Code) {
             }
             let devices = &mut machine.devices();
             code.request(devices, slots, 1, buffer).unwrap();
-            code.boot(devices, slots, buffer).unwrap();
+            let anchors = [old.trust_anchor(), new.trust_anchor()];
+            code.boot(devices, slots, &anchors, buffer).unwrap();
             if keep {
                 code.confirm(devices, slots, buffer).unwrap();
             } else {
-                code.boot(devices, slots, buffer).unwrap();
+                code.boot(devices, slots, &anchors, buffer).unwrap();
             }
             refused(&mut machine, 1, Error::NotErased, buffer);
             machine.load(slots.primary(), 0, &old);
