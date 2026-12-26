@@ -429,11 +429,11 @@ mod tests {
             &mut self,
             call: impl FnOnce(&mut [&mut dyn Flash], &Layout, &mut Buffer<'_>) -> R,
         ) -> R {
-            let page_size = self.upgrade.page_size as usize;
             let devices: &mut [&mut dyn Flash] = &mut [&mut self.primary, &mut self.upgrade];
             let layout = layout(devices).unwrap();
+            // Only a page of this is used, but a signature may need more.
             let mut data = [0; SIZE];
-            let mut buffer = Buffer::new(&layout, &mut data[..page_size]).unwrap();
+            let mut buffer = Buffer::new(&layout, &mut data).unwrap();
             call(devices, &layout, &mut buffer)
         }
 

@@ -14,6 +14,9 @@ use crate::flash::Flash;
 use crate::front_end::Content;
 use crate::image::ImageView;
 
+/// Nothing has to be read in one piece.
+pub(crate) const LONGEST_READ: u32 = 0;
+
 // A list like this is no way to trust an image, so it must not get into a
 // bootloader. Nothing that runs under one of these is a bootloader.
 #[cfg(not(any(unix, windows)))]

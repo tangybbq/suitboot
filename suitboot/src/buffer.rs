@@ -3,6 +3,7 @@
 //! The memory that pages are copied through.
 
 use crate::error::Error;
+use crate::front_end::LONGEST_READ;
 use crate::layout::Layout;
 
 /// Smaller pieces than this are slow, so a buffer has at least this, or a page
@@ -27,19 +28,26 @@ fn unit(layout: &Layout) -> u32 {
 /// A buffer from the caller, which is known to be large enough.
 #[derive(Debug)]
 pub struct Buffer<'a> {
+    /// All that the caller gave.
     data: &'a mut [u8],
+    /// How much of it pages are copied through.
+    used: usize,
 }
 
 impl<'a> Buffer<'a> {
     /// The size in bytes of the smallest buffer that can be used with
-    /// `layout`.
+    /// `layout`. That also depends on the image format, as a signature has to
+    /// fit. If the pages are tiny, this can be more than one of them.
+    // For some formats, the longest read is zero.
+    #[allow(clippy::unnecessary_min_or_max)]
     pub fn minimum_size(layout: &Layout) -> u32 {
-        unit(layout).max(SHORTEST.min(layout.page_size()))
+        let copying = unit(layout).max(SHORTEST.min(layout.page_size()));
+        copying.max(LONGEST_READ)
     }
 
-    /// Use as much of `data` as is a multiple of both write sizes, and at most
-    /// a page. This fails with [`Error::BufferTooSmall`] if it is smaller than
-    /// [`minimum_size`](Self::minimum_size).
+    /// Copy through as much of `data` as is a multiple of both write sizes, and
+    /// at most a page. This fails with [`Error::BufferTooSmall`] if `data` is
+    /// smaller than [`minimum_size`](Self::minimum_size).
     pub fn new(layout: &Layout, data: &'a mut [u8]) -> Result<Self, Error> {
         if data.len() < Self::minimum_size(layout) as usize {
             return Err(Error::BufferTooSmall);
@@ -47,12 +55,20 @@ impl<'a> Buffer<'a> {
         let most = data.len().min(layout.page_size() as usize);
         let unit = unit(layout) as usize;
         Ok(Buffer {
-            data: &mut data[..most / unit * unit],
+            used: most / unit * unit,
+            data,
         })
     }
 
-    /// The part to use, which is a multiple of both write sizes.
+    /// The part to copy through, which is a multiple of both write sizes.
     pub(crate) fn data(&mut self) -> &mut [u8] {
+        &mut self.data[..self.used]
+    }
+
+    /// All of it, for metadata that has to be read in one piece. This is at
+    /// least [`LONGEST_READ`] bytes, even if a page is not.
+    #[cfg(feature = "front-end-mcuboot")]
+    pub(crate) fn whole(&mut self) -> &mut [u8] {
         self.data
     }
 }
@@ -63,18 +79,21 @@ mod tests {
     use crate::layout::Slot;
     use crate::test_flash::TestFlash;
 
-    /// Check the minimum, and how much is used of buffers of some sizes.
+    /// Check the minimum, and how much is used of buffers of some sizes. Those
+    /// that are too small for the image format are left out.
+    #[allow(clippy::unnecessary_min_or_max)]
     fn check(page_size: u32, write_sizes: (u32, u32), minimum: u32, used: &[(usize, usize)]) {
         let mut primary = TestFlash::new(page_size, write_sizes.0);
         let mut upgrade = TestFlash::new(page_size, write_sizes.1);
         let slot = |device| Slot::new(device, 0, page_size);
         let layout = Layout::new(&[&mut primary, &mut upgrade], slot(0), slot(1)).unwrap();
+        let minimum = minimum.max(LONGEST_READ);
         assert_eq!(Buffer::minimum_size(&layout), minimum);
 
         let mut data = [0; 2048];
         let result = Buffer::new(&layout, &mut data[..minimum as usize - 1]);
         assert!(matches!(result, Err(Error::BufferTooSmall)));
-        for &(size, expected) in used {
+        for &(size, expected) in used.iter().filter(|used| used.0 >= minimum as usize) {
             let mut buffer = Buffer::new(&layout, &mut data[..size]).unwrap();
             assert_eq!(buffer.data().len(), expected, "{size}");
         }

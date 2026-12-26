@@ -16,6 +16,8 @@
 //!   to keep the place in it.
 //! - `FrontEnd::next`, which gives the next command, or `None` at the end. The
 //!   one before it has succeeded by then.
+//! - `LONGEST_READ`, which is how much it has to read into the buffer in one
+//!   piece. The buffer is never smaller than this.
 //!
 //! A front end may leave the digest of the image to the executor, as long as
 //! the signature covers the one that it puts in a command. Until that has
@@ -24,18 +26,25 @@
 //! if, it is known to match. A value that needs this, such as a version, can
 //! be read then, and put in a command that comes after the match.
 
+#[cfg(all(feature = "front-end-test", feature = "front-end-mcuboot"))]
+compile_error!("more than one image format is selected: `front-end-test` and `front-end-mcuboot`");
+
 #[cfg(feature = "front-end-test")]
 mod accept_list;
-#[cfg(not(feature = "front-end-test"))]
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+mod mcuboot;
+#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
 mod none;
 
 #[cfg(feature = "front-end-test")]
 use accept_list as selected;
-#[cfg(not(feature = "front-end-test"))]
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+use mcuboot as selected;
+#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
 use none as selected;
 
-pub(crate) use selected::FrontEnd;
 pub use selected::TrustAnchor;
+pub(crate) use selected::{FrontEnd, LONGEST_READ};
 
 /// Where the parts of an image are, as its metadata says. The offsets are in
 /// the image, whichever slot it is in.

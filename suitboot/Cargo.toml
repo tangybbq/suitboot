@@ -24,6 +24,12 @@ digest-sha256 = ["dep:sha2"]
 # This one is only for tests, and does not build for a bare metal target. It has
 # no signatures: it is given the digests of the images to accept.
 front-end-test = ["digest-sha256"]
+# The header and TLVs of MCUboot. It needs at least one of the algorithms below.
+front-end-mcuboot = []
+# The algorithms that an image can be signed with. A trust anchor is a key for
+# one of them.
+sig-ecdsa-p256 = ["digest-sha256", "dep:p256"]
 
 [dependencies]
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"], optional = true }
 sha2 = { version = "0.11.3", default-features = false, optional = true }

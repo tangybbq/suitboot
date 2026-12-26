@@ -21,6 +21,17 @@ pub enum Digest {
     Sha256([u8; 32]),
 }
 
+impl Digest {
+    /// The bytes of the digest, whichever function it is from.
+    #[cfg(feature = "front-end-mcuboot")]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        match self {
+            #[cfg(feature = "digest-sha256")]
+            Digest::Sha256(bytes) => bytes,
+        }
+    }
+}
+
 /// The calculation of one digest.
 #[derive(Clone, Debug)]
 pub enum DigestHasher {

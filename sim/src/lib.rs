@@ -21,7 +21,9 @@ mod trace;
 pub use config::{Config, Slots};
 pub use ffi::{CCode, page_hash_in_c, page_hashes_equal_in_c, sha256_in_c, through_c};
 pub use image::{Image, random_pages};
-pub use implementation::{Implementation, RustCode, Trailer, Trailers, UncheckedRustCode};
+#[cfg(feature = "front-end-test")]
+pub use implementation::UncheckedRustCode;
+pub use implementation::{Implementation, RustCode, Trailer, Trailers};
 pub use machine::Machine;
 pub use rng::Rng;
 pub use search::{Failure, Scenario, Search, Stats, Step, WithinPage};

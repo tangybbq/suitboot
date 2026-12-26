@@ -362,7 +362,8 @@ mod tests {
             let primary = Slot::new(0, PRIMARY_SLOT as u32, 2 * PAGE as u32);
             let upgrade = Slot::new(0, UPGRADE_SLOT as u32, 13 * PAGE as u32);
             let layout = Layout::new(devices, primary, upgrade).unwrap();
-            let mut data = [0; PAGE];
+            // Only a page of this is used, but a signature may need more.
+            let mut data = [0; 2 * PAGE];
             let mut buffer = Buffer::new(&layout, &mut data).unwrap();
             call(devices, &layout, &mut buffer)
         }

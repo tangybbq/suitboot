@@ -8,9 +8,20 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["front-end-test"]
+# The image format, which only one of can be built at a time. Each one has tests
+# of its own. Nearly all of them use the first, which is the default.
+front-end-test = ["suitboot/front-end-test"]
+# For this one, use `--no-default-features`.
+front-end-mcuboot = ["suitboot/front-end-mcuboot", "suitboot/sig-ecdsa-p256", "dep:p256"]
+
 [dependencies]
+# Only the tests use this, to sign images. A dev-dependency cannot be optional,
+# and the other tests do not need it.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"], optional = true }
 simflash = { path = "../simflash" }
-suitboot = { path = "../suitboot", features = ["front-end-test"] }
+suitboot = { path = "../suitboot" }
 
 [dev-dependencies]
 # What the SHA-256 in C is compared with.
@@ -18,6 +29,14 @@ sha2 = { version = "0.11.3", default-features = false }
 
 [build-dependencies]
 cc = "1.2"
+
+[[test]]
+name = "sim"
+required-features = ["front-end-test"]
+
+[[test]]
+name = "mcuboot"
+required-features = ["front-end-mcuboot"]
 
 # As for the workspace, except that `ffi` has to be able to allow unsafe
 # code, which `forbid` would prevent.

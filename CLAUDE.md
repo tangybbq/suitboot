@@ -5,8 +5,8 @@ manifests. The first step is a new swap algorithm with the current MCUboot
 image format, and SUIT comes after that. The hash table, the swap, the
 state marks and the boot decision work in Rust and C, and are tested
 against simulated flash. The commands and the authentication of images only
-work in Rust, with a front end that is only for tests. There are no real
-image formats yet. `PLAN.md` has the order of the work.
+work in Rust. That has two front ends: the MCUboot format with ECDSA P-256,
+and one that is only for tests. `PLAN.md` has the order of the work.
 
 ## Read first
 
@@ -43,9 +43,24 @@ image formats yet. `PLAN.md` has the order of the work.
   both implementations, and `tests/sim/compare.rs` requires the same calls
   to the flash from each.
 
-`cargo test` runs everything, in about 75 seconds. Also check
-`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and
-`cargo build -p suitboot --target thumbv7em-none-eabi`.
+A build has only one image format, so the tests take two commands. The
+first uses the front end for tests, and takes about 75 seconds. The second
+uses signed MCUboot images, and takes a few.
+
+```
+cargo test
+cargo test -p sim -p suitboot --no-default-features \
+    --features sim/front-end-mcuboot
+```
+
+Also check these. Run clippy with the options of the second command too,
+and the build with `--features front-end-mcuboot,sig-ecdsa-p256` too.
+
+```
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+cargo build -p suitboot --target thumbv7em-none-eabi
+```
 
 ## References
 

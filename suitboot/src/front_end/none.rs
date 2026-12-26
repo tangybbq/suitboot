@@ -10,6 +10,9 @@ use crate::flash::Flash;
 use crate::front_end::Content;
 use crate::image::ImageView;
 
+/// Nothing has to be read in one piece.
+pub(crate) const LONGEST_READ: u32 = 0;
+
 /// There is nothing that can be trusted, so this has no values.
 #[derive(Clone, Copy, Debug)]
 pub enum TrustAnchor {}

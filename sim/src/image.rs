@@ -3,6 +3,7 @@
 //! Images to install.
 
 use suitboot::digest::{Digest, DigestHasher};
+#[cfg(feature = "front-end-test")]
 use suitboot::front_end::TrustAnchor;
 
 use crate::config::Config;
@@ -93,6 +94,7 @@ impl Image {
     }
 
     /// What makes the bootloader accept it.
+    #[cfg(feature = "front-end-test")]
     pub fn trust_anchor(&self) -> TrustAnchor {
         TrustAnchor::new(self.digest(), self.data.len() as u32, self.start())
     }

@@ -170,7 +170,7 @@ Each part is done when the suite passes on every configuration it supports.
       checked before a swap starts or resumes.
 - [x] Move the new image to the start of the upgrade slot, as in
       `docs/swap.md`. Change the model, then both languages.
-- [ ] MCUboot front end, with ECDSA P-256. Check it against the samples in
+- [x] MCUboot front end, with ECDSA P-256. Check it against the samples in
       `docs/suit/samples`.
 - [ ] ECDSA P-384 with SHA-384, and a build without P-256.
 - [ ] LMS, as in MCUboot pull request 2707. It needs a larger buffer.

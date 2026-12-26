@@ -12,13 +12,19 @@ mod blank;
 pub mod boot;
 pub mod buffer;
 // Without an image format, nothing gives any commands.
-#[cfg_attr(not(feature = "front-end-test"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot")),
+    allow(dead_code)
+)]
 mod command;
 pub mod digest;
 pub mod error;
 mod executor;
 pub mod flash;
-#[cfg_attr(not(feature = "front-end-test"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot")),
+    allow(dead_code)
+)]
 pub mod front_end;
 pub mod hash;
 mod image;
@@ -26,6 +32,8 @@ pub mod layout;
 mod marks;
 mod operations;
 mod pages;
+#[cfg(feature = "front-end-mcuboot")]
+mod signature;
 pub mod swap;
 pub mod table;
 #[cfg(test)]

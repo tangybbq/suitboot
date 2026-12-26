@@ -11,7 +11,9 @@ use suitboot::front_end::TrustAnchor;
 use suitboot::layout::Layout;
 use suitboot::swap::{self, Direction};
 use suitboot::table::{self, Table};
-use suitboot::{application, trailer, unchecked};
+#[cfg(feature = "front-end-test")]
+use suitboot::unchecked;
+use suitboot::{application, trailer};
 
 use crate::config::Slots;
 
@@ -142,6 +144,7 @@ pub struct RustCode;
 /// The parts of the implementation in Rust that there are in C as well, to
 /// compare the two. Only the bootloader differs, which does not authenticate
 /// anything.
+#[cfg(feature = "front-end-test")]
 #[derive(Clone, Copy, Debug)]
 pub struct UncheckedRustCode;
 
@@ -260,6 +263,7 @@ impl Implementation for RustCode {
     }
 }
 
+#[cfg(feature = "front-end-test")]
 impl Implementation for UncheckedRustCode {
     fn name(&self) -> &'static str {
         "unchecked Rust"

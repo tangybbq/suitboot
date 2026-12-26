@@ -44,9 +44,10 @@ those of the manifest draft.
 The parameters are image-digest, image-size and source-component.
 
 There are three sequences. For the MCUboot format the front end produces
-the ones below, which match sample 21 in
-[suit/samples](suit/samples/README.md). Component 0 is the primary slot,
-and 1 is the upgrade slot.
+the ones below, which do the same as sample 21 in
+[suit/samples](suit/samples/README.md). The sample sets the digest and size
+in its shared sequence, and the source just before the swap. Component 0 is
+the primary slot, and 1 is the upgrade slot.
 
 | Sequence | Commands |
 |---|---|
@@ -169,8 +170,9 @@ copies from is still good.
 - **The digest type has to allow for each algorithm.** P-384 uses SHA-384
   in the MCUboot format. This is separate from the hash of the pages.
 - **A signature is read whole into the caller's buffer**, so the smallest
-  size of the buffer depends on the algorithms that are built in. The two
-  ECDSA ones take about 100 bytes, which makes no difference.
+  size of the buffer depends on the algorithms that are built in. For P-256
+  that is 72 bytes, which only matters if the pages are smaller. The
+  application's calls have the same minimum.
 
 LMS follows [MCUboot pull request
 2707](https://github.com/mcu-tools/mcuboot/pull/2707), which is still open.
@@ -194,7 +196,25 @@ The SUIT algorithm profiles recommend HSS/LMS, and have none for P-384.
   images that depend on another one.
 - **Ignored**: other TLVs that are not understood. This includes the
   security counter until there is support for it. See
-  [security.md](security.md#downgrades).
+  [security.md](security.md#downgrades). The load address is ignored too,
+  as only the flags say whether it is used.
+- **There is exactly one digest**, of any kind. An image with two is
+  refused, even if only one of them is supported.
+- **A digest, key hash or signature in the protected TLVs is refused**, not
+  ignored. No proper image has one there, and another reader could disagree
+  on which one counts.
+- **Each key hash selects the key for the next signature only.** A
+  signature without one is not used. An image can have several, and one
+  good signature is enough.
+- **At most eight signatures are tried**, not counting those for unknown
+  keys. The TLVs have room for over a thousand bad ones, which would hold
+  up a boot for a long time. A good signature after eight bad ones is refused.
+  The number is a guess until the time is measured on a device.
+- **An image without a body is refused**, as it would start in its own
+  TLVs.
+
+A trusted key is given as its SPKI structure in DER, with an uncompressed
+point. The code computes the key's hash itself.
 
 ## Checking it
 
@@ -206,10 +226,12 @@ against SUIT during the first step, before there is a SUIT front end in the
 bootloader.
 
 Most tests of upgrades use images of a few very small pages, which have no
-room for a header and a signature. For those there is a front end used only
-by the tests, where the keys are the digests of the images to accept. It
-must not be possible to select it for a bootloader, so it does not compile
-for a bare metal target. If no front end is selected, no image is accepted.
+room for a header and a signature. The tests with signed images are fewer,
+and are built separately, as a build has only one format. For the others
+there is a front end used only by the tests, where the keys are the digests
+of the images to accept. It must not be possible to select it for a
+bootloader, so it does not compile for a bare metal target. If no front end
+is selected, no image is accepted.
 
 ## Open questions
 

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Images that someone changed after they were signed.
+
+use sim::Machine;
+use simflash::Unstable;
+use suitboot::flash::Error;
+
+use crate::image::{COUNTER, ECDSA_SIGNATURE};
+use crate::image::{CUSTOM, Content, KEY_HASH, Key, SHA256, sha256, signature_tlvs, tlv};
+use crate::system::{System, configs, sectored, two_devices};
+
+const START: u32 = 40;
+
+/// An image with every kind of TLV, and where the unprotected ones are.
+struct Signed {
+    key: Key,
+    content: Content,
+    image: Vec<u8>,
+    tlvs: usize,
+}
+
+impl Signed {
+    fn new() -> Self {
+        let key = Key::new(1);
+        let mut content = Content::new(1, START as u16, 45);
+        content.protected = [tlv(COUNTER, &[1, 0, 0, 0]), tlv(CUSTOM, &[9; 3])].concat();
+        let covered = content.build();
+        let mut tlvs = signature_tlvs(&sha256(&covered), &key);
+        // Nothing depends on this one.
+        tlvs.extend(tlv(CUSTOM, &[0xff; 5]));
+        Signed {
+            key,
+            image: content.with_tlvs(&tlvs),
+            content,
+            tlvs: covered.len(),
+        }
+    }
+
+    fn system(&self) -> System {
+        System::new(sectored(), vec![self.key.anchor()])
+    }
+}
+
+/// Whether an image in the primary slot starts. If not, the image has to be the
+/// reason. The upgrade slot is blank.
+fn starts(system: &System, image: &[u8]) -> bool {
+    let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
+    system.load(&mut machine, image);
+    let mut result = Err(Error::Device);
+    let run = machine.run(None, |machine| {
+        result = system.boot(machine);
+        Ok(())
+    });
+    assert_eq!(run, Ok(Ok(())));
+    match result {
+        Ok(start) => {
+            assert_eq!(start, START);
+            true
+        }
+        Err(Error::NotAuthenticated | Error::ImageBounds) => false,
+        Err(error) => panic!("unexpected {error:?}"),
+    }
+}
+
+/// Only these bytes of an image can change: the type and the data of an
+/// unprotected TLV that is ignored, and what comes after the image.
+#[test]
+fn no_changed_bit_is_accepted() {
+    let signed = Signed::new();
+    let system = signed.system();
+    let end = signed.image.len();
+    let mut image = signed.image.clone();
+    image.resize(end + 16, 0xff);
+    assert!(starts(&system, &image));
+
+    let ignored = end - 9;
+    let free: Vec<usize> = [ignored, ignored + 1]
+        .into_iter()
+        .chain(ignored + 4..image.len())
+        .collect();
+    for at in 0..image.len() {
+        for bit in 0..8 {
+            let mut changed = image.clone();
+            changed[at] ^= 1 << bit;
+            let is_free = free.contains(&at);
+            assert_eq!(starts(&system, &changed), is_free, "byte {at}, bit {bit}");
+        }
+    }
+}
+
+/// The same for an image that is to be installed. The old one is started
+/// instead, and the application can then clean up.
+#[test]
+fn no_changed_byte_is_installed() {
+    let signed = Signed::new();
+    for config in [sectored(), two_devices()] {
+        let system = System::new(config, vec![signed.key.anchor()]);
+        let old = Content::new(9, 64, 30).signed(&signed.key);
+        let end = signed.image.len() - 9;
+        for at in 0..=end {
+            let mut changed = signed.image.clone();
+            // After the last of these, only bytes that do not matter are left.
+            changed[at] ^= 0x10;
+            let is_good = at == end;
+            let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
+            system.load(&mut machine, &old);
+            system.upgrade(&mut machine, &changed).unwrap();
+            let start = system.boot(&mut machine);
+            assert_eq!(start, Ok(if is_good { START } else { 64 }), "byte {at}");
+            assert!(system.has(&machine, if is_good { &changed } else { &old }));
+            assert_eq!(system.clean_up(&mut machine).is_ok(), !is_good);
+        }
+    }
+}
+
+#[test]
+fn a_truncated_image_is_not_accepted() {
+    let signed = Signed::new();
+    let system = signed.system();
+    // The last five bytes are what is there anyway.
+    for len in 0..signed.image.len() - 5 {
+        assert!(!starts(&system, &signed.image[..len]), "{len} bytes");
+    }
+    assert!(starts(&system, &signed.image[..signed.image.len() - 5]));
+}
+
+#[test]
+fn no_other_length_is_accepted() {
+    let signed = Signed::new();
+    let system = signed.system();
+    let image = &signed.image;
+    let protected = usize::from(START as u16) + 45;
+    let first = signed.tlvs + 4;
+    let signature = first + 36 + 36;
+    let custom = image.len() - 9;
+    assert_eq!(image[signature], ECDSA_SIGNATURE as u8);
+    let extremes = [
+        0, 1, 2, 3, 4, 5, 7, 8, 31, 32, 33, 64, 72, 73, 0xff, 0x100, 0x7fff, 0x8000, 0xfffb,
+        0xfffc, 0xfffd, 0xfffe, 0xffff,
+    ];
+    for at in [
+        8,
+        10,
+        12,
+        14,
+        protected + 2,
+        protected + 4 + 2,
+        protected + 12 + 2,
+        signed.tlvs + 2,
+        first + 2,
+        first + 36 + 2,
+        signature + 2,
+        custom + 2,
+    ] {
+        let right = u16::from_le_bytes([image[at], image[at + 1]]);
+        let near = [right.wrapping_sub(1), right.wrapping_add(1)];
+        for value in extremes.into_iter().chain(near) {
+            let mut changed = image.clone();
+            changed[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
+            assert_eq!(starts(&system, &changed), value == right, "{at}: {value}");
+        }
+    }
+    for size in [u32::MAX, u32::MAX - 39, u32::MAX - 40, 1 << 31, 1 << 16] {
+        let mut changed = image.clone();
+        changed[12..16].copy_from_slice(&size.to_le_bytes());
+        assert!(!starts(&system, &changed), "{size:#x}");
+    }
+}
+
+#[test]
+fn a_changed_body_needs_a_new_signature() {
+    let signed = Signed::new();
+    let (key, other_key) = (&signed.key, Key::new(2));
+    let mut changed = signed.content.clone();
+    changed.body[20] ^= 1;
+    let old_digest = sha256(&signed.content.build());
+    let digest = sha256(&changed.build());
+    let image = |key_hash: [u8; 32], signature: Vec<u8>| {
+        changed.with_tlvs(
+            &[
+                tlv(SHA256, &digest),
+                tlv(KEY_HASH, &key_hash),
+                tlv(ECDSA_SIGNATURE, &signature),
+            ]
+            .concat(),
+        )
+    };
+    for config in configs() {
+        let mut system = System::new(config, vec![key.anchor()]);
+        let old_signature = image(key.hash(), key.sign(&old_digest));
+        assert!(!starts(&system, &old_signature));
+        // Only the digest of the old one is signed.
+        let old_tlvs = signature_tlvs(&old_digest, key);
+        assert!(!starts(&system, &changed.with_tlvs(&old_tlvs)));
+
+        let by_other = image(other_key.hash(), other_key.sign(&digest));
+        assert!(!starts(&system, &by_other));
+        assert!(!starts(
+            &system,
+            &image(key.hash(), other_key.sign(&digest))
+        ));
+        assert!(!starts(
+            &system,
+            &image(other_key.hash(), key.sign(&digest))
+        ));
+
+        assert!(starts(&system, &image(key.hash(), key.sign(&digest))));
+        system.anchors.push(other_key.anchor());
+        assert!(starts(&system, &by_other));
+        // Each key is only used for its own hash.
+        assert!(!starts(
+            &system,
+            &image(key.hash(), other_key.sign(&digest))
+        ));
+        system.anchors.remove(0);
+        assert!(starts(&system, &by_other));
+        assert!(!starts(&system, &image(key.hash(), key.sign(&digest))));
+    }
+}
+
+/// An image is refused because of its flags even if they are signed.
+#[test]
+fn no_flag_is_supported() {
+    let signed = Signed::new();
+    let system = signed.system();
+    for bit in 0..32 {
+        let mut content = signed.content.clone();
+        content.flags = 1 << bit;
+        assert!(!starts(&system, &content.signed(&signed.key)), "{bit}");
+    }
+    assert!(starts(&system, &signed.content.signed(&signed.key)));
+}
