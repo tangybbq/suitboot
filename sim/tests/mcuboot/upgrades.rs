@@ -7,7 +7,19 @@ use simflash::Unstable;
 use suitboot::flash::Error;
 
 use crate::image::{COUNTER, Content, Key, tlv};
-use crate::system::{System, configs};
+use crate::system::{Code, System, configs};
+
+on_both! {
+    an_upgrade_can_be_confirmed_or_reverted,
+    a_new_image_with_a_bad_signature_is_not_installed,
+    an_old_image_without_a_trusted_key_does_not_come_back,
+}
+
+on_both_and_each_config! {
+    a_confirmed_upgrade_survives_a_loss,
+    a_reverted_upgrade_survives_a_loss,
+    an_upgrade_survives_further_losses,
+}
 
 /// The headers have different sizes, so where the image starts shows which one
 /// was accepted.
@@ -15,17 +27,17 @@ const OLD_START: u32 = 32;
 const NEW_START: u32 = 48;
 
 /// A system with two images, which each have a key.
-struct Setup {
-    system: System,
-    old: Vec<u8>,
-    new: Vec<u8>,
+pub struct Setup {
+    pub system: System,
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
 }
 
 impl Setup {
-    fn new(config: &Config) -> Self {
+    pub fn new(code: Code, config: &Config) -> Self {
         let (old_key, new_key) = (Key::new(1), Key::new(2));
         let anchors = vec![old_key.anchor(), new_key.anchor()];
-        let system = System::new(config.clone(), anchors);
+        let system = System::new(code, config.clone(), anchors);
         let mut new = Content::new(2, NEW_START as u16, 70);
         new.protected = tlv(COUNTER, &[1, 0, 0, 0]);
         // The old image is nearly as large as possible. The signature has 70 to
@@ -41,7 +53,7 @@ impl Setup {
 
     /// Boot, and check that it starts one of the images, which is all there.
     /// The result is whether it is the new one.
-    fn boot(&self, machine: &mut Machine) -> Result<bool, Error> {
+    pub fn boot(&self, machine: &mut Machine) -> Result<bool, Error> {
         let start = self.system.boot(machine)?;
         let is_new = start == NEW_START;
         let image = if is_new { &self.new } else { &self.old };
@@ -51,7 +63,7 @@ impl Setup {
     }
 
     /// Request the new image, without a loss.
-    fn requested(&self, machine: &mut Machine) {
+    pub fn requested(&self, machine: &mut Machine) {
         self.system.load(machine, &self.old);
         self.system.upgrade(machine, &self.new).unwrap();
     }
@@ -104,10 +116,9 @@ impl Setup {
     }
 }
 
-#[test]
-fn an_upgrade_can_be_confirmed_or_reverted() {
+fn an_upgrade_can_be_confirmed_or_reverted(code: Code) {
     for config in configs() {
-        let setup = Setup::new(&config);
+        let setup = Setup::new(code, &config);
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         let boot = |machine: &mut Machine| {
             let mut is_new = None;
@@ -135,41 +146,36 @@ fn an_upgrade_can_be_confirmed_or_reverted() {
 }
 
 /// Lose power once, at every point.
-fn survives_a_loss(scenario: fn(&Setup) -> Scenario<'_>) {
-    for config in configs() {
-        let setup = Setup::new(&config);
-        // The image is in several pages, and so is its metadata if they are
-        // small enough.
-        assert!(setup.old.len() as u32 > 2 * config.page_size());
-        match Search::single_loss(0).exhaustive(&scenario(&setup), 0..2) {
-            Ok(Stats { runs, .. }) => {
-                println!("{runs} runs on {config}");
-                assert!(runs > 50);
-            }
-            Err(failure) => panic!("{failure}"),
+fn survives_a_loss(code: Code, index: usize, scenario: fn(&Setup) -> Scenario<'_>) {
+    let config = &configs()[index];
+    let setup = Setup::new(code, config);
+    // The image is in several pages, and so is its metadata if they are
+    // small enough.
+    assert!(setup.old.len() as u32 > 2 * config.page_size());
+    match Search::single_loss(0).exhaustive(&scenario(&setup), 0..2) {
+        Ok(Stats { runs, .. }) => {
+            println!("{runs} runs on {config}");
+            assert!(runs > 50);
         }
+        Err(failure) => panic!("{failure}"),
     }
 }
 
-#[test]
-fn a_confirmed_upgrade_survives_a_loss() {
-    survives_a_loss(Setup::confirmed);
+fn a_confirmed_upgrade_survives_a_loss(code: Code, index: usize) {
+    survives_a_loss(code, index, Setup::confirmed);
 }
 
-#[test]
-fn a_reverted_upgrade_survives_a_loss() {
-    survives_a_loss(Setup::reverted);
+fn a_reverted_upgrade_survives_a_loss(code: Code, index: usize) {
+    survives_a_loss(code, index, Setup::reverted);
 }
 
-#[test]
-fn an_upgrade_survives_further_losses() {
-    for config in configs() {
-        let setup = Setup::new(&config);
-        for scenario in [setup.confirmed(), setup.reverted()] {
-            let search = Search::further_losses(2, 1);
-            if let Err(failure) = search.sample(&scenario, 0..100) {
-                panic!("{failure}");
-            }
+fn an_upgrade_survives_further_losses(code: Code, index: usize) {
+    let config = &configs()[index];
+    let setup = Setup::new(code, config);
+    for scenario in [setup.confirmed(), setup.reverted()] {
+        let search = Search::further_losses(2, 1);
+        if let Err(failure) = search.sample(&scenario, 0..100) {
+            panic!("{failure}");
         }
     }
 }
@@ -179,10 +185,9 @@ fn check_finished(system: &System, machine: &mut Machine) {
     assert_eq!(system.clean_up(machine), Ok(()));
 }
 
-#[test]
-fn a_new_image_with_a_bad_signature_is_not_installed() {
+fn a_new_image_with_a_bad_signature_is_not_installed(code: Code) {
     for config in configs() {
-        let mut setup = Setup::new(&config);
+        let mut setup = Setup::new(code, &config);
         // This is the last byte of the signature.
         *setup.new.last_mut().unwrap() ^= 1;
         let scenario = setup.scenario(
@@ -211,10 +216,9 @@ fn a_new_image_with_a_bad_signature_is_not_installed() {
 }
 
 /// The new bootloader no longer has the key of the old image.
-#[test]
-fn an_old_image_without_a_trusted_key_does_not_come_back() {
+fn an_old_image_without_a_trusted_key_does_not_come_back(code: Code) {
     for config in configs() {
-        let mut setup = Setup::new(&config);
+        let mut setup = Setup::new(code, &config);
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         setup.requested(&mut machine);
         assert_eq!(setup.boot(&mut machine), Ok(true));

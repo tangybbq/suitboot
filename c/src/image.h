@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* An image, wherever its pages are. */
+
+#ifndef SB_SRC_IMAGE_H
+#define SB_SRC_IMAGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "operations.h"
+#include "pages.h"
+#include "suitboot/buffer.h"
+#include "suitboot/digest.h"
+#include "suitboot/error.h"
+#include "suitboot/flash.h"
+#include "suitboot/table.h"
+
+/*
+ * An image to read, whose pages may be in either slot.
+ *
+ * The offsets are from the beginning of the image.  Nothing outside of the
+ * pages that it can use is ever read.
+ *
+ * This only refers to the pages, which have to outlive it.  It may be copied,
+ * and needs no deinit.
+ */
+struct sb_image_view {
+	const struct sb_pages *pages;
+	/* How many pages it can have. */
+	uint32_t count;
+	/*
+	 * Whether its pages are wherever a swap has got to with them.  If not,
+	 * they are all in the primary slot, in order.
+	 */
+	bool is_swapped;
+	/* For the primary slot: how to read it. */
+	enum sb_reading reading;
+	/* For a swap: which of its images this is, and how far it got. */
+	enum sb_image image;
+	struct sb_progress progress;
+};
+
+/*
+ * The image in the primary slot.  It ends where the largest image that can be
+ * swapped does.
+ */
+void sb_image_view_init_primary(struct sb_image_view *view,
+				const struct sb_pages *pages,
+				enum sb_reading reading);
+
+/*
+ * One of the images of a swap.  It ends with the last page that the table has.
+ */
+void sb_image_view_init_swapped(struct sb_image_view *view,
+				const struct sb_pages *pages,
+				enum sb_image image,
+				const struct sb_progress *progress);
+
+/* The pages of the slots that it is in. */
+const struct sb_pages *sb_image_view_pages(const struct sb_image_view *view);
+
+/* The most that the image can take, in bytes. */
+uint32_t sb_image_view_size(const struct sb_image_view *view);
+
+/*
+ * Read part of the image.  This fails with SB_ERROR_IMAGE_BOUNDS if that is not
+ * within it.  It fails with SB_ERROR_NOT_AUTHENTICATED if it has bad ECC, as
+ * nothing like that can be trusted.
+ */
+enum sb_error sb_image_view_read(const struct sb_image_view *view,
+				 const struct sb_flash *devices,
+				 uint32_t offset, uint8_t *buf, uint32_t len);
+
+/* Add part of the image to a digest.  This fails as reading it does. */
+enum sb_error sb_image_view_hash(const struct sb_image_view *view,
+				 const struct sb_flash *devices,
+				 uint32_t offset, uint32_t len,
+				 struct sb_digest_hasher *hasher,
+				 const struct sb_buffer *buffer);
+
+/*
+ * Check that every page of both images is what the table says, wherever it is.
+ * This fails with SB_ERROR_PAGE_MISMATCH if one is not.
+ *
+ * Those are the pages that the rest of the swap copies from, and those that a
+ * later revert would.  Before an install, that includes the copy of the last
+ * page of the old image that the application made.  The one in the primary slot
+ * is about to be replaced, and nothing depends on it.  It cannot be checked
+ * either, as an install that was interrupted there may have left no mark of its
+ * own.  The first page of the new image is the same for a revert.
+ *
+ * To find how far it got, a swap stops at the first copy that is not complete.
+ * It would only find a wrong entry after that once it got there, with part of
+ * the primary slot already replaced.
+ */
+enum sb_error sb_check_pages(const struct sb_flash *devices,
+			     const struct sb_table *table,
+			     const struct sb_progress *progress,
+			     const struct sb_buffer *buffer);
+
+#endif

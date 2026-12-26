@@ -238,7 +238,7 @@ static struct sb_page hashed_page(const struct sb_pages *pages,
 {
 	uint32_t index = position / 2;
 	return position % 2 == 0 ? sb_pages_primary(pages, index) :
-				   sb_pages_upgrade(pages, index);
+				   sb_pages_upgrade(pages, SB_IMAGE_NEW, index);
 }
 
 /* Find the hash of a table, from its header and the pages of the images. */

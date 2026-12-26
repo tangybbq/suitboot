@@ -13,9 +13,8 @@
 
 use std::cell::{OnceCell, RefCell};
 
-use sim::{Config, Image, Machine, Rng, Scenario, Search, Stats, random_pages};
+use sim::{Config, Image, Machine, Rng, Scenario, Search, Stats, TrustAnchor, random_pages};
 use suitboot::flash::Error;
-use suitboot::front_end::TrustAnchor;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
@@ -295,9 +294,7 @@ impl Lifetime {
             record.update(|state| state.after_lost_boot(installed));
             return Err(Error::PowerLoss);
         }
-        if let Some(start) = result? {
-            machine.check_start(&start, images).unwrap();
-        }
+        machine.check_start(&result?, images).unwrap();
         stable.unwrap();
         record.boot(&primary, machine.board().points() != points);
         if record.all(State::is_over) {
@@ -588,9 +585,8 @@ fn boot_to(code: Code, machine: &mut Machine, room: Room, page: &str) -> Result<
     let buffer = &mut vec![0; room.buffer as usize];
     let images = ["a", "b"].map(|page| Image::new(&config, 1, page).truncated(room.image));
     let anchors = images.each_ref().map(Image::trust_anchor);
-    if let Some(start) = code.boot(&mut machine.devices(), slots, &anchors, buffer)? {
-        machine.check_start(&start, &images).unwrap();
-    }
+    let start = code.boot(&mut machine.devices(), slots, &anchors, buffer)?;
+    machine.check_start(&start, &images).unwrap();
     let size = slots.primary().size();
     machine.check_stable_in(slots.primary(), 0..size).unwrap();
     let image = Image::new(&config, 1, page).truncated(room.image);

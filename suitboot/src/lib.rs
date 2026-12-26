@@ -39,6 +39,4 @@ pub mod table;
 #[cfg(test)]
 mod test_flash;
 pub mod trailer;
-#[cfg(feature = "front-end-test")]
-pub mod unchecked;
 mod upgrade;

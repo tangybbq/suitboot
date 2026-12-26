@@ -4,30 +4,41 @@
 //! accepted or something has been tampered with. `docs/security.md` has what
 //! is expected.
 //!
-//! Only the Rust authenticates images so far. The images here have two pages
-//! where there is room, so that a swap can have pages of both in each slot.
+//! The images here have two pages where there is room, so that a swap can have
+//! pages of both in each slot.
 
 use std::cell::Cell;
 
-use sim::{Config, Image, Implementation, Machine, RustCode, Scenario, Search, Stats};
+use sim::{Config, Image, Machine, Scenario, Search, Start, Stats};
 use simflash::Unstable;
-use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
 use crate::damage::{Action, Snapshot, Snapshots};
-use crate::hash_swap::{Room, WrongRead, save_last_page};
+use crate::hash_swap::{Code, Room, WrongRead, save_last_page};
 use crate::part;
 use crate::swap::tiny;
 use crate::upgrades::download;
 
-in_parts! {
+on_both_in_parts! {
     a_new_image_that_is_not_accepted_is_not_installed,
     an_old_image_that_is_not_accepted_does_not_come_back,
     a_refused_swap_is_not_undone,
     a_forged_trailer_starts_nothing_else,
     a_damaged_image_is_not_started,
     any_call_to_the_flash_can_fail,
+}
+
+on_both! {
+    an_interrupted_primary_slot_is_read_as_unstable,
+    a_wrong_entry_in_the_table_is_found_before_the_swap,
+    a_damaged_copy_of_the_last_page_stops_the_install,
+    a_refused_image_does_not_change_the_primary_slot,
+    a_damaged_page_is_not_put_back_from_its_copy,
+    a_wrong_read_during_the_swap_does_not_end_the_request,
+    an_image_that_is_longer_than_the_table_is_not_installed,
+    nothing_is_written_if_nothing_is_accepted,
+    a_mark_that_cannot_be_written_does_not_stop_a_good_image,
 }
 
 /// The tiny configurations, and those that have a limited page for images of
@@ -40,15 +51,17 @@ fn configs() -> Vec<Config> {
 
 /// A configuration, and which images are accepted on it.
 struct System {
+    code: Code,
     config: Config,
     room: Room,
     accepted: Vec<Image>,
 }
 
 impl System {
-    fn new(config: &Config, accepted: &[&str]) -> Self {
-        let room = Room::new(&RustCode, config);
+    fn new(code: Code, config: &Config, accepted: &[&str]) -> Self {
+        let room = Room::new(code, config);
         let mut system = System {
+            code,
             config: config.clone(),
             room,
             accepted: Vec::new(),
@@ -73,8 +86,7 @@ impl System {
     fn boot_on(&self, devices: &mut [&mut dyn Flash]) -> Result<Start, Error> {
         let anchors: Vec<_> = self.accepted.iter().map(Image::trust_anchor).collect();
         let slots = self.config.slots();
-        let start = RustCode.boot(devices, slots, &anchors, &mut self.buffer())?;
-        Ok(start.expect("the Rust should always say what to start"))
+        self.code.boot(devices, slots, &anchors, &mut self.buffer())
     }
 
     /// Boot, and check that what is to be started is accepted.
@@ -91,18 +103,21 @@ impl System {
 
     fn clean_up(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
-        RustCode.clean_up(&mut machine.devices(), slots, &mut self.buffer())
+        self.code
+            .clean_up(&mut machine.devices(), slots, &mut self.buffer())
     }
 
     fn request(&self, machine: &mut Machine, count: usize) -> Result<(), Error> {
         let slots = self.config.slots();
         let devices = &mut machine.devices();
-        RustCode.request(devices, slots, count as u32, &mut self.buffer())
+        self.code
+            .request(devices, slots, count as u32, &mut self.buffer())
     }
 
     fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
-        RustCode.confirm(&mut machine.devices(), slots, &mut self.buffer())
+        self.code
+            .confirm(&mut machine.devices(), slots, &mut self.buffer())
     }
 
     /// Everything that the application does to ask for an image.
@@ -144,10 +159,10 @@ fn search(scenario: &Scenario<'_>, seeds: u64, total: &mut Stats) {
 
 /// The old image is started, no page is written, and the application can go on
 /// to install a good image.
-fn a_new_image_that_is_not_accepted_is_not_installed(index: usize) {
+fn a_new_image_that_is_not_accepted_is_not_installed(code: Code, index: usize) {
     let mut total = Stats::default();
     for config in part(configs(), index) {
-        let system = System::new(&config, &["ab", "ef"]);
+        let system = System::new(code, &config, &["ab", "ef"]);
         let scenario = Scenario::new(
             "a bad image, and then a good one",
             &config,
@@ -186,11 +201,11 @@ fn a_new_image_that_is_not_accepted_is_not_installed(index: usize) {
 
 /// If the old image is not accepted when it is to be put back, the new one is
 /// kept, and no page is written.
-fn an_old_image_that_is_not_accepted_does_not_come_back(index: usize) {
+fn an_old_image_that_is_not_accepted_does_not_come_back(code: Code, index: usize) {
     let mut total = Stats::default();
     for config in part(configs(), index) {
-        let both = System::new(&config, &["ab", "cd"]);
-        let system = System::new(&config, &["cd"]);
+        let both = System::new(code, &config, &["ab", "cd"]);
+        let system = System::new(code, &config, &["cd"]);
         let scenario = Scenario::new(
             "a revert to a bad image",
             &config,
@@ -233,15 +248,15 @@ fn check_nothing_is_done(system: &System, machine: &mut Machine, what: &str) {
 /// the other one is not put back, even though it could be. This starts from
 /// each operation of an install and of a revert. If the image is accepted
 /// again, the swap goes on.
-fn a_refused_swap_is_not_undone(index: usize) {
+fn a_refused_swap_is_not_undone(code: Code, index: usize) {
     let mut refused = [0; 2];
     for config in part(configs(), index) {
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         // The first two boots are installs, and the third is a revert.
         let cases = [(0, "cd", "ab"), (2, "ab", "cd")];
         for (refused, (nth, wanted, other)) in refused.iter_mut().zip(cases) {
-            let mut system = System::new(&config, &[other]);
+            let mut system = System::new(code, &config, &[other]);
             for snapshot in snapshots.during(Action::Boot, nth) {
                 snapshots.restore(&mut machine, snapshot);
                 if system.has(&machine, other) {
@@ -271,15 +286,14 @@ fn a_refused_swap_is_not_undone(index: usize) {
 /// longer accepted. If the loss was in the first copy, the primary slot can
 /// still look complete, and the image in it is started. It may be unstable, so
 /// it has to be read as that. The simulator reports it otherwise.
-#[test]
-fn an_interrupted_primary_slot_is_read_as_unstable() {
+fn an_interrupted_primary_slot_is_read_as_unstable(code: Code) {
     let mut unstable = [0; 2];
     for config in configs() {
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let primary = config.slots().primary();
         // The first two boots are installs, and the third is a revert.
         for (unstable, (nth, other)) in unstable.iter_mut().zip([(0, "ab"), (2, "cd")]) {
-            let mut system = System::new(&config, &["ab", "cd"]);
+            let mut system = System::new(code, &config, &["ab", "cd"]);
             let requested = &snapshots.during(Action::Boot, nth)[0];
             for limit in 0.. {
                 let mut is_done = false;
@@ -341,15 +355,15 @@ fn boot_forged(system: &System, machine: &mut Machine, what: impl Fn() -> String
 
 /// A trailer saved at any point of one upgrade, over the images from any other
 /// point, where only some of them are accepted.
-fn a_forged_trailer_starts_nothing_else(index: usize) {
+fn a_forged_trailer_starts_nothing_else(code: Code, index: usize) {
     let (mut started, mut nothing) = (0, 0);
     let accepted: [&[&str]; 3] = [&["ab"], &["cd"], &["ab", "cd"]];
     let work = configs()
         .into_iter()
         .flat_map(|config| accepted.map(|accepted| (config.clone(), accepted)));
     for (config, accepted) in part(work, index) {
-        let system = System::new(&config, accepted);
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let system = System::new(code, &config, accepted);
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let trailer = system.room.trailer as usize;
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         for snapshot in &snapshots.list {
@@ -387,11 +401,11 @@ fn a_forged_trailer_starts_nothing_else(index: usize) {
 
 /// One byte of either slot is changed at any point of an upgrade, other than in
 /// the trailer, which `damage` covers.
-fn a_damaged_image_is_not_started(index: usize) {
+fn a_damaged_image_is_not_started(code: Code, index: usize) {
     let (mut started, mut nothing) = (0, 0);
     for config in part(configs(), index) {
-        let system = System::new(&config, &["ab", "cd"]);
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let system = System::new(code, &config, &["ab", "cd"]);
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         let (primary, upgrade) = (config.slots().primary(), config.slots().upgrade());
         let ends = [(primary, system.room.image), (upgrade, system.room.trailer)];
@@ -417,14 +431,13 @@ fn a_damaged_image_is_not_started(index: usize) {
 
 /// The images are good, but the table has something else for one page. It is
 /// found before anything is written, wherever the page is.
-#[test]
-fn a_wrong_entry_in_the_table_is_found_before_the_swap() {
+fn a_wrong_entry_in_the_table_is_found_before_the_swap(code: Code) {
     let mut count = 0;
     for config in Config::all() {
-        let system = System::new(&config, &["abcd", "efgh"]);
+        let system = System::new(code, &config, &["abcd", "efgh"]);
         let most = system.room.pages(&config).min(4);
         let (old, new) = (&"abcd"[..most], &"efgh"[..most]);
-        let system = System::new(&config, &[old, new]);
+        let system = System::new(code, &config, &[old, new]);
         let slots = config.slots();
         for (slot, is_old, pages) in [(slots.primary(), true, old), (slots.upgrade(), false, new)] {
             for page in 0..most {
@@ -544,10 +557,9 @@ fn changes_to_primary(system: &System, machine: &mut Machine) -> usize {
 /// The install replaces the last page of the old image first, and a revert
 /// needs the copy that the request made. If that was damaged since, nothing in
 /// the primary slot is written, and the old image starts.
-#[test]
-fn a_damaged_copy_of_the_last_page_stops_the_install() {
+fn a_damaged_copy_of_the_last_page_stops_the_install(code: Code) {
     for config in configs() {
-        let system = System::new(&config, &["ab", "cd"]);
+        let system = System::new(code, &config, &["ab", "cd"]);
         let page_size = config.page_size();
         let end = system.room.trailer.min(3 * page_size);
         for offset in 2 * page_size..end {
@@ -567,11 +579,10 @@ fn a_damaged_copy_of_the_last_page_stops_the_install() {
 
 /// If the new image is refused before the install has begun, the primary slot
 /// is good. Nothing in it is written, not even with what it already holds.
-#[test]
-fn a_refused_image_does_not_change_the_primary_slot() {
+fn a_refused_image_does_not_change_the_primary_slot(code: Code) {
     for config in configs() {
         for (old, new) in [("ab", "cd"), ("ab", "cb"), ("a-", "cd"), ("ab", "ad")] {
-            let system = System::new(&config, &[old]);
+            let system = System::new(code, &config, &[old]);
             let mut machine = Machine::new(&config, 1, Unstable::Varying);
             system.load(&mut machine, old);
             system.upgrade(&mut machine, new).unwrap();
@@ -587,19 +598,18 @@ fn a_refused_image_does_not_change_the_primary_slot() {
 /// The page that a swap replaces first has a good copy in the upgrade slot. If
 /// it is damaged in the primary slot, and the image to install or to go back
 /// to is refused, that copy is not used to repair it.
-#[test]
-fn a_damaged_page_is_not_put_back_from_its_copy() {
+fn a_damaged_page_is_not_put_back_from_its_copy(code: Code) {
     for config in configs() {
         let primary = config.slots().primary();
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
-        let system = System::new(&config, &["ab"]);
+        let system = System::new(code, &config, &["ab"]);
         system.load(&mut machine, "ab");
         system.upgrade(&mut machine, "cd").unwrap();
         machine.corrupt(primary, config.page_size(), 1);
         check_nothing_is_done(&system, &mut machine, "install");
 
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
-        let mut system = System::new(&config, &["ab", "cd"]);
+        let mut system = System::new(code, &config, &["ab", "cd"]);
         system.load(&mut machine, "ab");
         system.upgrade(&mut machine, "cd").unwrap();
         assert_eq!(system.run(&mut machine), Ok(()));
@@ -613,11 +623,10 @@ fn a_damaged_page_is_not_put_back_from_its_copy() {
 /// Once something has been written, a page that reads differently from when it
 /// was checked is only a failure of this boot. The next one goes on with the
 /// request, instead of giving it up.
-#[test]
-fn a_wrong_read_during_the_swap_does_not_end_the_request() {
+fn a_wrong_read_during_the_swap_does_not_end_the_request(code: Code) {
     let mut resumed = 0;
     for config in configs() {
-        let system = System::new(&config, &["ab", "cd"]);
+        let system = System::new(code, &config, &["ab", "cd"]);
         let requested = || {
             let mut machine = Machine::new(&config, 1, Unstable::Varying);
             system.load(&mut machine, "ab");
@@ -649,10 +658,9 @@ fn a_wrong_read_during_the_swap_does_not_end_the_request() {
 }
 
 /// The table has fewer pages than the image, so the rest would not be moved.
-#[test]
-fn an_image_that_is_longer_than_the_table_is_not_installed() {
+fn an_image_that_is_longer_than_the_table_is_not_installed(code: Code) {
     for config in configs() {
-        let system = System::new(&config, &["ab", "cd"]);
+        let system = System::new(code, &config, &["ab", "cd"]);
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         system.load(&mut machine, "ab");
         system.clean_up(&mut machine).unwrap();
@@ -667,11 +675,10 @@ fn an_image_that_is_longer_than_the_table_is_not_installed() {
 }
 
 /// If neither image is accepted, nothing is started and nothing is written.
-#[test]
-fn nothing_is_written_if_nothing_is_accepted() {
+fn nothing_is_written_if_nothing_is_accepted(code: Code) {
     for config in configs() {
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
-        let system = System::new(&config, &["ef"]);
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
+        let system = System::new(code, &config, &["ef"]);
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         for snapshot in &snapshots.list {
             snapshots.restore(&mut machine, snapshot);
@@ -791,11 +798,11 @@ fn boot_with(system: &System, machine: &mut Machine, fault: Fault) -> (Result<()
 /// Whichever call fails in an install, there is something to start by the next
 /// boot. A request is not given up because of a device that failed. Bad ECC is
 /// different, as that is wrong contents.
-fn any_call_to_the_flash_can_fail(index: usize) {
+fn any_call_to_the_flash_can_fail(code: Code, index: usize) {
     let (mut old, mut new, mut nothing) = (0, 0, 0);
     for config in part(configs(), index) {
-        let system = System::new(&config, &["ab", "cd"]);
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let system = System::new(code, &config, &["ab", "cd"]);
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         for snapshot in snapshots.during(Action::Boot, 0) {
             // The last ones may have been tested already.
@@ -840,14 +847,13 @@ fn any_call_to_the_flash_can_fail(index: usize) {
 
 /// A device can refuse to write over a mark that was forged. A good image is
 /// still started.
-#[test]
-fn a_mark_that_cannot_be_written_does_not_stop_a_good_image() {
+fn a_mark_that_cannot_be_written_does_not_stop_a_good_image(code: Code) {
     let (mut started, mut nothing) = (0, 0);
     for config in configs() {
-        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let snapshots = Snapshots::with_images(code, &config, "ab", "cd");
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
         for accepted in [&["ab"][..], &["cd"], &["ab", "cd"]] {
-            let system = System::new(&config, accepted);
+            let system = System::new(code, &config, accepted);
             for snapshot in &snapshots.list {
                 snapshots.restore(&mut machine, snapshot);
                 let is_good = accepted.iter().any(|pages| system.has(&machine, pages));

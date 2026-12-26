@@ -14,16 +14,21 @@ mod ffi;
 mod image;
 mod implementation;
 mod machine;
+mod record;
 mod rng;
 mod search;
 mod trace;
+mod trust;
 
 pub use config::{Config, Slots};
-pub use ffi::{CCode, page_hash_in_c, page_hashes_equal_in_c, through_c, with_hash_failure};
+pub use ffi::{
+    CCode, CryptoFailure, crypto_has_failed, internals, page_hash_in_c, page_hashes_equal_in_c,
+    through_c, with_crypto_failure,
+};
 pub use image::{Image, random_pages};
-#[cfg(feature = "front-end-test")]
-pub use implementation::UncheckedRustCode;
 pub use implementation::{Implementation, RustCode, Trailer, Trailers};
 pub use machine::Machine;
+pub use record::{Call, Calls, Fault, record};
 pub use rng::Rng;
 pub use search::{Failure, Scenario, Search, Stats, Step, WithinPage};
+pub use trust::{Start, TrustAnchor};

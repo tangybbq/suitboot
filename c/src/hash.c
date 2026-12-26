@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "suitboot/hash.h"
+#include "hash.h"
 
 #if SUITBOOT_HASH_SHA256
 #define ALGORITHM PSA_ALG_SHA_256
@@ -9,8 +9,7 @@
 /* The size of the whole result of the function. */
 #define WHOLE_SIZE PSA_HASH_LENGTH(ALGORITHM)
 
-/* Which failure it was makes no difference to what can be done about it. */
-static enum sb_error from_psa(psa_status_t status)
+enum sb_error sb_error_from_psa(psa_status_t status)
 {
 	return status == PSA_SUCCESS ? SB_OK : SB_ERROR_CRYPTO;
 }
@@ -18,7 +17,7 @@ static enum sb_error from_psa(psa_status_t status)
 enum sb_error sb_hasher_init(struct sb_hasher *hasher)
 {
 	hasher->operation = psa_hash_operation_init();
-	return from_psa(psa_hash_setup(&hasher->operation, ALGORITHM));
+	return sb_error_from_psa(psa_hash_setup(&hasher->operation, ALGORITHM));
 }
 
 void sb_hasher_deinit(struct sb_hasher *hasher)
@@ -33,7 +32,8 @@ void sb_hasher_deinit(struct sb_hasher *hasher)
 enum sb_error sb_hasher_update(struct sb_hasher *hasher, const uint8_t *data,
 			       size_t len)
 {
-	return from_psa(psa_hash_update(&hasher->operation, data, len));
+	return sb_error_from_psa(
+		psa_hash_update(&hasher->operation, data, len));
 }
 
 enum sb_error sb_hasher_finish(struct sb_hasher *hasher,
@@ -41,7 +41,7 @@ enum sb_error sb_hasher_finish(struct sb_hasher *hasher,
 {
 	uint8_t whole[WHOLE_SIZE];
 	size_t len;
-	enum sb_error error = from_psa(psa_hash_finish(
+	enum sb_error error = sb_error_from_psa(psa_hash_finish(
 		&hasher->operation, whole, sizeof(whole), &len));
 	if (error != SB_OK) {
 		return error;

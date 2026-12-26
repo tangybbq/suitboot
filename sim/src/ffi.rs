@@ -12,22 +12,23 @@
 
 #![allow(unsafe_code)]
 
+pub mod internals;
 mod psa;
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
 
-use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
-use suitboot::front_end::TrustAnchor;
 use suitboot::hash::{PAGE_HASH_SIZE, PageHash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
 use crate::config::Slots;
 use crate::implementation::{Implementation, Trailer, Trailers};
+use crate::trust::{Start, TrustAnchor};
 
-pub use psa::with_hash_failure;
+pub use psa::{CryptoFailure, crypto_has_failed, with_crypto_failure};
 
 /// The declarations from the C headers, with the same names.
 #[allow(non_camel_case_types)]
@@ -115,10 +116,61 @@ mod c {
         }
     }
 
+    /// The part of `struct sb_digest` that is a union has only one member.
+    #[cfg(any(feature = "front-end-test", feature = "front-end-mcuboot"))]
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct sb_digest {
+        pub function: c_uint,
+        pub sha256: [u8; 32],
+    }
+
+    #[cfg(feature = "front-end-test")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct sb_trust_anchor {
+        pub digest: sb_digest,
+        pub size: u32,
+        pub start: u32,
+    }
+
+    /// The same goes for the union in this.
+    #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct sb_public_key {
+        pub algorithm: c_uint,
+        pub ecdsa_p256: [u8; 65],
+    }
+
+    #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct sb_trust_anchor {
+        pub key: sb_public_key,
+        pub hash: sb_digest,
+    }
+
+    /// Without an image format, C never defines this.
+    #[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct sb_trust_anchor {
+        unused: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct sb_start {
+        pub device: usize,
+        pub offset: u32,
+    }
+
     #[repr(C)]
     pub struct sb_buffer {
         pub data: *mut u8,
         pub len: usize,
+        pub used: usize,
     }
 
     impl Default for sb_buffer {
@@ -126,6 +178,7 @@ mod c {
             sb_buffer {
                 data: ptr::null_mut(),
                 len: 0,
+                used: 0,
             }
         }
     }
@@ -228,8 +281,31 @@ mod c {
         pub fn sb_boot(
             devices: *mut sb_flash,
             layout: *const sb_layout,
+            anchors: *const sb_trust_anchor,
+            count: usize,
             buffer: *mut sb_buffer,
+            start: *mut sb_start,
         ) -> sb_error;
+        pub fn sb_start_device(start: *const sb_start) -> usize;
+        pub fn sb_start_offset(start: *const sb_start) -> u32;
+        #[cfg(feature = "front-end-test")]
+        pub fn sb_digest_init_sha256(digest: *mut sb_digest, bytes: *const u8);
+        #[cfg(feature = "front-end-test")]
+        pub fn sb_trust_anchor_init(
+            anchor: *mut sb_trust_anchor,
+            digest: *const sb_digest,
+            size: u32,
+            start: u32,
+        );
+        #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+        pub fn sb_trust_anchor_from_spki(
+            anchor: *mut sb_trust_anchor,
+            der: *const u8,
+            len: usize,
+            valid: *mut bool,
+        ) -> sb_error;
+        #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+        pub fn sb_trust_anchor_deinit(anchor: *mut sb_trust_anchor);
         pub fn sb_clean_up(
             devices: *mut sb_flash,
             layout: *const sb_layout,
@@ -329,25 +405,28 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// Check that C may still use the flash, and record it if not. Once a hash
-    /// has failed, it has to stop.
-    fn check_running(&mut self, call: &str) -> Result<(), Error> {
-        if !psa::has_failed() {
+    /// Check that C may still change the flash, and record it if not. Once a call
+    /// to PSA has failed, it may only read.
+    fn check_change(&mut self, call: &str) -> Result<(), Error> {
+        if !psa::has_failed_in_call() {
             return Ok(());
         }
         self.fault
-            .get_or_insert_with(|| format!("C called {call} after a hash failed"));
+            .get_or_insert_with(|| format!("C called {call} after PSA failed"));
         Err(Error::Device)
     }
 
-    /// Check a buffer that C passed, and record it if it is wrong.
-    fn check_buffer(&mut self, call: &str, null: bool, len: usize) -> Result<(), Error> {
-        let problem = if null && len != 0 {
+    /// Check memory that C passed, and record it if it is wrong.
+    fn check_buffer(&mut self, call: &str, buf: *const u8, len: usize) -> Result<(), Error> {
+        let (start, end) = BUFFER.get();
+        let problem = if buf.is_null() && len != 0 {
             "a null pointer"
         } else if len > self.flash.size() as usize {
             // No call that is valid can be this long, and believing it could
             // go outside the real buffer.
             "a length greater than the device"
+        } else if (start..end).contains(&buf.addr()) && len > end - buf.addr() {
+            "a length past the end of the buffer"
         } else {
             return Ok(());
         };
@@ -368,8 +447,7 @@ impl Context<'_> {
         len: usize,
         read: impl FnOnce(&dyn Flash, &mut [u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.check_running(call)?;
-        self.check_buffer(call, buf.is_null(), len)?;
+        self.check_buffer(call, buf, len)?;
         // The buffer may be uninitialized, so there cannot be a reference to
         // it.
         let mut data = vec![0; len];
@@ -421,10 +499,7 @@ unsafe extern "C" fn write_size(context: *mut c_void) -> u32 {
 
 unsafe extern "C" fn erased_value(context: *mut c_void, value: *mut u8) -> bool {
     let call = |context: &mut Context<'_>| {
-        if context
-            .check_buffer("erased_value", value.is_null(), 1)
-            .is_err()
-        {
+        if context.check_buffer("erased_value", value, 1).is_err() {
             return false;
         }
         let Some(erased) = context.flash.erased_value() else {
@@ -473,8 +548,8 @@ unsafe extern "C" fn write(
     len: usize,
 ) -> c::sb_error {
     let call = |context: &mut Context<'_>| {
-        context.check_running("write")?;
-        context.check_buffer("write", data.is_null(), len)?;
+        context.check_change("write")?;
+        context.check_buffer("write", data, len)?;
         let data = if len == 0 {
             &[]
         } else {
@@ -487,7 +562,7 @@ unsafe extern "C" fn write(
 
 unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb_error {
     let call = |context: &mut Context<'_>| {
-        context.check_running("erase")?;
+        context.check_change("erase")?;
         context.flash.erase(offset, len)
     };
     result_to_c(unsafe { with_context(context, call) })
@@ -498,13 +573,13 @@ unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb
 ///
 /// # Panics
 ///
-/// If C passed something invalid to a callback, or did not close a hash, once
-/// `call` has returned.
+/// If C passed something invalid to a callback, or left something open in PSA,
+/// once `call` has returned.
 fn with_devices<R>(
     devices: &mut [&mut dyn Flash],
     call: impl FnOnce(*mut c::sb_flash, usize) -> R,
 ) -> R {
-    psa::init();
+    psa::start_call();
     let mut contexts: Vec<Context<'_>> = devices
         .iter_mut()
         .map(|flash| Context {
@@ -531,8 +606,53 @@ fn with_devices<R>(
     if let Some(fault) = contexts.iter().find_map(|context| context.fault.as_ref()) {
         panic!("{fault}");
     }
-    psa::check_operations();
+    psa::check_call();
     result
+}
+
+#[cfg(feature = "front-end-test")]
+impl TrustAnchor {
+    /// Give C its own form of this.
+    fn to_c(&self) -> c::sb_trust_anchor {
+        let suitboot::digest::Digest::Sha256(bytes) = self.digest;
+        let mut digest = c::sb_digest::default();
+        let mut anchor = c::sb_trust_anchor::default();
+        // SAFETY: the pointers are to a digest of the right size, and to
+        // somewhere for each result.
+        unsafe {
+            c::sb_digest_init_sha256(&mut digest, bytes.as_ptr());
+            c::sb_trust_anchor_init(&mut anchor, &digest, self.size, self.start);
+        }
+        anchor
+    }
+}
+
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+impl TrustAnchor {
+    /// Give C its own form of this. The key has to be valid.
+    fn to_c(&self) -> c::sb_trust_anchor {
+        // This is not part of what the caller does with C, so it does not fail
+        // along with that.
+        psa::without_failure(|| {
+            internals::AnchorInC::from_spki(&self.spki)
+                .expect("PSA should not fail")
+                .expect("the key should be valid")
+                .anchor
+        })
+    }
+}
+
+#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+impl TrustAnchor {
+    fn to_c(&self) -> c::sb_trust_anchor {
+        match *self {}
+    }
+}
+
+thread_local! {
+    /// The start and the end of the buffer that C was given, to check that it
+    /// stays within that.
+    static BUFFER: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
 /// The implementation in C.
@@ -589,7 +709,10 @@ impl CCode {
             unsafe {
                 let error = c::sb_buffer_init(&mut buffer, layout, data.as_mut_ptr(), data.len());
                 result_from_c(error)?;
+                let addresses = data.as_ptr_range();
+                BUFFER.set((addresses.start.addr(), addresses.end.addr()));
                 let result = call(array, layout, &mut buffer);
+                BUFFER.set((0, 0));
                 c::sb_buffer_deinit(&mut buffer);
                 Ok(result)
             }
@@ -704,22 +827,39 @@ impl Implementation for CCode {
         result_from_c(value)
     }
 
-    fn authenticates(&self) -> bool {
-        false
-    }
-
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        _accepted: &[TrustAnchor],
+        accepted: &[TrustAnchor],
         buffer: &mut [u8],
-    ) -> Result<Option<Start>, Error> {
-        // SAFETY: as for `write_table`.
+    ) -> Result<Start, Error> {
+        let anchors: Vec<_> = accepted.iter().map(TrustAnchor::to_c).collect();
+        let mut start = c::sb_start::default();
+        // SAFETY: as for `write_table`, and the anchors are initialized.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
-            c::sb_boot(array, layout, buffer)
+            c::sb_boot(
+                array,
+                layout,
+                anchors.as_ptr(),
+                anchors.len(),
+                buffer,
+                &mut start,
+            )
         })?;
-        result_from_c(value).map(|()| None)
+        // SAFETY: C always sets it.
+        let start = unsafe {
+            Start {
+                device: c::sb_start_device(&start),
+                offset: c::sb_start_offset(&start),
+            }
+        };
+        let result = result_from_c(value);
+        if result.is_err() {
+            // There is nothing here that could be started by mistake.
+            assert_eq!((start.device, start.offset), (usize::MAX, u32::MAX));
+        }
+        result.map(|()| start)
     }
 
     fn request(
@@ -766,7 +906,7 @@ impl Implementation for CCode {
 /// The hash that C uses for a page with this data. Each part is added
 /// separately.
 pub fn page_hash_in_c(parts: &[&[u8]]) -> Result<PageHash, Error> {
-    psa::init();
+    psa::start_call();
     let mut hasher = c::sb_hasher::default();
     let mut hash = [0; PAGE_HASH_SIZE];
     // SAFETY: the hasher is initialized first, and is not used again after
@@ -784,7 +924,7 @@ pub fn page_hash_in_c(parts: &[&[u8]]) -> Result<PageHash, Error> {
             result
         })
     };
-    psa::check_operations();
+    psa::check_call();
     result.map(|()| hash)
 }
 
@@ -929,7 +1069,18 @@ mod tests {
         list.push(("SB_PAGE_HASH_SIZE".into(), PAGE_HASH_SIZE));
         list.push(("SB_HASH_FUNCTION".into(), HASH_FUNCTION.into()));
         add_type!(c::sb_hasher);
-        add_type!(c::sb_buffer, data, len);
+        add_type!(c::sb_buffer, data, len, used);
+        add_type!(c::sb_start, device, offset);
+        internals::add_types(&mut list);
+        #[cfg(any(feature = "front-end-test", feature = "front-end-mcuboot"))]
+        add_type!(c::sb_digest, function, sha256);
+        #[cfg(feature = "front-end-test")]
+        add_type!(c::sb_trust_anchor, digest, size, start);
+        #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+        {
+            add_type!(c::sb_public_key, algorithm, ecdsa_p256);
+            add_type!(c::sb_trust_anchor, key, hash);
+        }
         add_type!(
             c::sb_pages,
             primary,
@@ -950,7 +1101,7 @@ mod tests {
 
     /// The size of the field that `project` points to. It is only used for
     /// its type, and never called.
-    fn field_size<T, F>(_project: impl Fn(*const T) -> *const F) -> usize {
+    pub(super) fn field_size<T, F>(_project: impl Fn(*const T) -> *const F) -> usize {
         size_of::<F>()
     }
 

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A minimal flash device in RAM, for the tests of what is private to this
-//! crate. The tests in `sim` use a real simulation.
+//! crate, which `sim` also has for the C. Its other tests use a real simulation.
 
-use crate::error::Error;
-use crate::flash::Flash;
+use crate::flash::{Error, Flash};
 
 /// How large the device is.
 pub(crate) const SIZE: usize = 1024;

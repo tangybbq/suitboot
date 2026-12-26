@@ -194,8 +194,11 @@ show up while they are cheap to fix.
 - [x] State marks and the boot decision.
 - [x] Switch to the PSA Crypto API, tested with TF-PSA-Crypto, and remove
       the SHA-256 written for the page hash.
-- [ ] Commands and the executor.
-- [ ] MCUboot front end, with the same signature algorithms.
+- [x] Commands and the executor.
+- [x] MCUboot front end, with ECDSA P-256.
+- [ ] Test the guards in the boot code that no front end can reach yet, in
+      both languages, with a front end that gives any commands. Do this
+      before SUIT, where the commands come from the image.
 
 ## 6. After the first signature algorithm
 

@@ -3,7 +3,7 @@
 //! The page hash in C, which PSA calculates.
 
 use sha2::{Digest, Sha256};
-use sim::{Rng, page_hash_in_c, page_hashes_equal_in_c, with_hash_failure};
+use sim::{CryptoFailure, Rng, page_hash_in_c, page_hashes_equal_in_c, with_crypto_failure};
 use suitboot::flash::Error;
 use suitboot::hash::{Hasher, PageHash};
 
@@ -94,10 +94,13 @@ fn agrees_with_rust() {
 fn reports_a_failure() {
     let parts: [&[u8]; 3] = [b"a", b"b", b"c"];
     // One to set up, one for each part, and one to finish.
-    for number in 0..5 {
-        let result = with_hash_failure(number, || page_hash_in_c(&parts));
-        assert_eq!(result, Some(Err(Error::Crypto)), "call {number}");
+    for kind in CryptoFailure::ALL {
+        for number in 0..5 {
+            let result = with_crypto_failure(number, kind, || page_hash_in_c(&parts));
+            assert_eq!(result, Some(Err(Error::Crypto)), "call {number}");
+        }
+        let result = with_crypto_failure(5, kind, || page_hash_in_c(&parts));
+        assert_eq!(result, None);
     }
-    assert_eq!(with_hash_failure(5, || page_hash_in_c(&parts)), None);
     assert_eq!(page_hash_in_c(&parts), Ok(expected(b"abc")));
 }

@@ -80,16 +80,20 @@ here, but has not been decided.
 - **Moves.** Rust can move a value freely. A C struct that has been
   initialized in place may not be safe to copy, so we need a rule for when
   assignment is allowed. So far, a type that may be copied says so.
-- **Plain values.** A type that only holds numbers and refers to nothing,
-  like the position of a page, has no init or deinit so far. It would be
-  `Copy` in Rust.
+- **Plain values.** A type that is `Copy` in Rust has no deinit so far, as
+  it owns nothing. Some only hold numbers, like the position of a page.
+  Others refer to something that must outlive them, like the view of an
+  image.
 - **Failure in deinit.** Closing a resource can fail, but Rust's `Drop`
-  cannot return an error. So far, only the hash has a deinit that can fail,
-  when it aborts a PSA operation. That is ignored, as no result depends on
-  it.
+  cannot return an error. So far, two things can fail. Aborting a hash is
+  ignored, as no result depends on it. Destroying a key is not a deinit,
+  but part of checking a signature. If that fails, so does the check, even
+  if the signature was good.
 - **Configuration.** How far `#ifdef` is allowed, and how options
-  correspond to Cargo features. So far, the only option is the page hash.
-  It is a macro that is 1 or 0, and only the hash module uses it.
+  correspond to Cargo features. So far, the page hash, the digests of
+  images and the signature algorithms are macros that are 1 or 0. Only the
+  modules for each use them. The image format is selected by which file in
+  `c/src/front_end` is built, without a macro.
 - **Naming and language standard.** So far, the prefix is `sb_`, the
   suffixes are `_init` and `_deinit`, and the language is C11 without
   extensions. The table uses `sb_table_open`, to match Rust.

@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Runs the commands that a front end gives.
+ *
+ * They come from metadata that is authenticated, but that is all that is known
+ * about it.  What has to be true before an image is swapped or started is
+ * checked here, so metadata that leaves out a check is refused.
+ */
+
+#ifndef SB_SRC_EXECUTOR_H
+#define SB_SRC_EXECUTOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "command.h"
+#include "front_end.h"
+#include "image.h"
+#include "marks.h"
+#include "suitboot/boot.h"
+#include "suitboot/buffer.h"
+#include "suitboot/error.h"
+#include "suitboot/flash.h"
+#include "swap.h"
+#include "upgrade.h"
+
+/* Say where to start an image.  This is only for what sb_boot() gives. */
+void sb_start_init(struct sb_start *start, size_t device, uint32_t offset);
+
+/*
+ * A swap that a command can do, and what goes with it.  It refers to the
+ * upgrade and the swap, which have to outlive it.
+ */
+struct sb_pending_swap {
+	const struct sb_upgrade *upgrade;
+	struct sb_swap *swap;
+	/* What to record before the first page changes. */
+	enum sb_mark mark;
+};
+
+void sb_pending_swap_init(struct sb_pending_swap *pending,
+			  const struct sb_upgrade *upgrade,
+			  struct sb_swap *swap, enum sb_mark mark);
+void sb_pending_swap_deinit(struct sb_pending_swap *pending);
+
+/* What is known about one component.  This is part of `struct sb_executor`. */
+struct sb_component {
+	/* Whether there is an image that a command may use. */
+	bool has_image;
+	struct sb_image_view image;
+	struct sb_parameters parameters;
+	/*
+	 * Whether the content was found to match the parameters, and nothing
+	 * has been written to it since.
+	 */
+	bool matches;
+};
+
+/*
+ * The state that the commands work on.  It refers to the images and the pending
+ * swap, which have to outlive it.
+ */
+struct sb_executor {
+	/* Where the parts of the image are, whichever component it is in. */
+	struct sb_content content;
+	struct sb_component components[SB_COMPONENTS];
+	/* Whether a component is set, and which.  It always exists. */
+	bool has_current;
+	uint32_t current;
+	/* This is NULL if there is none, or once it was used. */
+	const struct sb_pending_swap *pending;
+	bool has_written;
+	bool has_swapped;
+};
+
+/* For the image in the primary slot, which can be checked and started. */
+void sb_executor_init_for_primary(struct sb_executor *executor,
+				  const struct sb_content *content,
+				  const struct sb_image_view *image);
+
+/*
+ * For an image that is to be installed.  Until it is, there is nothing to check
+ * in the primary slot, which may have parts of both images.
+ */
+void sb_executor_init_for_install(struct sb_executor *executor,
+				  const struct sb_content *content,
+				  const struct sb_image_view *image,
+				  const struct sb_pending_swap *pending);
+void sb_executor_deinit(struct sb_executor *executor);
+
+/* Whether anything in flash may have changed. */
+bool sb_executor_has_written(const struct sb_executor *executor);
+
+/* Whether the image was installed. */
+bool sb_executor_has_swapped(const struct sb_executor *executor);
+
+/*
+ * The image of the current component, or NULL if it is not known to match.  It
+ * is only valid until the next command.
+ */
+const struct sb_image_view *
+sb_executor_matched(const struct sb_executor *executor);
+
+/*
+ * Run one command.  If this was the command to start the image, it sets
+ * `started` to true, and `start` to where that is.  It has to be the last one.
+ * If not, or if this fails, `started` is false and `start` is left alone.
+ *
+ * If this fails, no other command may be run.
+ */
+enum sb_error sb_executor_execute(struct sb_executor *executor,
+				  struct sb_flash *devices,
+				  const struct sb_command *command,
+				  const struct sb_buffer *buffer,
+				  struct sb_start *start, bool *started);
+
+#endif

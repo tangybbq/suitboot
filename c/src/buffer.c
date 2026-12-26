@@ -2,6 +2,8 @@
 
 #include "buffer.h"
 
+#include "front_end.h"
+
 /*
  * Smaller pieces than this are slow, so a buffer has at least this, or a page
  * if that is smaller.
@@ -34,7 +36,9 @@ uint32_t sb_buffer_minimum_size(const struct sb_layout *layout)
 	uint32_t unit = unit_size(layout);
 	uint32_t page_size = sb_layout_page_size(layout);
 	uint32_t shortest = page_size < SHORTEST ? page_size : SHORTEST;
-	return unit > shortest ? unit : shortest;
+	uint32_t copying = unit > shortest ? unit : shortest;
+	uint32_t longest_read = sb_front_end_longest_read();
+	return copying > longest_read ? copying : longest_read;
 }
 
 enum sb_error sb_buffer_init(struct sb_buffer *buffer,
@@ -46,7 +50,8 @@ enum sb_error sb_buffer_init(struct sb_buffer *buffer,
 	}
 	size_t most = sb_piece_size(len, sb_layout_page_size(layout));
 	buffer->data = data;
-	buffer->len = most - most % unit_size(layout);
+	buffer->len = len;
+	buffer->used = most - most % unit_size(layout);
 	return SB_OK;
 }
 
@@ -54,6 +59,7 @@ void sb_buffer_deinit(struct sb_buffer *buffer)
 {
 	buffer->data = NULL;
 	buffer->len = 0;
+	buffer->used = 0;
 }
 
 uint8_t *sb_buffer_data(const struct sb_buffer *buffer)
@@ -63,7 +69,12 @@ uint8_t *sb_buffer_data(const struct sb_buffer *buffer)
 
 size_t sb_buffer_len(const struct sb_buffer *buffer)
 {
-	return buffer->len;
+	return buffer->used;
+}
+
+uint8_t *sb_buffer_whole(const struct sb_buffer *buffer)
+{
+	return buffer->data;
 }
 
 size_t sb_piece_size(size_t len, uint32_t left)

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What an image is accepted by, and where one starts.
+//!
+//! Each implementation has types of its own for these, whose fields are
+//! private. The tests use the ones here, which are converted.
+
+#[cfg(feature = "front-end-test")]
+use suitboot::digest::Digest;
+use suitboot::{boot, front_end};
+
+/// An image to accept.
+#[cfg(feature = "front-end-test")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustAnchor {
+    /// The digest of all of it.
+    pub digest: Digest,
+    /// Its size in bytes.
+    pub size: u32,
+    /// Where it says that it starts.
+    pub start: u32,
+}
+
+#[cfg(feature = "front-end-test")]
+impl TrustAnchor {
+    pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
+        front_end::TrustAnchor::new(self.digest, self.size, self.start)
+    }
+}
+
+/// A public key.
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustAnchor {
+    /// The SPKI structure, in DER.
+    pub spki: Vec<u8>,
+}
+
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+impl TrustAnchor {
+    /// # Panics
+    ///
+    /// If the key is not valid.
+    pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
+        front_end::TrustAnchor::from_spki(&self.spki).expect("the key should be valid")
+    }
+}
+
+/// There are none without an image format.
+#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#[derive(Clone, Debug)]
+pub enum TrustAnchor {}
+
+#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+impl TrustAnchor {
+    pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
+        match *self {}
+    }
+}
+
+/// Where the bootloader says to start an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub(crate) device: usize,
+    pub(crate) offset: u32,
+}
+
+impl Start {
+    /// The position of the device in the list of devices.
+    pub fn device(&self) -> usize {
+        self.device
+    }
+
+    /// Where the image starts in that device.
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+}
+
+impl From<boot::Start> for Start {
+    fn from(start: boot::Start) -> Self {
+        Start {
+            device: start.device(),
+            offset: start.offset(),
+        }
+    }
+}

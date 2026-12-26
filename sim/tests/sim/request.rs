@@ -71,9 +71,7 @@ impl System {
         let start = self
             .code
             .boot(&mut machine.devices(), slots, &anchors, buffer)?;
-        if let Some(start) = start {
-            machine.check_start(&start, &images).unwrap();
-        }
+        machine.check_start(&start, &images).unwrap();
         Ok(())
     }
 

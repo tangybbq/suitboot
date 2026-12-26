@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The image format, which is selected by which file in c/src/front_end is
+ * built.  Exactly one of them has to be, and this is the interface to it.
+ *
+ * A front end finds the metadata of an image and checks its signature, and
+ * then gives the commands that the metadata has or stands for.  Everything
+ * behind it is independent of the format.  Each one also defines `struct
+ * sb_trust_anchor`, which is what an image is accepted by, in a header of its
+ * own in suitboot/front_end.  For a format with signatures, this is a public
+ * key and its algorithm.
+ *
+ * A front end may leave the digest of the image to the executor, as long as
+ * the signature covers the one that it puts in a command.  Until that has
+ * matched, anything else that the digest covers is not authenticated, and can
+ * only be used to locate things.  So sb_front_end_next() is given the image
+ * if, and only if, it is known to match.  A value that needs this, such as a
+ * version, can be read then, and put in a command that comes after the match.
+ */
+
+#ifndef SB_SRC_FRONT_END_H
+#define SB_SRC_FRONT_END_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "command.h"
+#include "image.h"
+#include "suitboot/boot.h"
+#include "suitboot/buffer.h"
+#include "suitboot/digest.h"
+#include "suitboot/error.h"
+#include "suitboot/flash.h"
+
+/*
+ * Where the parts of an image are, as its metadata says.  The offsets are in
+ * the image, whichever slot it is in.
+ *
+ * Nothing relies on this being right.  The executor checks it.  This is a plain
+ * value, which refers to nothing.  It may be copied, and needs no deinit.
+ */
+struct sb_content {
+	/* Where the part that the digest covers starts. */
+	uint32_t offset;
+	/* The size of that part. */
+	uint32_t size;
+	/* Where to start the image, which has to be in that part. */
+	uint32_t start;
+};
+
+/*
+ * An image that was accepted.  This has all that any of the front ends keeps so
+ * far, so that they can share it.
+ */
+struct sb_front_end {
+	struct sb_digest digest;
+	struct sb_content content;
+};
+
+/*
+ * How much a front end has to read into the buffer in one piece.  The buffer is
+ * never smaller than this.
+ */
+uint32_t sb_front_end_longest_read(void);
+
+/*
+ * Accept an image, wherever its pages are.  This fails unless the metadata is
+ * authenticated by one of the `count` trust anchors.  The buffer is free for it
+ * to use, such as for a signature.  Success has to be paired with
+ * sb_front_end_deinit().
+ */
+enum sb_error sb_front_end_open(struct sb_front_end *front_end,
+				const struct sb_flash *devices,
+				const struct sb_image_view *image,
+				const struct sb_trust_anchor *anchors,
+				size_t count, const struct sb_buffer *buffer);
+void sb_front_end_deinit(struct sb_front_end *front_end);
+
+/* Where the parts of the image are. */
+struct sb_content sb_front_end_content(const struct sb_front_end *front_end);
+
+/*
+ * The place in a sequence.  All of the front ends so far have metadata without
+ * commands.
+ */
+struct sb_commands {
+	struct sb_synthesized synthesized;
+};
+
+/* Start a sequence. */
+void sb_front_end_commands(const struct sb_front_end *front_end,
+			   enum sb_sequence sequence,
+			   struct sb_commands *commands);
+
+/*
+ * Give the next command.  At the end of the sequence, this sets `found` to
+ * false, and leaves `command` alone.  The command before it has succeeded by
+ * then.  `matched` is the image, or NULL if it is not known to match.
+ */
+enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
+				struct sb_commands *commands,
+				const struct sb_flash *devices,
+				const struct sb_image_view *matched,
+				const struct sb_buffer *buffer,
+				struct sb_command *command, bool *found);
+
+#endif

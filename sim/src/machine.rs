@@ -7,13 +7,13 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use simflash::{Board, Policy, SimFlash, Unstable};
-use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
 use crate::config::Config;
 use crate::image::Image;
 use crate::trace::{Operation, Trace, Traced};
+use crate::trust::Start;
 
 /// The devices of a configuration, on one board.
 ///

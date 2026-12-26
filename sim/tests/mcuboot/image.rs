@@ -4,8 +4,8 @@
 
 use p256::ecdsa::signature::hazmat::PrehashSigner;
 use p256::ecdsa::{DerSignature, SigningKey};
+use sim::TrustAnchor;
 use suitboot::digest::{Digest, DigestHasher};
-use suitboot::front_end::TrustAnchor;
 
 pub const KEY_HASH: u16 = 0x01;
 pub const SHA256: u16 = 0x10;
@@ -43,7 +43,7 @@ impl Key {
     }
 
     pub fn anchor(&self) -> TrustAnchor {
-        TrustAnchor::from_spki(&self.spki()).unwrap()
+        TrustAnchor { spki: self.spki() }
     }
 
     pub fn hash(&self) -> [u8; 32] {

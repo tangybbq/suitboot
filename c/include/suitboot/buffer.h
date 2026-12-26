@@ -17,15 +17,22 @@
  */
 struct sb_buffer {
 	uint8_t *data;
+	/* All that the caller gave. */
 	size_t len;
+	/* How much of it pages are copied through. */
+	size_t used;
 };
 
-/* The size in bytes of the smallest buffer that can be used with `layout`. */
+/*
+ * The size in bytes of the smallest buffer that can be used with `layout`.
+ * That also depends on the image format, as a signature has to fit.  If the
+ * pages are tiny, this can be more than one of them.
+ */
 uint32_t sb_buffer_minimum_size(const struct sb_layout *layout);
 
 /*
- * Use as much of `data`, which has `len` bytes, as is a multiple of both
- * write sizes, and at most a page.  This fails with
+ * Copy through as much of `data`, which has `len` bytes, as is a multiple of
+ * both write sizes, and at most a page.  This fails with
  * SB_ERROR_BUFFER_TOO_SMALL if it is smaller than sb_buffer_minimum_size().
  */
 enum sb_error sb_buffer_init(struct sb_buffer *buffer,

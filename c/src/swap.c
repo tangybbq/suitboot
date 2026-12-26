@@ -176,31 +176,20 @@ static enum sb_error copy(struct sb_flash *devices,
 			     dest, &contents, buffer);
 }
 
-/* How far a swap got, and so what to do first. */
-struct progress {
-	/* Whether to do the last copy that looks complete again. */
-	bool redo;
-	struct sb_operation last;
-	/* The one after it, if there is one. */
-	bool has_next;
-	struct sb_operation next;
-};
-
 /*
  * Find the last copy that looks complete, before the first that does not.  It
  * may be only partly complete, unless the one after it had started.
  */
-static enum sb_error find_progress(const struct sb_flash *devices,
-				   const struct sb_pages *pages,
-				   struct sb_operations *operations,
-				   const struct sb_buffer *buffer,
-				   struct progress *progress)
+static enum sb_error find_copies(struct sb_swap *swap,
+				 const struct sb_flash *devices,
+				 const struct sb_buffer *buffer)
 {
-	struct sb_operation *next = &progress->next;
-	progress->redo = false;
-	enum sb_error error = sb_operations_next(operations, devices, next,
-						 &progress->has_next);
-	while (error == SB_OK && progress->has_next) {
+	const struct sb_pages *pages = sb_table_pages(swap->table);
+	struct sb_operation *next = &swap->next;
+	swap->redo = false;
+	enum sb_error error = sb_operations_next(&swap->operations, devices,
+						 next, &swap->has_next);
+	while (error == SB_OK && swap->has_next) {
 		struct sb_contents found;
 		bool readable;
 		error = contents_unstable(devices, pages,
@@ -212,34 +201,71 @@ static enum sb_error find_progress(const struct sb_flash *devices,
 		if (!holds(&found, readable, sb_operation_contents(next))) {
 			bool started = !holds(&found, readable,
 					      sb_operation_before(next));
-			progress->redo = progress->redo && !started;
+			swap->redo = swap->redo && !started;
 			return SB_OK;
 		}
-		progress->redo = true;
-		progress->last = *next;
-		error = sb_operations_next(operations, devices, next,
-					   &progress->has_next);
+		swap->redo = true;
+		swap->last = *next;
+		error = sb_operations_next(&swap->operations, devices, next,
+					   &swap->has_next);
 	}
 	return error;
 }
 
-static enum sb_error run(struct sb_flash *devices,
-			 const struct sb_pages *pages,
-			 struct sb_operations *operations,
-			 const struct sb_buffer *buffer)
+enum sb_error sb_swap_find(struct sb_swap *swap,
+			   const struct sb_flash *devices,
+			   const struct sb_table *table,
+			   enum sb_direction direction,
+			   const struct sb_buffer *buffer)
 {
-	struct progress progress;
-	enum sb_error error = find_progress(devices, pages, operations, buffer,
-					    &progress);
-	if (error == SB_OK && progress.redo) {
-		error = copy(devices, pages, &progress.last, buffer);
+	swap->table = table;
+	swap->direction = direction;
+	sb_operations_init(&swap->operations, table, direction);
+	enum sb_error error = find_copies(swap, devices, buffer);
+	if (error != SB_OK) {
+		sb_operations_deinit(&swap->operations);
 	}
-	while (error == SB_OK && progress.has_next) {
-		error = copy(devices, pages, &progress.next, buffer);
+	return error;
+}
+
+void sb_swap_deinit(struct sb_swap *swap)
+{
+	sb_operations_deinit(&swap->operations);
+	swap->table = NULL;
+}
+
+struct sb_progress sb_swap_progress(const struct sb_swap *swap)
+{
+	const struct sb_operation *first = NULL;
+	if (swap->redo) {
+		first = &swap->last;
+	} else if (swap->has_next) {
+		first = &swap->next;
+	}
+	struct sb_progress progress;
+	sb_progress_init(&progress, swap->table, swap->direction, first);
+	return progress;
+}
+
+const struct sb_table *sb_swap_table(const struct sb_swap *swap)
+{
+	return swap->table;
+}
+
+enum sb_error sb_swap_run(struct sb_swap *swap, struct sb_flash *devices,
+			  const struct sb_buffer *buffer)
+{
+	const struct sb_pages *pages = sb_table_pages(swap->table);
+	enum sb_error error = SB_OK;
+	if (swap->redo) {
+		error = copy(devices, pages, &swap->last, buffer);
+	}
+	while (error == SB_OK && swap->has_next) {
+		error = copy(devices, pages, &swap->next, buffer);
 		if (error == SB_OK) {
-			error = sb_operations_next(operations, devices,
-						   &progress.next,
-						   &progress.has_next);
+			error = sb_operations_next(&swap->operations, devices,
+						   &swap->next,
+						   &swap->has_next);
 		}
 	}
 	return error;
@@ -248,10 +274,13 @@ static enum sb_error run(struct sb_flash *devices,
 enum sb_error sb_swap(struct sb_flash *devices, const struct sb_table *table,
 		      enum sb_direction direction, struct sb_buffer *buffer)
 {
-	struct sb_operations operations;
-	sb_operations_init(&operations, table, direction);
+	struct sb_swap swap;
 	enum sb_error error =
-		run(devices, sb_table_pages(table), &operations, buffer);
-	sb_operations_deinit(&operations);
+		sb_swap_find(&swap, devices, table, direction, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	error = sb_swap_run(&swap, devices, buffer);
+	sb_swap_deinit(&swap);
 	return error;
 }

@@ -46,9 +46,17 @@ const PSA_PRIVATE: [&str; 7] = [
     "utilities",
 ];
 
-/// Every hash call that the C makes goes to `src/ffi/psa.rs`, which can make it
-/// fail.
-const PSA_SHIMS: [&str; 4] = ["setup", "update", "finish", "abort"];
+/// These calls to PSA in the C go to `src/ffi/psa.rs`, which can make them fail.
+/// They are all that it uses.
+const PSA_SHIMS: [&str; 7] = [
+    "hash_setup",
+    "hash_update",
+    "hash_finish",
+    "hash_abort",
+    "import_key",
+    "verify_hash",
+    "destroy_key",
+];
 
 fn main() {
     let psa = Path::new(PSA);
@@ -60,7 +68,9 @@ fn main() {
     // The linker looks for what each of these needs in those after it.
     build_suitboot(psa);
     build_psa(psa);
-    ours(psa).file("psa/random.c").compile("sim_random");
+    ours(psa)
+        .files(["psa/random.c", "c/verify.c"])
+        .compile("sim_psa");
 
     println!("cargo::rerun-if-changed=../c");
     println!("cargo::rerun-if-changed=c");
@@ -99,22 +109,46 @@ fn ours(psa: &Path) -> cc::Build {
     build
 }
 
+/// Whether a feature of this crate is selected.
+fn has_feature(name: &str) -> bool {
+    env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
+}
+
+/// The C is built with the same image format as the Rust.
 fn build_suitboot(psa: &Path) {
     let sources = fs::read_dir("../c/src").expect("the C sources should be in ../c/src");
     let mut files: Vec<PathBuf> = sources
         .map(|entry| entry.expect("the C sources should be readable").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
         .collect();
-    files.sort();
+    let signature = PathBuf::from("../c/src/signature.c");
+    assert!(files.contains(&signature));
 
     let mut build = ours(psa);
+    let front_end = if has_feature("FRONT_END_MCUBOOT") {
+        build.define("SUITBOOT_SIG_ECDSA_P256", "1");
+        build.define("SIM_FRONT_END_MCUBOOT", "1");
+        "mcuboot"
+    } else {
+        // Only that one has signatures.
+        files.retain(|path| *path != signature);
+        if has_feature("FRONT_END_TEST") {
+            build.define("SIM_FRONT_END_TEST", "1");
+            "accept_list"
+        } else {
+            "none"
+        }
+    };
+    files.push(format!("../c/src/front_end/{front_end}.c").into());
+    files.sort();
+
     for call in PSA_SHIMS {
-        let shim = format!("sim_psa_hash_{call}");
-        build.define(&format!("psa_hash_{call}"), shim.as_str());
+        let shim = format!("sim_psa_{call}");
+        build.define(&format!("psa_{call}"), shim.as_str());
     }
     build
         .files(files)
-        .files(["c/check.c", "c/verify.c"])
+        .files(["c/check.c", "c/internals.c"])
         .include("../c/include")
         .compile("suitboot_c");
 }

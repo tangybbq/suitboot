@@ -3,6 +3,8 @@
 //! Tests of both implementations, and of the framework that tests them.
 
 use sim::{CCode, Implementation};
+/// `test_flash` uses this path, which is also that in `suitboot`.
+use suitboot::flash;
 
 use crate::hash_swap::Code;
 
@@ -102,6 +104,7 @@ mod authentication;
 mod compare;
 mod config;
 mod damage;
+mod executor;
 mod hash_swap;
 mod hash_table;
 mod image;
@@ -111,6 +114,9 @@ mod request;
 mod search;
 mod slots;
 mod swap;
+#[allow(dead_code)]
+#[path = "../../../suitboot/src/test_flash.rs"]
+mod test_flash;
 mod test_swap;
 mod trailers;
 mod upgrades;

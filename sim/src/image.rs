@@ -3,11 +3,11 @@
 //! Images to install.
 
 use suitboot::digest::{Digest, DigestHasher};
-#[cfg(feature = "front-end-test")]
-use suitboot::front_end::TrustAnchor;
 
 use crate::config::Config;
 use crate::rng::Rng;
+#[cfg(feature = "front-end-test")]
+use crate::trust::TrustAnchor;
 
 /// The page contents that [`random_pages`] can choose from.
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -96,7 +96,11 @@ impl Image {
     /// What makes the bootloader accept it.
     #[cfg(feature = "front-end-test")]
     pub fn trust_anchor(&self) -> TrustAnchor {
-        TrustAnchor::new(self.digest(), self.data.len() as u32, self.start())
+        TrustAnchor {
+            digest: self.digest(),
+            size: self.data.len() as u32,
+            start: self.start(),
+        }
     }
 
     /// The first `count` pages of flash that holds the image. What the image

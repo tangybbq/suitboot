@@ -2,10 +2,10 @@
 
 //! What is between the C implementation and the PSA Crypto API.
 //!
-//! `build.rs` renames the hash calls in the C, so that they come here instead
-//! of to PSA. This passes them on. It also checks that every operation is
-//! closed, as leaking one can use up a resource of the hardware, and it can
-//! make a call fail.
+//! `build.rs` renames the calls in the C, so that they come here instead of to
+//! PSA. This passes them on. It also checks that every operation is closed and
+//! every key destroyed, as leaking one can use up a resource of the hardware,
+//! and it can make a call fail.
 //!
 //! All of the state is per thread, as each test has its own.
 
@@ -16,10 +16,15 @@ use std::sync::Once;
 /// `psa_status_t`.
 type Status = i32;
 
+/// `psa_key_id_t`.
+type KeyId = u32;
+
 const SUCCESS: Status = 0;
+const ERROR_INVALID_ARGUMENT: Status = -135;
 const ERROR_HARDWARE_FAILURE: Status = -147;
 
-// The operations are only passed on, so there is no need to know their type.
+// The operations and the attributes are only passed on, so there is no need to
+// know their type.
 unsafe extern "C" {
     fn psa_crypto_init() -> Status;
     fn psa_hash_setup(operation: *mut c_void, algorithm: u32) -> Status;
@@ -31,6 +36,21 @@ unsafe extern "C" {
         len: *mut usize,
     ) -> Status;
     fn psa_hash_abort(operation: *mut c_void) -> Status;
+    fn psa_import_key(
+        attributes: *const c_void,
+        data: *const u8,
+        len: usize,
+        key: *mut KeyId,
+    ) -> Status;
+    fn psa_verify_hash(
+        key: KeyId,
+        algorithm: u32,
+        hash: *const u8,
+        hash_len: usize,
+        signature: *const u8,
+        signature_len: usize,
+    ) -> Status;
+    fn psa_destroy_key(key: KeyId) -> Status;
 }
 
 /// Initialize PSA, which has to come before any use of the C. Only the first
@@ -51,12 +71,46 @@ struct Operation {
     failed: bool,
 }
 
+/// Which calls to PSA fail, for [`with_crypto_failure`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CryptoFailure {
+    /// One call, as if the hardware failed.
+    Once,
+    /// One call, as if PSA did not accept what it was given. This is also what it
+    /// says about a key that is not valid.
+    Refused,
+    /// That call and all of those after it, as if the hardware failed for good.
+    FromThenOn,
+}
+
+impl CryptoFailure {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Once, Self::Refused, Self::FromThenOn];
+
+    fn status(self) -> Status {
+        match self {
+            Self::Refused => ERROR_INVALID_ARGUMENT,
+            Self::Once | Self::FromThenOn => ERROR_HARDWARE_FAILURE,
+        }
+    }
+}
+
+/// The calls that are to fail.
+#[derive(Clone, Copy)]
+struct Plan {
+    kind: CryptoFailure,
+    /// How many more calls succeed first.
+    remaining: usize,
+}
+
 struct State {
     open: Vec<Operation>,
-    /// How many more calls succeed, if one is to fail.
-    until_failure: Option<usize>,
-    /// Whether that call has failed.
+    keys: Vec<KeyId>,
+    plan: Option<Plan>,
+    /// Whether a call has failed because of it.
     has_failed: bool,
+    /// Whether one has since C was last called.
+    has_failed_in_call: bool,
     /// The first mistake that C made.
     fault: Option<String>,
 }
@@ -66,20 +120,20 @@ impl State {
         self.fault.get_or_insert_with(|| problem.to_owned());
     }
 
-    /// Whether this call is the one to fail.
-    fn is_failure(&mut self) -> bool {
-        match self.until_failure {
-            Some(0) => {
-                self.until_failure = None;
-                self.has_failed = true;
-                true
-            }
-            Some(count) => {
-                self.until_failure = Some(count - 1);
-                false
-            }
-            None => false,
+    /// What this call is to fail with, if it is.
+    fn failure(&mut self) -> Option<Status> {
+        let plan = self.plan.as_mut()?;
+        if plan.remaining > 0 {
+            plan.remaining -= 1;
+            return None;
         }
+        let kind = plan.kind;
+        if kind != CryptoFailure::FromThenOn {
+            self.plan = None;
+        }
+        self.has_failed = true;
+        self.has_failed_in_call = true;
+        Some(kind.status())
     }
 
     fn find(&mut self, address: usize) -> Option<&mut Operation> {
@@ -93,11 +147,7 @@ impl State {
             Some(_) => {}
             None => self.fault("used a hash operation that is not open"),
         }
-        let status = if self.is_failure() {
-            ERROR_HARDWARE_FAILURE
-        } else {
-            call()
-        };
+        let status = self.failure().unwrap_or_else(call);
         if status != SUCCESS
             && let Some(open) = self.find(address)
         {
@@ -113,7 +163,14 @@ impl State {
 
 thread_local! {
     static STATE: RefCell<State> = const {
-        RefCell::new(State { open: Vec::new(), until_failure: None, has_failed: false, fault: None })
+        RefCell::new(State {
+            open: Vec::new(),
+            keys: Vec::new(),
+            plan: None,
+            has_failed: false,
+            has_failed_in_call: false,
+            fault: None,
+        })
     };
 }
 
@@ -128,8 +185,8 @@ unsafe extern "C" fn sim_psa_hash_setup(operation: *mut c_void, algorithm: u32) 
         if state.find(address).is_some() {
             state.fault("set up a hash operation that is already open");
         }
-        if state.is_failure() {
-            return ERROR_HARDWARE_FAILURE;
+        if let Some(status) = state.failure() {
+            return status;
         }
         let status = unsafe { psa_hash_setup(operation, algorithm) };
         if status == SUCCESS {
@@ -180,14 +237,78 @@ unsafe extern "C" fn sim_psa_hash_abort(operation: *mut c_void) -> Status {
     unsafe { psa_hash_abort(operation) }
 }
 
-/// Check what C did with hash operations, once it has returned.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sim_psa_import_key(
+    attributes: *const c_void,
+    data: *const u8,
+    len: usize,
+    key: *mut KeyId,
+) -> Status {
+    STATE.with_borrow_mut(|state| {
+        if let Some(status) = state.failure() {
+            return status;
+        }
+        let status = unsafe { psa_import_key(attributes, data, len, key) };
+        if status == SUCCESS {
+            state.keys.push(unsafe { key.read() });
+        }
+        status
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sim_psa_verify_hash(
+    key: KeyId,
+    algorithm: u32,
+    hash: *const u8,
+    hash_len: usize,
+    signature: *const u8,
+    signature_len: usize,
+) -> Status {
+    STATE.with_borrow_mut(|state| {
+        if !state.keys.contains(&key) {
+            state.fault("used a key that it did not import");
+        }
+        state.failure().unwrap_or_else(|| unsafe {
+            psa_verify_hash(key, algorithm, hash, hash_len, signature, signature_len)
+        })
+    })
+}
+
+/// If this is to fail, the key is still destroyed, as the real one says that it
+/// tries to.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sim_psa_destroy_key(key: KeyId) -> Status {
+    STATE.with_borrow_mut(|state| {
+        if !state.keys.contains(&key) {
+            state.fault("destroyed a key that it did not import");
+            return ERROR_INVALID_ARGUMENT;
+        }
+        state.keys.retain(|open| *open != key);
+        let status = unsafe { psa_destroy_key(key) };
+        state.failure().unwrap_or(status)
+    })
+}
+
+/// Do this before each call to C.
+pub fn start_call() {
+    init();
+    STATE.with_borrow_mut(|state| state.has_failed_in_call = false);
+}
+
+/// Check what C did with PSA, once it has returned.
 ///
 /// # Panics
 ///
-/// If it left one open, or used one wrongly.
-pub fn check_operations() {
-    let (open, fault) =
-        STATE.with_borrow_mut(|state| (std::mem::take(&mut state.open), state.fault.take()));
+/// If it left a hash operation or a key open, or used one wrongly.
+pub fn check_call() {
+    let (open, keys, fault) = STATE.with_borrow_mut(|state| {
+        (
+            std::mem::take(&mut state.open),
+            std::mem::take(&mut state.keys),
+            state.fault.take(),
+        )
+    });
     if let Some(fault) = fault {
         panic!("C {fault}");
     }
@@ -196,24 +317,47 @@ pub fn check_operations() {
         "C left {} hash operations open",
         open.len()
     );
+    assert!(keys.is_empty(), "C left {} keys", keys.len());
 }
 
-/// Whether C should have stopped, as a call failed because it was asked to.
-pub fn has_failed() -> bool {
+/// Whether a call to PSA has failed since C was called, because it was asked to.
+pub fn has_failed_in_call() -> bool {
+    STATE.with_borrow(|state| state.has_failed_in_call)
+}
+
+/// Whether a call to PSA has failed in this [`with_crypto_failure`].
+pub fn crypto_has_failed() -> bool {
     STATE.with_borrow(|state| state.has_failed)
 }
 
-/// Run `call`, in which one hash call that C makes fails: the one after
-/// `number` others. An abort does not count. The result is `None` if there were
+/// Run `call`, in which a call that C makes to PSA fails: the one after `number`
+/// others. Aborting a hash does not count. The result is `None` if there were
 /// not that many.
-pub fn with_hash_failure<R>(number: usize, call: impl FnOnce() -> R) -> Option<R> {
-    STATE.with_borrow_mut(|state| state.until_failure = Some(number));
+pub fn with_crypto_failure<R>(
+    number: usize,
+    kind: CryptoFailure,
+    call: impl FnOnce() -> R,
+) -> Option<R> {
+    let plan = Plan {
+        kind,
+        remaining: number,
+    };
+    STATE.with_borrow_mut(|state| state.plan = Some(plan));
     let result = call();
     let failed = STATE.with_borrow_mut(|state| {
-        state.until_failure = None;
+        state.plan = None;
         std::mem::take(&mut state.has_failed)
     });
     failed.then_some(result)
+}
+
+/// Run `call` without any failure, and without counting its calls to PSA.
+#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+pub fn without_failure<R>(call: impl FnOnce() -> R) -> R {
+    let plan = STATE.with_borrow_mut(|state| state.plan.take());
+    let result = call();
+    STATE.with_borrow_mut(|state| state.plan = plan);
+    result
 }
 
 /// The configuration of TF-PSA-Crypto, on its own.
@@ -223,7 +367,6 @@ mod tests {
 
     use super::*;
 
-    const ERROR_INVALID_ARGUMENT: Status = -135;
     const ERROR_INSUFFICIENT_ENTROPY: Status = -148;
     const ERROR_INVALID_SIGNATURE: Status = -149;
 

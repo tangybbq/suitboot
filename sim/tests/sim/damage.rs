@@ -10,11 +10,9 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-use sim::{Config, Image, Machine, Rng};
+use sim::{Config, Image, Machine, Rng, Start, TrustAnchor};
 use simflash::Unstable;
-use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
-use suitboot::front_end::TrustAnchor;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::{is_sectored, table_len};
@@ -152,8 +150,7 @@ impl Snapshots {
             Action::Request => self.code.request(devices, slots, self.count, buffer),
             Action::Boot => {
                 let start = self.code.boot(devices, slots, &self.anchors, buffer)?;
-                assert_eq!(start.is_some(), self.code.authenticates());
-                self.start.replace(start);
+                self.start.replace(Some(start));
                 Ok(())
             }
             Action::Confirm => self.code.confirm(devices, slots, buffer),
@@ -161,22 +158,10 @@ impl Snapshots {
         }
     }
 
-    /// Check what the last boot gave to start, if it could.
+    /// Check what the last boot gave to start.
     fn check_start(&self, machine: &Machine) -> Result<(), String> {
-        match self.start.take() {
-            Some(start) => machine.check_start(&start, &self.accepted),
-            None => Ok(()),
-        }
-    }
-
-    /// The error that a boot can fail with, if the primary slot has a whole
-    /// image or not. One that authenticates it only fails if it has none.
-    fn allowed_failure(&self, is_whole: bool) -> Option<Error> {
-        match (self.code.authenticates(), is_whole) {
-            (true, true) => None,
-            (true, false) => Some(Error::NotAuthenticated),
-            (false, _) => Some(Error::PageMismatch),
-        }
+        let start = self.start.take().expect("something should have started");
+        machine.check_start(&start, &self.accepted)
     }
 
     fn trailer(&self, machine: &Machine) -> Vec<u8> {
@@ -440,10 +425,8 @@ fn a_damaged_byte_is_not_misunderstood(code: Code, index: usize) {
                         })
                     });
                     // The only copy of a page may be in the first page.
-                    if offset < page_size
-                        && let Ok(Err(error)) = result
-                        && snapshots.allowed_failure(before.is_some()) == Some(error)
-                    {
+                    let is_nothing = result == Ok(Err(Error::NotAuthenticated));
+                    if offset < page_size && before.is_none() && is_nothing {
                         break;
                     }
                     assert_eq!(result, Ok(Ok(())), "{}", what());
@@ -489,8 +472,7 @@ fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
                         machine.load_bytes(slots.upgrade(), 0, page);
                     }
                     for _ in 0..2 {
-                        let allowed = snapshots.found(&machine).is_some();
-                        let allowed = snapshots.allowed_failure(allowed);
+                        let is_whole = snapshots.found(&machine).is_some();
                         let result =
                             machine.run(None, |machine| snapshots.act(machine, Action::Boot));
                         let what = || format!("{} on {}: {config}", other.name, snapshot.name);
@@ -499,7 +481,7 @@ fn a_trailer_from_another_point_does_no_harm(code: Code, index: usize) {
                                 snapshots.check_start(&machine).unwrap();
                                 completed += 1;
                             }
-                            Ok(Err(error)) if allowed == Some(error) => refused += 1,
+                            Ok(Err(Error::NotAuthenticated)) if !is_whole => refused += 1,
                             _ => panic!("{result:?}: {}", what()),
                         }
                     }
@@ -579,8 +561,7 @@ fn marks_only_count_with_their_own_table(code: Code) {
             let is_whole = snapshots.found(&machine).is_some();
             let result = machine.run(None, |machine| {
                 let result = snapshots.act(machine, Action::Boot);
-                let starts = is_whole || !snapshots.code.authenticates();
-                let expected = if starts {
+                let expected = if is_whole {
                     Ok(())
                 } else {
                     Err(Error::NotAuthenticated)

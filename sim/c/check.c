@@ -23,7 +23,21 @@
 #include "suitboot/table.h"
 #include "suitboot/trailer.h"
 
-/* The functions that src/ffi.rs declares, in the same order. */
+#include "../../c/src/command.h"
+#include "internals.h"
+
+#ifdef SIM_FRONT_END_TEST
+#include "suitboot/front_end/accept_list.h"
+#endif
+#ifdef SIM_FRONT_END_MCUBOOT
+#include "../../c/src/signature.h"
+#include "suitboot/front_end/mcuboot.h"
+#endif
+
+/*
+ * The functions that src/ffi.rs declares, in the same order.  Those that
+ * src/ffi/internals.rs does are in internals.h, or at the end here.
+ */
 uint32_t sb_flash_size(const struct sb_flash *);
 uint32_t sb_flash_erase_size(const struct sb_flash *);
 uint32_t sb_flash_write_size(const struct sb_flash *);
@@ -67,13 +81,43 @@ enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
 enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
 		      enum sb_direction, struct sb_buffer *);
 enum sb_error sb_boot(struct sb_flash *, const struct sb_layout *,
-		      struct sb_buffer *);
+		      const struct sb_trust_anchor *, size_t,
+		      struct sb_buffer *, struct sb_start *);
+size_t sb_start_device(const struct sb_start *);
+uint32_t sb_start_offset(const struct sb_start *);
+void sb_digest_init_sha256(struct sb_digest *, const uint8_t *);
+#ifdef SIM_FRONT_END_TEST
+void sb_trust_anchor_init(struct sb_trust_anchor *, const struct sb_digest *,
+			  uint32_t, uint32_t);
+#endif
+#ifdef SIM_FRONT_END_MCUBOOT
+enum sb_error sb_trust_anchor_from_spki(struct sb_trust_anchor *,
+					const uint8_t *, size_t, bool *);
+void sb_trust_anchor_deinit(struct sb_trust_anchor *);
+#endif
 enum sb_error sb_clean_up(struct sb_flash *, const struct sb_layout *,
 			  struct sb_buffer *);
 enum sb_error sb_request(struct sb_flash *, const struct sb_layout *, uint32_t,
 			 struct sb_buffer *);
 enum sb_error sb_confirm(struct sb_flash *, const struct sb_layout *,
 			 struct sb_buffer *);
+
+/* Those that src/ffi/internals.rs declares. */
+enum sb_error sim_run_commands(struct sb_flash *, const struct sb_layout *,
+			       struct sb_buffer *, bool,
+			       const struct sb_content *,
+			       const struct sim_command *, size_t,
+			       struct sim_run *);
+size_t sim_synthesize(uint32_t, const uint8_t *, uint32_t,
+		      struct sim_command *);
+#ifdef SIM_FRONT_END_MCUBOOT
+enum sb_error sim_open(struct sb_flash *, const struct sb_layout *,
+		       struct sb_buffer *, const struct sb_trust_anchor *,
+		       size_t, struct sb_front_end *);
+size_t sim_commands(const struct sb_front_end *, const struct sb_flash *,
+		    const struct sb_buffer *, uint32_t, struct sim_command *);
+bool sb_p256_signature_from_der(uint8_t *, const uint8_t *, size_t);
+#endif
 
 /* The types of the callbacks in `struct sb_flash`. */
 void sb_check_callbacks(const struct sb_flash *flash);
@@ -158,6 +202,8 @@ _Static_assert(sizeof(struct sb_hasher) <= HASHER_ROOM,
 	       "there is not enough room for a hasher in src/ffi.rs");
 _Static_assert(_Alignof(struct sb_hasher) <= HASHER_ALIGNMENT,
 	       "a hasher in src/ffi.rs is not aligned enough");
+_Static_assert(sizeof(psa_key_id_t) == sizeof(uint32_t),
+	       "a key ID in src/ffi/psa.rs has the wrong size");
 
 #define TYPE(type) sizeof(type), _Alignof(type)
 #define FIELD(type, field) offsetof(type, field), sizeof(((type *)0)->field)
@@ -233,6 +279,60 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_buffer),
 		FIELD(struct sb_buffer, data),
 		FIELD(struct sb_buffer, len),
+		FIELD(struct sb_buffer, used),
+		TYPE(struct sb_start),
+		FIELD(struct sb_start, device),
+		FIELD(struct sb_start, offset),
+		SB_COMMAND_SET_COMPONENT_INDEX,
+		SB_COMMAND_OVERRIDE_PARAMETERS,
+		SB_COMMAND_IMAGE_MATCH,
+		SB_COMMAND_SWAP,
+		SB_COMMAND_INVOKE,
+		SB_SEQUENCE_INSTALL,
+		SB_SEQUENCE_VALIDATE,
+		SB_SEQUENCE_INVOKE,
+		SB_COMPONENT_PRIMARY,
+		SB_COMPONENT_UPGRADE,
+		SIM_MOST_COMMANDS,
+		TYPE(struct sb_content),
+		FIELD(struct sb_content, offset),
+		FIELD(struct sb_content, size),
+		FIELD(struct sb_content, start),
+		TYPE(struct sim_command),
+		FIELD(struct sim_command, kind),
+		FIELD(struct sim_command, component_index),
+		FIELD(struct sim_command, parameters),
+		FIELD(struct sim_command, image_size),
+		FIELD(struct sim_command, source_component),
+		FIELD(struct sim_command, image_digest),
+		TYPE(struct sim_run),
+		FIELD(struct sim_run, ready),
+		FIELD(struct sim_run, started),
+		FIELD(struct sim_run, has_swapped),
+		FIELD(struct sim_run, start),
+#ifdef SIM_FRONT_END_TEST
+		TYPE(struct sb_digest),
+		FIELD(struct sb_digest, function),
+		FIELD(struct sb_digest, sha256),
+		TYPE(struct sb_trust_anchor),
+		FIELD(struct sb_trust_anchor, digest),
+		FIELD(struct sb_trust_anchor, size),
+		FIELD(struct sb_trust_anchor, start),
+#endif
+#ifdef SIM_FRONT_END_MCUBOOT
+		TYPE(struct sb_front_end),
+		FIELD(struct sb_front_end, digest),
+		FIELD(struct sb_front_end, content),
+		TYPE(struct sb_digest),
+		FIELD(struct sb_digest, function),
+		FIELD(struct sb_digest, sha256),
+		TYPE(struct sb_public_key),
+		FIELD(struct sb_public_key, algorithm),
+		FIELD(struct sb_public_key, ecdsa_p256),
+		TYPE(struct sb_trust_anchor),
+		FIELD(struct sb_trust_anchor, key),
+		FIELD(struct sb_trust_anchor, hash),
+#endif
 		TYPE(struct sb_pages),
 		FIELD(struct sb_pages, primary),
 		FIELD(struct sb_pages, upgrade),

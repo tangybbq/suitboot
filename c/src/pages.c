@@ -27,6 +27,15 @@ void sb_page_limit_to(struct sb_page *page, const struct sb_page *other)
 	}
 }
 
+enum sb_error sb_reading_read(enum sb_reading reading,
+			      const struct sb_flash *flash, uint32_t offset,
+			      uint8_t *buf, size_t len)
+{
+	return reading == SB_READING_STABLE ?
+		       sb_flash_read(flash, offset, buf, len) :
+		       sb_flash_read_unstable(flash, offset, buf, len);
+}
+
 const uint8_t *sb_contents_hash(const struct sb_contents *contents)
 {
 	return contents->hash;
@@ -59,6 +68,20 @@ void sb_pages_init(struct sb_pages *pages, const struct sb_flash *devices,
 	}
 }
 
+enum sb_error sb_pages_init_from_layout(struct sb_pages *pages,
+					const struct sb_flash *devices,
+					const struct sb_layout *layout)
+{
+	struct sb_trailers trailers;
+	enum sb_error error = sb_trailers_init(&trailers, layout);
+	if (error != SB_OK) {
+		return error;
+	}
+	sb_pages_init(pages, devices, layout, &trailers);
+	sb_trailers_deinit(&trailers);
+	return SB_OK;
+}
+
 void sb_pages_deinit(struct sb_pages *pages)
 {
 	sb_slot_deinit(&pages->upgrade);
@@ -73,6 +96,11 @@ uint32_t sb_pages_largest_count(const struct sb_pages *pages)
 uint32_t sb_pages_page_size(const struct sb_pages *pages)
 {
 	return pages->page_size;
+}
+
+const struct sb_slot *sb_pages_primary_slot(const struct sb_pages *pages)
+{
+	return &pages->primary;
 }
 
 const struct sb_slot *sb_pages_upgrade_slot(const struct sb_pages *pages)
@@ -99,15 +127,17 @@ struct sb_page sb_pages_primary(const struct sb_pages *pages, uint32_t index)
 			 pages->largest_count - 1);
 }
 
-struct sb_page sb_pages_upgrade(const struct sb_pages *pages, uint32_t index)
+struct sb_page sb_pages_upgrade(const struct sb_pages *pages,
+				enum sb_image image, uint32_t index)
 {
-	return find_page(pages, &pages->upgrade, index, pages->largest_count);
+	uint32_t place = image == SB_IMAGE_OLD ? index + 1 : index;
+	return find_page(pages, &pages->upgrade, place, pages->largest_count);
 }
 
 struct sb_page sb_pages_rest_of_last(const struct sb_pages *pages,
 				     uint32_t count)
 {
-	struct sb_page page = sb_pages_upgrade(pages, count - 1);
+	struct sb_page page = sb_pages_upgrade(pages, SB_IMAGE_NEW, count - 1);
 	uint32_t used = sb_pages_primary(pages, count - 1).len;
 	page.offset += used;
 	page.len -= used;
@@ -118,15 +148,6 @@ bool sb_pages_is_shared(const struct sb_pages *pages,
 			const struct sb_page *page)
 {
 	return page->len < pages->page_size;
-}
-
-static enum sb_error read_piece(const struct sb_flash *flash,
-				enum sb_reading reading, uint32_t offset,
-				uint8_t *buf, size_t len)
-{
-	return reading == SB_READING_STABLE ?
-		       sb_flash_read(flash, offset, buf, len) :
-		       sb_flash_read_unstable(flash, offset, buf, len);
 }
 
 /* Hash what can be used of a page, and find whether it is uniform. */
@@ -141,8 +162,8 @@ static enum sb_error read_page(const struct sb_flash *flash,
 	uint32_t done = 0;
 	while (done < page->len) {
 		size_t piece = sb_piece_size(len, page->len - done);
-		enum sb_error error = read_piece(
-			flash, reading, page->offset + done, buf, piece);
+		enum sb_error error = sb_reading_read(
+			reading, flash, page->offset + done, buf, piece);
 		if (error != SB_OK) {
 			return error;
 		}

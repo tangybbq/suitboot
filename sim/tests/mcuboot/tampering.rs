@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Images that someone changed after they were signed.
+//!
+//! Each of them is tried on both implementations, which have to agree on all of
+//! the calls to the flash as well.
 
-use sim::Machine;
+use sim::{CCode, Machine};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
@@ -38,21 +41,18 @@ impl Signed {
     }
 
     fn system(&self) -> System {
-        System::new(sectored(), vec![self.key.anchor()])
+        System::new(&CCode, sectored(), vec![self.key.anchor()])
     }
 }
 
 /// Whether an image in the primary slot starts. If not, the image has to be the
 /// reason. The upgrade slot is blank.
 fn starts(system: &System, image: &[u8]) -> bool {
-    let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
-    system.load(&mut machine, image);
-    let mut result = Err(Error::Device);
-    let run = machine.run(None, |machine| {
-        result = system.boot(machine);
-        Ok(())
+    let (_, result) = system.boot_both(|| {
+        let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
+        system.load(&mut machine, image);
+        machine
     });
-    assert_eq!(run, Ok(Ok(())));
     match result {
         Ok(start) => {
             assert_eq!(start, START);
@@ -95,7 +95,7 @@ fn no_changed_bit_is_accepted() {
 fn no_changed_byte_is_installed() {
     let signed = Signed::new();
     for config in [sectored(), two_devices()] {
-        let system = System::new(config, vec![signed.key.anchor()]);
+        let system = System::new(&CCode, config, vec![signed.key.anchor()]);
         let old = Content::new(9, 64, 30).signed(&signed.key);
         let end = signed.image.len() - 9;
         for at in 0..=end {
@@ -103,10 +103,12 @@ fn no_changed_byte_is_installed() {
             // After the last of these, only bytes that do not matter are left.
             changed[at] ^= 0x10;
             let is_good = at == end;
-            let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
-            system.load(&mut machine, &old);
-            system.upgrade(&mut machine, &changed).unwrap();
-            let start = system.boot(&mut machine);
+            let (mut machine, start) = system.boot_both(|| {
+                let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
+                system.load(&mut machine, &old);
+                system.upgrade(&mut machine, &changed).unwrap();
+                machine
+            });
             assert_eq!(start, Ok(if is_good { START } else { 64 }), "byte {at}");
             assert!(system.has(&machine, if is_good { &changed } else { &old }));
             assert_eq!(system.clean_up(&mut machine).is_ok(), !is_good);
@@ -187,7 +189,7 @@ fn a_changed_body_needs_a_new_signature() {
         )
     };
     for config in configs() {
-        let mut system = System::new(config, vec![key.anchor()]);
+        let mut system = System::new(&CCode, config, vec![key.anchor()]);
         let old_signature = image(key.hash(), key.sign(&old_digest));
         assert!(!starts(&system, &old_signature));
         // Only the digest of the old one is signed.

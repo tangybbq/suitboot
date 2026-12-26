@@ -101,16 +101,14 @@ static enum sb_error prepare(struct sb_flash *devices,
 			     const struct sb_layout *layout, uint32_t count,
 			     const struct sb_buffer *buffer)
 {
-	struct sb_trailers trailers;
-	enum sb_error error = sb_trailers_init(&trailers, layout);
+	struct sb_pages pages;
+	enum sb_error error =
+		sb_pages_init_from_layout(&pages, devices, layout);
 	if (error != SB_OK) {
 		return error;
 	}
-	struct sb_pages pages;
-	sb_pages_init(&pages, devices, layout, &trailers);
 	error = prepare_last_page(devices, &pages, count, buffer);
 	sb_pages_deinit(&pages);
-	sb_trailers_deinit(&trailers);
 	return error;
 }
 

@@ -37,9 +37,6 @@ This records what has been decided and what has not. Paths starting with
 - **The result of a swap is authenticated before any page is written**,
   both when starting and when resuming. A forged request then cannot
   destroy a good image. See [security.md](security.md#limiting-the-damage).
-  C does not have the commands, the MCUboot format or any authentication
-  yet. Until it does, tests compare it with a version of the Rust that
-  leaves them out.
 - **The primary slot is still started if the upgrade state is broken**, but
   only if its image is correctly signed and intact.
 - **If neither that image nor the one in the primary slot is accepted,
@@ -104,7 +101,14 @@ This records what has been decided and what has not. Paths starting with
   verifies P-256.
 - **A failure of PSA says nothing about an image or about flash**, so
   nothing is written because of it. It has its own error, which the Rust
-  never returns.
+  never returns. The image in the primary slot is still checked in full,
+  and started if that works.
+- **C and Rust differ on purpose in how they handle a signature.** The C
+  keeps a key as the raw point, and gives it to PSA only while a signature
+  is checked. It decodes the DER itself, as PSA takes a raw signature, and
+  accepts exactly what the `p256` crate does. It also checks the range of
+  both numbers before PSA sees them, so that a hostile signature cannot
+  look like a failure of PSA.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

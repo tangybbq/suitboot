@@ -51,6 +51,19 @@ enum sb_reading {
 	SB_READING_UNSTABLE,
 };
 
+/* Read from a device in one of these ways. */
+enum sb_error sb_reading_read(enum sb_reading reading,
+			      const struct sb_flash *flash, uint32_t offset,
+			      uint8_t *buf, size_t len);
+
+/* One of the two images that an upgrade exchanges. */
+enum sb_image {
+	/* The one that was in the primary slot before the upgrade. */
+	SB_IMAGE_OLD,
+	/* The one that the upgrade installs. */
+	SB_IMAGE_NEW,
+};
+
 /* What a page was found to hold.  This is a plain value, like a page. */
 struct sb_contents {
 	uint8_t hash[SB_PAGE_HASH_SIZE];
@@ -75,6 +88,14 @@ bool sb_contents_is_blank_on(const struct sb_contents *contents,
 void sb_pages_init(struct sb_pages *pages, const struct sb_flash *devices,
 		   const struct sb_layout *layout,
 		   const struct sb_trailers *trailers);
+
+/*
+ * The same, given only the layout.  This fails with SB_ERROR_SLOT_TOO_SMALL if
+ * there is no room for an image.
+ */
+enum sb_error sb_pages_init_from_layout(struct sb_pages *pages,
+					const struct sb_flash *devices,
+					const struct sb_layout *layout);
 void sb_pages_deinit(struct sb_pages *pages);
 
 /* How many pages the largest image has. */
@@ -83,6 +104,9 @@ uint32_t sb_pages_largest_count(const struct sb_pages *pages);
 /* The size in bytes of a page. */
 uint32_t sb_pages_page_size(const struct sb_pages *pages);
 
+/* The slot that images run from. */
+const struct sb_slot *sb_pages_primary_slot(const struct sb_pages *pages);
+
 /* The slot that has the trailer. */
 const struct sb_slot *sb_pages_upgrade_slot(const struct sb_pages *pages);
 
@@ -90,10 +114,12 @@ const struct sb_slot *sb_pages_upgrade_slot(const struct sb_pages *pages);
 struct sb_page sb_pages_primary(const struct sb_pages *pages, uint32_t index);
 
 /*
- * A page of the upgrade slot, which must be at most the largest count.  The new
- * image starts at page 0, and the old one is put at page 1.
+ * Where the upgrade slot has a page of an image that is there, which must be
+ * less than the largest count.  The new image starts at the first page, and
+ * the old one at the second.
  */
-struct sb_page sb_pages_upgrade(const struct sb_pages *pages, uint32_t index);
+struct sb_page sb_pages_upgrade(const struct sb_pages *pages,
+				enum sb_image image, uint32_t index);
 
 /*
  * What is left of the last page of a new image with `count` pages, after the

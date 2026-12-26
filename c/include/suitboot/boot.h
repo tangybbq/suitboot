@@ -5,36 +5,73 @@
 #ifndef SUITBOOT_BOOT_H
 #define SUITBOOT_BOOT_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "suitboot/buffer.h"
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
 #include "suitboot/layout.h"
 
 /*
+ * What an image is accepted by.  This depends on the image format, which is
+ * selected by which file in c/src/front_end is built, and is defined in the
+ * header with the same name in suitboot/front_end.
+ */
+struct sb_trust_anchor;
+
+/*
+ * Where to start an image that was authenticated in this boot.
+ *
+ * Only sb_boot() gives one, so a bootloader that starts nothing else never
+ * starts an image that was not authenticated.  It no longer means anything once
+ * the primary slot has changed.  It refers to nothing, so it may be copied, and
+ * needs no deinit.
+ */
+struct sb_start {
+	size_t device;
+	uint32_t offset;
+};
+
+/* The position of the device in the list of devices. */
+size_t sb_start_device(const struct sb_start *start);
+
+/*
+ * Where the image starts in that device, as its metadata says.  This is after
+ * any header.
+ */
+uint32_t sb_start_offset(const struct sb_start *start);
+
+/*
  * Install, resume, finish or revert an upgrade, as the table and the marks in
- * the upgrade slot say.  docs/swap.md describes the decision.  The devices are
- * those that the layout was initialized with.  psa_crypto_init() has to have
- * succeeded before this (see suitboot/hash.h).
+ * the upgrade slot say, and then find where to start the image in the primary
+ * slot.  docs/swap.md describes the first decision, and docs/security.md what
+ * is done if an image is not accepted.  The devices are those that the layout
+ * was initialized with.  psa_crypto_init() has to have succeeded before this
+ * (see suitboot/hash.h).
  *
- * THIS DOES NOT AUTHENTICATE ANYTHING, AND DOES NOT START AN IMAGE.  The table
- * and the marks can be forged, so success says nothing about whether the image
- * in the primary slot can be trusted.  Until this library can authenticate it,
- * the caller must not start it.
+ * The image to start is always authenticated by one of the `count` anchors,
+ * after the last write.  The caller must not start anything else.
  *
- * If this succeeds, there is nothing more to do in this boot, and nothing in
- * the primary slot is left unstable.  If there was an upgrade, the slot has a
- * whole image: the new one if it is to be tested or was confirmed, or the old
- * one if it was reverted.  An image that is being tested is reverted by the
- * next call, unless sb_confirm() comes first.  If there was no upgrade,
- * nothing was changed, and this has not looked at what the slot has.
+ * Before any page changes, the image that the primary slot will end up with is
+ * authenticated, and every page is compared with the table.  If either is
+ * wrong, no page changes, and the image in the primary slot is started if it
+ * can be.
  *
- * If this fails, the primary slot may have parts of both images.  With
- * SB_ERROR_PAGE_MISMATCH, a page is not what the table says.  Everything is
- * then left as it is, and later calls normally fail in the same way.  With
- * SB_ERROR_CRYPTO, the platform failed.  Like a loss of power, this can be at
- * any point, and the next boot resumes from there.
+ * An image that is being tested is reverted by the next call, unless
+ * sb_confirm() comes first.
+ *
+ * This fails if there is nothing to start.  That is normally
+ * SB_ERROR_NOT_AUTHENTICATED.  The next call tries again.  `start` is then set
+ * to a device and an offset that cannot exist.
+ *
+ * With SB_ERROR_CRYPTO, the platform failed while it checked the image in the
+ * primary slot.  If it only fails before that, nothing more is changed, and
+ * the image in the primary slot is checked and started as usual.  The next
+ * call goes on with the upgrade.
  */
 enum sb_error sb_boot(struct sb_flash *devices, const struct sb_layout *layout,
-		      struct sb_buffer *buffer);
+		      const struct sb_trust_anchor *anchors, size_t count,
+		      struct sb_buffer *buffer, struct sb_start *start);
 
 #endif

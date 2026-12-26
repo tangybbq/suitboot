@@ -2,13 +2,15 @@
 
 //! A simulated system, and what its application does.
 
-use sim::{Config, Implementation, Machine, RustCode};
+use sim::{CCode, Config, Implementation, Machine, RustCode, TrustAnchor, record};
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
-use suitboot::front_end::TrustAnchor;
+
+pub type Code = &'static dyn Implementation;
 
 /// A configuration, and the keys that the bootloader has.
 pub struct System {
+    pub code: Code,
     pub config: Config,
     pub anchors: Vec<TrustAnchor>,
     /// The size of the largest image.
@@ -19,13 +21,14 @@ pub struct System {
 }
 
 impl System {
-    pub fn new(config: Config, anchors: Vec<TrustAnchor>) -> Self {
+    pub fn new(code: Code, config: Config, anchors: Vec<TrustAnchor>) -> Self {
         let mut machine = Machine::new(&config, 0, Unstable::Varying);
         let (mut devices, slots) = (machine.devices(), config.slots());
-        let trailers = RustCode.trailers(&mut devices, slots).unwrap();
+        let trailers = code.trailers(&mut devices, slots).unwrap();
         let trailer = trailers.upgrade;
-        let buffer = RustCode.minimum_buffer(&mut devices, slots).unwrap();
+        let buffer = code.minimum_buffer(&mut devices, slots).unwrap();
         System {
+            code,
             largest: config.largest_image(&trailers),
             trailer: slots.upgrade().size() - trailer.pages * config.page_size()
                 + trailer.image_end.unwrap_or(0),
@@ -50,16 +53,37 @@ impl System {
 
     /// Boot, and give where in the primary slot the image starts.
     pub fn boot(&self, machine: &mut Machine) -> Result<u32, Error> {
+        self.boot_on(self.code, &mut machine.devices())
+    }
+
+    fn boot_on(&self, code: Code, devices: &mut [&mut dyn Flash]) -> Result<u32, Error> {
         let slots = self.config.slots();
-        let start = RustCode.boot(
-            &mut machine.devices(),
-            slots,
-            &self.anchors,
-            &mut self.buffer(),
-        )?;
-        let start = start.expect("the Rust should always say what to start");
+        let start = code.boot(devices, slots, &self.anchors, &mut self.buffer())?;
         assert_eq!(start.device(), slots.primary().device());
         Ok(start.offset() - slots.primary().offset())
+    }
+
+    /// Boot the same system on both implementations, check that they make the
+    /// same calls to the flash, and give the result.
+    pub fn boot_both(&self, machine: impl Fn() -> Machine) -> (Machine, Result<u32, Error>) {
+        let boot = |code: Code| {
+            let mut machine = machine();
+            let mut result = Err(Error::Device);
+            let mut calls = Vec::new();
+            let run = machine.run(None, |machine| {
+                (result, calls) = record(machine.devices(), None, |devices| {
+                    self.boot_on(code, devices)
+                });
+                Ok(())
+            });
+            assert_eq!(run, Ok(Ok(())), "{}", code.name());
+            (machine, result, calls)
+        };
+        let (machine, result, calls) = boot(&RustCode);
+        let (_, result_in_c, calls_in_c) = boot(&CCode);
+        assert_eq!(result, result_in_c, "the results differ");
+        assert!(calls == calls_in_c, "the calls differ");
+        (machine, result)
     }
 
     /// Whether the primary slot has this image.
@@ -70,12 +94,14 @@ impl System {
 
     pub fn clean_up(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
-        RustCode.clean_up(&mut machine.devices(), slots, &mut self.buffer())
+        self.code
+            .clean_up(&mut machine.devices(), slots, &mut self.buffer())
     }
 
     pub fn confirm(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
-        RustCode.confirm(&mut machine.devices(), slots, &mut self.buffer())
+        self.code
+            .confirm(&mut machine.devices(), slots, &mut self.buffer())
     }
 
     /// Everything that the application does to ask for an image. The one that is
@@ -85,7 +111,8 @@ impl System {
         self.download(machine, image)?;
         let slots = self.config.slots();
         let count = self.largest.div_ceil(self.config.page_size());
-        RustCode.request(&mut machine.devices(), slots, count, &mut self.buffer())
+        self.code
+            .request(&mut machine.devices(), slots, count, &mut self.buffer())
     }
 
     fn download(&self, machine: &mut Machine, image: &[u8]) -> Result<(), Error> {
@@ -144,6 +171,8 @@ pub fn large() -> Config {
     Config::single("sectored, 4 KB pages", 4096, 8, 4, 8)
 }
 
-pub fn configs() -> Vec<Config> {
-    vec![sectored(), paged(), two_devices(), no_erase(), large()]
+pub const CONFIGS: usize = 5;
+
+pub fn configs() -> [Config; CONFIGS] {
+    [sectored(), paged(), two_devices(), no_erase(), large()]
 }

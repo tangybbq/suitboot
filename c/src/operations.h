@@ -10,12 +10,15 @@
 
 #include "pages.h"
 #include "suitboot/swap.h"
+#include "suitboot/table.h"
 
 /*
  * The copy of one page to another.  This is a plain value, which refers to
  * nothing.  It may be copied, and needs no deinit.
  */
 struct sb_operation {
+	/* Where it is among the copies, counting those that are left out. */
+	uint32_t position;
 	struct sb_page source;
 	struct sb_page dest;
 	uint8_t contents[SB_PAGE_HASH_SIZE];
@@ -45,6 +48,51 @@ const uint8_t *sb_operation_before(const struct sb_operation *operation);
  */
 void sb_operations_first_copy(const struct sb_pages *pages, uint32_t count,
 			      struct sb_page *source, struct sb_page *dest);
+
+/* The image that ends up in the primary slot. */
+enum sb_image sb_direction_target(enum sb_direction direction);
+
+/*
+ * How far a swap got: up to the first copy that it still has to do, or do
+ * again.
+ *
+ * What comes before that copy has been moved, and is known to be complete.
+ * That includes the first page to move, which is never copied in a swap.
+ * Everything else is still where it is to be copied from.  That includes the
+ * page of a copy that may be incomplete.
+ *
+ * This is a plain value, which refers to nothing.  It may be copied, and needs
+ * no deinit.
+ */
+struct sb_progress {
+	enum sb_direction direction;
+	/* The number of pages in the larger image. */
+	uint32_t count;
+	/* The position of that copy, counting those that are left out. */
+	uint32_t position;
+};
+
+/* `first` is the first operation that is left, or NULL if all were done. */
+void sb_progress_init(struct sb_progress *progress,
+		      const struct sb_table *table,
+		      enum sb_direction direction,
+		      const struct sb_operation *first);
+
+/* The number of pages in the larger image. */
+uint32_t sb_progress_count(const struct sb_progress *progress);
+
+/*
+ * Where a page of an image is, and what is known about it, which this sets
+ * `reading` to.  The page must be less than the count.
+ *
+ * What the swap has moved is stable, as the copy after each of those pages has
+ * started.  The rest have yet to be copied, or copied again.  They may be
+ * unstable, for the same reason as the sources of those copies.
+ */
+struct sb_page sb_progress_place(const struct sb_progress *progress,
+				 const struct sb_pages *pages,
+				 enum sb_image image, uint32_t page,
+				 enum sb_reading *reading);
 
 /*
  * The list of operations in one direction, as docs/swap.md gives it.

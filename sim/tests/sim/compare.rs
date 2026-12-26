@@ -4,15 +4,10 @@
 //! flash, in the same order, whatever is in it and wherever power is lost.
 //!
 //! The other tests only show that each of them is right.
-//!
-//! C does not authenticate images yet. So this compares it with the parts of
-//! the Rust that it has, which are what the whole bootloader is made of.
-
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use sim::{
-    CCode, Config, Image, Machine, Rng, Slots, UncheckedRustCode, random_pages, with_hash_failure,
+    CCode, Call, Calls, Config, CryptoFailure, Fault, Image, Implementation, Machine, Rng,
+    RustCode, Slots, Start, TrustAnchor, random_pages, record, with_crypto_failure,
 };
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
@@ -22,97 +17,6 @@ use suitboot::swap::Direction;
 use crate::hash_swap::{Code, Room, save_last_page};
 use crate::part;
 use crate::upgrades::{download, most_losses};
-
-/// A call that reads or changes flash. The first number is the device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Call {
-    Read(usize, u32, usize),
-    ReadUnstable(usize, u32, usize),
-    Write(usize, u32, Vec<u8>),
-    Erase(usize, u32, u32),
-}
-
-/// Calls, each with whether it succeeded.
-type Log = Rc<RefCell<Vec<(Call, Result<(), Error>)>>>;
-
-/// Which call fails without reaching the device, counting from zero, and how.
-/// If it is not a read, bad ECC does not apply.
-type Fault = Option<(usize, Error)>;
-
-/// A device that records the calls to it.
-struct Recorded<'a> {
-    flash: &'a mut dyn Flash,
-    device: usize,
-    log: Log,
-    fault: Fault,
-}
-
-impl Recorded<'_> {
-    /// The error for the next call, if it is the one that fails.
-    fn fault(&self, is_read: bool) -> Result<(), Error> {
-        match self.fault {
-            Some((number, error))
-                if number == self.log.borrow().len() && (is_read || error != Error::Ecc) =>
-            {
-                Err(error)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn record(&self, call: Call, result: Result<(), Error>) -> Result<(), Error> {
-        self.log.borrow_mut().push((call, result));
-        result
-    }
-}
-
-impl Flash for Recorded<'_> {
-    fn size(&self) -> u32 {
-        self.flash.size()
-    }
-
-    fn erase_size(&self) -> u32 {
-        self.flash.erase_size()
-    }
-
-    fn write_size(&self) -> u32 {
-        self.flash.write_size()
-    }
-
-    fn erased_value(&self) -> Option<u8> {
-        self.flash.erased_value()
-    }
-
-    fn has_ecc(&self) -> bool {
-        self.flash.has_ecc()
-    }
-
-    fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
-        let result = self.fault(true).and_then(|()| self.flash.read(offset, buf));
-        self.record(Call::Read(self.device, offset, buf.len()), result)
-    }
-
-    fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
-        let result = self
-            .fault(true)
-            .and_then(|()| self.flash.read_unstable(offset, buf));
-        self.record(Call::ReadUnstable(self.device, offset, buf.len()), result)
-    }
-
-    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
-        let result = self
-            .fault(false)
-            .and_then(|()| self.flash.write(offset, data));
-        self.record(Call::Write(self.device, offset, data.to_vec()), result)
-    }
-
-    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
-        let result = self
-            .fault(false)
-            .and_then(|()| self.flash.erase(offset, len));
-        self.record(Call::Erase(self.device, offset, len), result)
-    }
-}
 
 /// Everything that is in both slots.
 #[derive(PartialEq, Eq)]
@@ -139,10 +43,30 @@ impl Contents {
     }
 }
 
+/// What a boot gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Outcome {
+    /// What there was to start, if anything was authenticated.
+    start: Option<Start>,
+    /// The result of the bootloader, or of what the application did after it.
+    result: Result<(), Error>,
+}
+
+impl From<Result<(), Error>> for Outcome {
+    /// Nothing was to be started.
+    fn from(result: Result<(), Error>) -> Self {
+        Outcome {
+            start: None,
+            result,
+        }
+    }
+}
+
 /// Everything about one boot.
 struct Boot {
-    result: Result<Result<(), Error>, String>,
-    calls: Vec<(Call, Result<(), Error>)>,
+    /// This is an error if there was a violation.
+    outcome: Result<Outcome, String>,
+    calls: Calls,
     contents: Contents,
 }
 
@@ -152,30 +76,19 @@ impl Boot {
         machine: &mut Machine,
         limit: Option<u64>,
         fault: Fault,
-        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
+        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Outcome,
     ) -> Self {
-        let log = Log::default();
+        let mut start = None;
+        let mut calls = Calls::new();
         let result = machine.run(limit, |machine| {
-            let mut recorded: Vec<_> = machine
-                .devices()
-                .into_iter()
-                .enumerate()
-                .map(|(device, flash)| Recorded {
-                    flash,
-                    device,
-                    log: log.clone(),
-                    fault,
-                })
-                .collect();
-            let mut devices: Vec<_> = recorded
-                .iter_mut()
-                .map(|flash| flash as &mut dyn Flash)
-                .collect();
-            boot(code, &mut devices)
+            let (outcome, made) = record(machine.devices(), fault, |devices| boot(code, devices));
+            start = outcome.start;
+            calls = made;
+            outcome.result
         });
         Boot {
-            result,
-            calls: log.take(),
+            outcome: result.map(|result| Outcome { start, result }),
+            calls,
             contents: Contents::new(machine),
         }
     }
@@ -214,12 +127,12 @@ impl Machines {
     fn run(
         &mut self,
         limit: Option<u64>,
-        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
+        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Outcome,
     ) -> Result<(), Error> {
-        let rust = Boot::new(&UncheckedRustCode, &mut self.rust, limit, self.fault, &boot);
+        let rust = Boot::new(&RustCode, &mut self.rust, limit, self.fault, &boot);
         let c = Boot::new(&CCode, &mut self.c, limit, self.fault, &boot);
         let what = &self.description;
-        assert_eq!(rust.result, c.result, "the results differ: {what}");
+        assert_eq!(rust.outcome, c.outcome, "the results differ: {what}");
         for (index, (rust, c)) in rust.calls.iter().zip(&c.calls).enumerate() {
             assert_eq!(rust, c, "call {index} differs: {what}");
         }
@@ -227,7 +140,9 @@ impl Machines {
         assert_eq!(rust_len, c_len, "the numbers of calls differ: {what}");
         assert!(rust.contents == c.contents, "the flash differs: {what}");
         self.calls = rust_len;
-        rust.result.expect("there should be no violation")
+        rust.outcome
+            .unwrap_or_else(|error| panic!("a violation: {error}: {what}"))
+            .result
     }
 
     /// Run boots until one is not interrupted, and give its result. Up to
@@ -238,7 +153,7 @@ impl Machines {
         losses: usize,
         points: u64,
         totals: &mut Totals,
-        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Result<(), Error>,
+        boot: impl Fn(Code, &mut [&mut dyn Flash]) -> Outcome,
     ) -> Result<(), Error> {
         for _ in 0..losses {
             let limit = rng.below(points as usize) as u64;
@@ -285,7 +200,7 @@ struct Totals {
 /// compared as well.
 fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     let mut rng = Rng::new(seed);
-    let room = Room::new(&UncheckedRustCode, config);
+    let room = Room::new(&RustCode, config);
     let slots = config.slots();
     let page_size = config.page_size();
     let most = room.pages(config);
@@ -307,6 +222,7 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     };
     let write_table = |code: Code, devices: &mut [&mut dyn Flash]| {
         code.write_table(devices, slots, count, &mut vec![0; len])
+            .into()
     };
     let mut complete = machines();
     complete.run(None, write_table).unwrap();
@@ -320,7 +236,7 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     totals.losses += 1;
     let _ = interrupted.run(None, |code, devices| {
         let table = code.check_table(devices, slots, &mut vec![0; len]);
-        table.map(|_| ())
+        table.map(|_| ()).into()
     });
 
     // About as many points as a swap has: two copies for each page, each with an
@@ -336,6 +252,7 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
         let losses = rng.below(4);
         let result = machines.run_with_losses(&mut rng, losses, points, totals, |code, devices| {
             code.swap(devices, slots, direction, &mut vec![0; len])
+                .into()
         });
         match result {
             Ok(()) => totals.completed += 1,
@@ -370,6 +287,7 @@ in_parts! {
     both_upgrade_in_the_same_way,
     both_report_the_same_errors,
     crypto_failures_change_nothing,
+    crypto_failures_stop_the_application,
 }
 
 /// How many walks to do on a configuration.
@@ -430,10 +348,28 @@ impl Action {
         code: Code,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
+        accepted: &[TrustAnchor],
+        count: u32,
+        buffer: &mut [u8],
+    ) -> Outcome {
+        match code.boot(devices, slots, accepted, buffer) {
+            Ok(start) => Outcome {
+                start: Some(start),
+                result: self.run(code, devices, slots, count, buffer),
+            },
+            Err(error) => Err(error).into(),
+        }
+    }
+
+    /// Only do this, without the bootloader.
+    fn run(
+        self,
+        code: Code,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
         count: u32,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
-        code.boot(devices, slots, &[], buffer)?;
         match self {
             Action::CleanUp => code.clean_up(devices, slots, buffer),
             Action::Request => code.request(devices, slots, count, buffer),
@@ -442,29 +378,22 @@ impl Action {
         }
     }
 
-    /// What to do after this, given its result, or `None` if the images are
-    /// damaged and nothing more can be done.
-    fn after(
-        self,
-        result: Result<(), Error>,
-        rng: &mut Rng,
-        totals: &mut UpgradeTotals,
-    ) -> Option<Self> {
+    /// What to do after this, given its result.
+    fn after(self, result: Result<(), Error>, rng: &mut Rng, totals: &mut UpgradeTotals) -> Self {
         match result {
             Ok(()) => totals.completed[self as usize] += 1,
             Err(Error::PowerLoss) => totals.losses += 1,
             Err(Error::UpgradeInProgress | Error::NotErased) => totals.refused += 1,
-            Err(Error::PageMismatch) => totals.failed += 1,
+            Err(Error::NotAuthenticated) => totals.failed += 1,
             Err(error) => panic!("{self:?} failed with {error:?}"),
         }
         let either = |actions: [Self; 2], rng: &mut Rng| actions[rng.below(2)];
         match (result, self) {
-            (Ok(()), Action::CleanUp) => Some(Action::Request),
-            (Ok(()), Action::Request) => Some(either([Action::Confirm, Action::Nothing], rng)),
-            (Ok(()), _) => Some(Action::CleanUp),
-            (Err(Error::PowerLoss), _) => Some(Action::ALL[rng.below(4)]),
-            (Err(Error::PageMismatch), _) => None,
-            (Err(_), _) => Some(either([Action::CleanUp, Action::Confirm], rng)),
+            (Ok(()), Action::CleanUp) => Action::Request,
+            (Ok(()), Action::Request) => either([Action::Confirm, Action::Nothing], rng),
+            (Ok(()), _) => Action::CleanUp,
+            (Err(Error::PowerLoss | Error::NotAuthenticated), _) => Action::ALL[rng.below(4)],
+            (Err(_), _) => either([Action::CleanUp, Action::Confirm], rng),
         }
     }
 }
@@ -479,17 +408,20 @@ struct UpgradeTotals {
     changed: u64,
     /// How many actions were not allowed.
     refused: u64,
-    /// How many boots found that a page was damaged.
+    /// How many boots had nothing to start.
     failed: u64,
+    /// How many put another image in the primary slot.
+    installed: u64,
 }
 
-/// Several upgrades in a row, where the flash is sometimes damaged.
+/// Several upgrades in a row, where the flash is sometimes damaged, and some of
+/// the images are sometimes not accepted.
 ///
 /// Losses are limited to what `docs/swap.md` allows. After more of them, either
 /// implementation may misuse the flash, which is a violation.
 fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
     let mut rng = Rng::new(seed);
-    let room = Room::new(&UncheckedRustCode, config);
+    let room = Room::new(&RustCode, config);
     let slots = config.slots();
     let page_size = config.page_size();
     let most = room.pages(config);
@@ -501,11 +433,16 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
     let image = |rng: &mut Rng| {
         let count = 1 + rng.below(most);
         let (pages, _) = random_pages(rng, count, 1);
-        Image::new(config, seed, &pages).truncated(room.image)
+        (
+            count,
+            Image::new(config, seed, &pages).truncated(room.image),
+        )
     };
     let mut machines = Machines::new(config, seed, unstable);
-    let first = image(&mut rng);
-    machines.each(|machine| machine.load(slots.primary(), 0, &first));
+    // The last one is what the upgrade slot has, and those before it may be in
+    // the primary slot.
+    let mut images = vec![image(&mut rng)];
+    machines.each(|machine| machine.load(slots.primary(), 0, &images[0].1));
 
     // About as many points as the longest boot has. Most of them are in a
     // swap, so half of the limits are for what is at the start.
@@ -523,25 +460,54 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         let action = Action::choose(next, &mut rng, machines.is_stable());
         let points = points[rng.below(2)];
         let limit = (losses > 0 && rng.below(3) == 0).then(|| rng.below(points) as u64);
-        let count = 1 + rng.below(most) as u32;
+        // Usually, the table is large enough for both images.
+        let count = match rng.below(4) {
+            0 => 1 + rng.below(most),
+            _ => images.iter().map(|(count, _)| *count).max().unwrap(),
+        } as u32;
+        // If a swap was interrupted and its image is then not accepted, the primary
+        // slot can stay unstable, as `docs/security.md` says. This leaves that to
+        // the tests of authentication.
+        let is_stable = machines.is_stable();
+        let accepted: Vec<_> = (images.iter())
+            .filter(|_| rng.below(12) != 0 || !is_stable)
+            .map(|(_, image)| image.trust_anchor())
+            .collect();
+        let has = |machines: &Machines| {
+            let has = |(_, image): &(_, Image)| {
+                let check = machines.rust.check_image(slots.primary(), 0, image);
+                check.is_ok()
+            };
+            images.iter().position(has)
+        };
+        let before = has(&machines);
         let result = machines.run(limit, |code, devices| {
-            action.boot(code, devices, slots, count, &mut vec![0; len])
+            action.boot(code, devices, slots, &accepted, count, &mut vec![0; len])
         });
+        let after = has(&machines);
+        if result.is_ok() && before.is_some() && after != before {
+            totals.installed += 1;
+        }
         losses -= u32::from(result == Err(Error::PowerLoss));
         if (result, action) == (Ok(()), Action::Nothing) && machines.points() > 0 {
             totals.changed += 1;
         }
         if (result, action) == (Ok(()), Action::CleanUp) {
-            let image = image(&mut rng);
+            let (count, image) = image(&mut rng);
             machines.each(|machine| {
                 let result = machine.run(None, |machine| download(machine, room, &image));
                 assert_eq!(result, Ok(Ok(())), "{config}, seed {seed}");
             });
+            images.push((count, image));
+            let old = images.len().saturating_sub(3);
+            images.drain(..old);
         }
-        match action.after(result, &mut rng, totals) {
-            Some(action) => next = action,
-            None => return,
+        if after.is_none() && machines.is_stable() && rng.below(2) == 0 {
+            // Without this, nothing more would start.
+            let (_, image) = &images[rng.below(images.len())];
+            machines.each(|machine| machine.load(slots.primary(), 0, image));
         }
+        next = action.after(result, &mut rng, totals);
     }
 }
 
@@ -555,7 +521,7 @@ fn both_upgrade_in_the_same_way(index: usize) {
     println!("{totals:?}");
     assert!(totals.losses > 0 && totals.changed > 0);
     assert!(totals.completed.iter().all(|&count| count > 0));
-    assert!(totals.refused > 0 && totals.failed > 0);
+    assert!(totals.refused > 0 && totals.failed > 0 && totals.installed > 0);
 }
 
 /// An upgrade that is kept, and then one that is reverted.
@@ -569,14 +535,20 @@ const STEPS: [Action; 7] = [
     Action::Nothing,
 ];
 
-/// Do some of [`STEPS`], all with images of one page. In the last of them, a
-/// call to the flash can fail.
+/// The two images that [`run_steps`] uses, which have one page.
+fn step_images(config: &Config) -> [Image; 2] {
+    let room = Room::new(&RustCode, config);
+    ["a", "b"].map(|page| Image::new(config, 1, page).truncated(room.image))
+}
+
+/// Do some of [`STEPS`]. In the last of them, a call to the flash can fail.
 fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Result<(), Error>) {
-    let room = Room::new(&UncheckedRustCode, config);
+    let room = Room::new(&RustCode, config);
     let slots = config.slots();
-    let image = |page| Image::new(config, 1, page).truncated(room.image);
+    let images = step_images(config);
+    let accepted = images.each_ref().map(Image::trust_anchor);
     let mut machines = Machines::new(config, 1, Unstable::Varying);
-    machines.each(|machine| machine.load(slots.primary(), 0, &image("a")));
+    machines.each(|machine| machine.load(slots.primary(), 0, &images[0]));
     let mut last = Ok(());
     for (index, &action) in steps.iter().enumerate() {
         last.expect("only the last step should fail");
@@ -584,10 +556,11 @@ fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Resu
             machines.fault = fault;
         }
         last = machines.run(None, |code, devices| {
-            action.boot(code, devices, slots, 1, &mut vec![0; room.buffer as usize])
+            let buffer = &mut vec![0; room.buffer as usize];
+            action.boot(code, devices, slots, &accepted, 1, buffer)
         });
         if (last, action) == (Ok(()), Action::CleanUp) {
-            machines.each(|machine| download(machine, room, &image("b")).unwrap());
+            machines.each(|machine| download(machine, room, &images[1]).unwrap());
         }
     }
     (machines, last)
@@ -629,53 +602,135 @@ fn both_report_the_same_errors(index: usize) {
     assert!(failures > 0);
 }
 
-/// Whichever hash call fails, in any step of an upgrade, C stops there and says
-/// so. Up to then, it does what it would have done. The Rust cannot fail in this
-/// way, so there is nothing to compare it with.
+/// Whichever call to PSA fails in the bootloader, at any step of an upgrade, it
+/// is not taken as something being wrong with an image. Nothing is written after
+/// it, and an image is only started if all of the calls for its own check
+/// worked. The Rust cannot fail in this way, so there is nothing to compare it
+/// with.
 ///
 /// It is then the same as a loss of power between two operations, so the next
 /// boot resumes from there.
 fn crypto_failures_change_nothing(index: usize) {
-    let mut failures = 0;
+    let (mut failed, mut partial, mut started) = (0, 0, 0);
     for config in part(step_configs(), index) {
-        let room = Room::new(&UncheckedRustCode, &config);
-        for (step, &action) in STEPS.iter().enumerate() {
-            let before = || run_steps(&config, &STEPS[..step], None).0.c;
-            let boot = |machine: &mut Machine| {
-                Boot::new(&CCode, machine, None, None, |code, devices| {
-                    let buffer = &mut vec![0; room.buffer as usize];
-                    action.boot(code, devices, config.slots(), 1, buffer)
-                })
+        let room = Room::new(&RustCode, &config);
+        let images = step_images(&config);
+        let accepted = images.each_ref().map(Image::trust_anchor);
+        let boot = |machine: &mut Machine| {
+            Boot::new(&CCode, machine, None, None, |code, devices| {
+                let buffer = &mut vec![0; room.buffer as usize];
+                Action::Nothing.boot(code, devices, config.slots(), &accepted, 1, buffer)
+            })
+        };
+        let before = |step| run_steps(&config, &STEPS[..step], None).0.c;
+        // How many calls there are when a boot does as much as it can.
+        let calls = |step| {
+            let fails = |number: &usize| {
+                let machine = &mut before(step);
+                with_crypto_failure(*number, CryptoFailure::Once, || boot(machine)).is_some()
             };
-            let complete = boot(&mut before());
-            assert_eq!(complete.result, Ok(Ok(())));
-            for number in 0.. {
-                let what = format!("{config}, step {step}, hash call {number}");
-                let mut machine = before();
-                let Some(failed) = with_hash_failure(number, || boot(&mut machine)) else {
-                    break;
-                };
-                failures += 1;
-                assert_eq!(failed.result, Ok(Err(Error::Crypto)), "{what}");
-                assert!(complete.calls.starts_with(&failed.calls), "{what}");
-
-                // A request has to start again from cleaning up.
-                if action == Action::Request {
-                    continue;
+            (0..).take_while(fails).count()
+        };
+        // Without an upgrade, only the image in the primary slot is checked. It
+        // is checked in the same way at the end of any other boot.
+        let last_check = calls(0);
+        assert!(last_check > 0);
+        for step in 0..STEPS.len() {
+            let complete = boot(&mut before(step));
+            assert_eq!(complete.outcome.unwrap().result, Ok(()));
+            let total = calls(step);
+            for (kind, number) in CryptoFailure::ALL
+                .into_iter()
+                .flat_map(|kind| (0..total).map(move |n| (kind, n)))
+            {
+                let what = format!("{config}, step {step}, {kind:?}, call {number}");
+                let mut machine = before(step);
+                let boot_and_fail = || boot(&mut machine);
+                let boot_failed = with_crypto_failure(number, kind, boot_and_fail).expect(&what);
+                let outcome = boot_failed.outcome.unwrap();
+                match outcome.start {
+                    Some(start) => {
+                        started += 1;
+                        let is_last = number + last_check >= total;
+                        assert!(kind != CryptoFailure::FromThenOn && !is_last, "{what}");
+                        assert_eq!(outcome.result, Ok(()), "{what}");
+                        machine.check_start(&start, &images).unwrap();
+                    }
+                    None => {
+                        failed += 1;
+                        // If it failed in the middle of a swap, the primary slot
+                        // is then found to have no whole image.
+                        let is_partial = kind != CryptoFailure::FromThenOn
+                            && number + last_check < total
+                            && outcome.result == Err(Error::NotAuthenticated);
+                        partial += u32::from(is_partial);
+                        let is_crypto = outcome.result == Err(Error::Crypto);
+                        assert!(is_partial || is_crypto, "{:?}: {what}", outcome.result);
+                    }
                 }
-                let again = boot(&mut machine);
-                assert_eq!(again.result, Ok(Ok(())), "{what}");
-                // The new image is reverted if it was already marked as one to
-                // test, so this can be either. It has to be all there.
-                let is_whole = |page| {
-                    let image = Image::new(&config, 1, page).truncated(room.image);
-                    let primary = config.slots().primary();
-                    machine.check_image(primary, 0, &image).is_ok()
+                // `ffi` checks that there is no change after the failure.
+                let changes = |calls: &Calls| -> Calls {
+                    let is_change = |(call, _): &&(Call, _)| call.is_change();
+                    calls.iter().filter(is_change).cloned().collect()
                 };
-                assert!(is_whole("a") || is_whole("b"), "{what}");
+                let all = changes(&complete.calls);
+                assert!(all.starts_with(&changes(&boot_failed.calls)), "{what}");
+
+                let again = boot(&mut machine).outcome.unwrap();
+                assert_eq!(again.result, Ok(()), "{what}");
+                machine.check_start(&again.start.unwrap(), &images).unwrap();
             }
         }
     }
-    println!("{failures} boots failed");
+    println!("{failed} boots failed, {partial} in a swap, and {started} started something");
+    assert!(failed > partial && partial > 0 && started > 0);
+}
+
+/// The same for what the application does. It has nothing else to try, so it
+/// stops there.
+fn crypto_failures_stop_the_application(index: usize) {
+    let mut failures = 0;
+    for config in part(step_configs(), index) {
+        let room = Room::new(&RustCode, &config);
+        let images = step_images(&config);
+        let accepted = images.each_ref().map(Image::trust_anchor);
+        let slots = config.slots();
+        let boot = |machine: &mut Machine| {
+            let buffer = &mut vec![0; room.buffer as usize];
+            let start = CCode.boot(&mut machine.devices(), slots, &accepted, buffer);
+            machine.check_start(&start.unwrap(), &images).unwrap();
+        };
+        for (step, &action) in STEPS.iter().enumerate() {
+            let before = || {
+                let mut machine = run_steps(&config, &STEPS[..step], None).0.c;
+                boot(&mut machine);
+                machine
+            };
+            let act = |machine: &mut Machine| {
+                Boot::new(&CCode, machine, None, None, |code, devices| {
+                    let buffer = &mut vec![0; room.buffer as usize];
+                    action.run(code, devices, slots, 1, buffer).into()
+                })
+            };
+            let complete = act(&mut before());
+            assert_eq!(complete.outcome.unwrap().result, Ok(()));
+            for kind in CryptoFailure::ALL {
+                for number in 0.. {
+                    let what = format!("{config}, step {step}, {kind:?}, call {number}");
+                    let mut machine = before();
+                    let failed = with_crypto_failure(number, kind, || act(&mut machine));
+                    let Some(failed) = failed else {
+                        break;
+                    };
+                    failures += 1;
+                    let result = failed.outcome.unwrap().result;
+                    assert_eq!(result, Err(Error::Crypto), "{what}");
+                    assert!(complete.calls.starts_with(&failed.calls), "{what}");
+                    boot(&mut machine);
+                }
+            }
+        }
+    }
+    println!("{failures} actions failed");
     assert!(failures > 0);
 }

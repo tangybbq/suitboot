@@ -3,10 +3,10 @@
 suitboot is a cleanup of MCUboot that replaces its image metadata with SUIT
 manifests. The first step is a new swap algorithm with the current MCUboot
 image format, and SUIT comes after that. The hash table, the swap, the
-state marks and the boot decision work in Rust and C, and are tested
-against simulated flash. The commands and the authentication of images only
-work in Rust. That has two front ends: the MCUboot format with ECDSA P-256,
-and one that is only for tests. `PLAN.md` has the order of the work.
+state marks, the boot decision, the commands and the authentication of
+images work in Rust and C, and are tested against simulated flash. Both
+have two front ends: the MCUboot format with ECDSA P-256, and one that is
+only for tests. `PLAN.md` has the order of the work.
 
 ## Read first
 
@@ -45,14 +45,16 @@ and one that is only for tests. `PLAN.md` has the order of the work.
 - `third_party/tf-psa-crypto`: a submodule, pinned to a release. Never
   change anything in it. After cloning, run `git submodule update --init`.
 
-A build has only one image format, so the tests take two commands. The
-first uses the front end for tests, and takes about 75 seconds. The second
-uses signed MCUboot images, and takes a few.
+A build has only one image format, so the tests take three commands. The
+first uses the front end for tests, and takes about 85 seconds. The second
+uses signed MCUboot images, and takes about 15. The third has no image
+format, and checks that nothing is started.
 
 ```
 cargo test
 cargo test -p sim -p suitboot --no-default-features \
     --features sim/front-end-mcuboot
+cargo test -p sim --no-default-features
 ```
 
 Also check these. Run clippy with the options of the second command too,

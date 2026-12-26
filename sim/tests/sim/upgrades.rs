@@ -108,11 +108,9 @@ impl Setup {
         let start = self
             .code
             .boot(&mut machine.devices(), &slots, &anchors, &mut buffer)?;
-        if let Some(start) = start {
-            machine
-                .check_start(&start, &accepted.map(Image::clone))
-                .unwrap();
-        }
+        machine
+            .check_start(&start, &accepted.map(Image::clone))
+            .unwrap();
         Ok(())
     }
 

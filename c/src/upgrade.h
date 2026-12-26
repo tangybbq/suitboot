@@ -12,7 +12,16 @@
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
 #include "suitboot/layout.h"
+#include "suitboot/swap.h"
 #include "suitboot/table.h"
+
+/* What the bootloader has to do for an upgrade. */
+enum sb_task {
+	/* Only what sb_upgrade_settle() does. */
+	SB_TASK_SETTLE,
+	/* Start or resume a swap in one of the directions. */
+	SB_TASK_SWAP,
+};
 
 /*
  * An upgrade that has a valid table, and the marks that it had when it was
@@ -47,15 +56,25 @@ bool sb_upgrade_is_over(const struct sb_upgrade *upgrade);
 /* Whether it was requested, and something is left to do. */
 bool sb_upgrade_is_under_way(const struct sb_upgrade *upgrade);
 
+/*
+ * Decide what to do, from the marks.  docs/swap.md has the reasons.  This sets
+ * `direction` if the task is a swap, and leaves it alone if not.
+ */
+enum sb_task sb_upgrade_task(const struct sb_upgrade *upgrade,
+			     enum sb_direction *direction);
+
+/*
+ * Make sure of the marks that show that the images stay where they are, if
+ * there are any.
+ */
+enum sb_error sb_upgrade_settle(const struct sb_upgrade *upgrade,
+				struct sb_flash *devices,
+				const struct sb_buffer *buffer);
+
 /* Write a mark.  See sb_marks_write(). */
 enum sb_error sb_upgrade_write(const struct sb_upgrade *upgrade,
 			       struct sb_flash *devices, enum sb_mark mark,
 			       const struct sb_buffer *buffer);
-
-/* Write what a mark lacks.  See sb_marks_complete(). */
-enum sb_error sb_upgrade_complete(const struct sb_upgrade *upgrade,
-				  struct sb_flash *devices, enum sb_mark mark,
-				  const struct sb_buffer *buffer);
 
 /* Write "closed" if it is needed.  See sb_marks_close(). */
 enum sb_error sb_upgrade_close(const struct sb_upgrade *upgrade,
