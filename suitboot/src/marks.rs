@@ -356,8 +356,9 @@ impl Marks {
         if self.sectored {
             // The table may start within a page. Slots start on a page.
             let start = self.table - self.table % page_size;
-            blank::wipe(flash, start, self.end - start, buf)?;
-            return blank::wipe(flash, self.first_page, page_size, buf);
+            // "Closed" stays, until the next image is written over it. It is
+            // only valid with a table that no longer exists.
+            return blank::wipe(flash, start, self.end - start, buf);
         }
         blank::wipe(flash, self.table, self.start - self.table, buf)?;
         for mark in [Mark::Requested, Mark::Started] {
@@ -374,11 +375,7 @@ impl Marks {
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
         let flash = &*devices[self.device];
-        blank::check(flash, self.table, self.end - self.table, buffer.data())?;
-        if self.sectored {
-            blank::check(flash, self.first_page, self.unit_size, buffer.data())?;
-        }
-        Ok(())
+        blank::check(flash, self.table, self.end - self.table, buffer.data())
     }
 }
 
@@ -622,17 +619,17 @@ mod tests {
                 *byte = (index / 5) as u8;
             }
             let page_size = setup.upgrade.page_size as usize;
-            for (index, byte) in setup.upgrade.data[..3 * page_size].iter_mut().enumerate() {
+            for (index, byte) in setup.upgrade.data[..2 * page_size].iter_mut().enumerate() {
                 *byte = (index / 3) as u8;
             }
+            setup.upgrade.data[2 * page_size..3 * page_size]
+                .copy_from_slice(&setup.primary.data[page_size..2 * page_size]);
             // Each image has two pages, and says that it starts somewhere else.
-            let anchors = [(&setup.primary, 0, 1), (&setup.upgrade, page_size, 2)].map(
-                |(flash, offset, start)| {
-                    let mut hasher = DigestHasher::like(&Digest::Sha256([0; 32]));
-                    hasher.update(&flash.data[offset..][..2 * page_size]);
-                    TrustAnchor::new(hasher.finish(), 2 * page_size as u32, start)
-                },
-            );
+            let anchors = [(&setup.primary, 1), (&setup.upgrade, 2)].map(|(flash, start)| {
+                let mut hasher = DigestHasher::like(&Digest::Sha256([0; 32]));
+                hasher.update(&flash.data[..2 * page_size]);
+                TrustAnchor::new(hasher.finish(), 2 * page_size as u32, start)
+            });
             let blank = setup.upgrade.data;
             setup.with_layout(|devices, layout, buffer| {
                 table::write(devices, layout, 2, buffer).unwrap();

@@ -266,7 +266,7 @@ impl Config {
             pages * page_size + trailer.image_end.unwrap_or(0)
         };
         let primary = room(self.slots.primary, trailers.primary);
-        // The swap starts with the new image one page further on.
+        // The swap needs a page after the new image, for the end of the old one.
         let upgrade = room(self.slots.upgrade, trailers.upgrade).saturating_sub(page_size);
         primary.min(upgrade)
     }

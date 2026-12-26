@@ -190,20 +190,21 @@ impl Table {
 
 /// Write the table, as the application, for images of up to `count` pages.
 ///
-/// The running image is in the primary slot, and the new one starts at the
-/// second page of the upgrade slot. Both must be complete, and stable. `count`
-/// is the number of pages in the larger one.
+/// The running image is in the primary slot, and the new one is at the start
+/// of the upgrade slot. Both must be complete, and stable. `count` is the
+/// number of pages in the larger one.
 ///
 /// The same images always give the same table. Any marks that were made for it
 /// would then count again, so they have to be erased first.
 ///
 /// If the table has pages of its own, this erases them. If not, which is when
 /// the upgrade slot has to be erased and can be written in units smaller than
-/// a page, they are shared with the marks, and possibly with the end of the
-/// new image. The caller then has to erase every page of the trailer
-/// ([`Trailer::pages`](crate::trailer::Trailer::pages)) first, and write the
-/// end of the image again if it is there. That includes any earlier attempt
-/// that was interrupted. This fails with [`Error::NotErased`], and writes
+/// a page, they are shared with the marks, and possibly with the copy of the end
+/// of the old image that [`request`](crate::application::request) makes. The
+/// caller then has to erase every page of the trailer
+/// ([`Trailer::pages`](crate::trailer::Trailer::pages)) first, and make that
+/// copy again if it is there. That includes any earlier attempt that was
+/// interrupted. This fails with [`Error::NotErased`], and writes
 /// nothing, if the place for the table does not look erased. That it does look
 /// erased is not proof, as the erase may have been interrupted, so it is still
 /// up to the caller.
@@ -387,9 +388,9 @@ mod tests {
         let mut expected = [0; 24 + 2 * 16];
         expected[..16].copy_from_slice(&[1, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
         expected[24..32].copy_from_slice(&hash(&old[..PAGE]));
-        expected[32..40].copy_from_slice(&hash(&new[PAGE..2 * PAGE]));
+        expected[32..40].copy_from_slice(&hash(&new[..PAGE]));
         expected[40..48].copy_from_slice(&hash(&old[PAGE..2 * PAGE]));
-        expected[48..56].copy_from_slice(&hash(&new[2 * PAGE..3 * PAGE]));
+        expected[48..56].copy_from_slice(&hash(&new[PAGE..2 * PAGE]));
         let mut hasher = Hasher::new();
         hasher.update(&expected[..16]);
         hasher.update(&expected[24..]);
@@ -406,8 +407,9 @@ mod tests {
         assert_eq!(table.count(), 2);
     }
 
-    /// The last page of the largest image ends where the table starts, and
-    /// the rest of it counts as erased.
+    /// The last page of the old image is only used up to where the table would
+    /// start after the swap, and the rest counts as erased. For the new image,
+    /// the hash covers the whole page.
     #[test]
     fn the_last_page_is_hashed_up_to_the_table() {
         let mut setup = Setup::new();
@@ -416,9 +418,10 @@ mod tests {
             .unwrap();
         let last = LARGEST as usize - 1;
         let len = START - (last + 1) * PAGE;
-        for (within, data) in [
-            (0, &setup.primary.data[last * PAGE..]),
-            (8, &setup.upgrade.data[(last + 1) * PAGE..]),
+        assert!(len < PAGE);
+        for (within, data, len) in [
+            (0, &setup.primary.data[last * PAGE..], len),
+            (8, &setup.upgrade.data[last * PAGE..], PAGE),
         ] {
             let mut page = [0xff; PAGE];
             page[..len].copy_from_slice(&data[..len]);

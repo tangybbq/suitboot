@@ -50,8 +50,8 @@ pub enum Error {
     /// An image has no pages, or more than the slots have room for.
     PageCount,
 
-    /// The place for the hash table or the marks is not blank. What was there
-    /// has to be cleaned up first.
+    /// The place for the hash table or the marks is not blank, or what an image
+    /// cannot use of its last page. What was there has to be erased first.
     NotErased,
 
     /// There is no hash table, or it is not one that this code can use.

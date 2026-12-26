@@ -111,6 +111,11 @@ impl Trailer {
 
     /// Where image data has to end in the earliest of the pages, as an
     /// offset in that page, or `None` if the page cannot hold image data.
+    ///
+    /// That page is for the last page of the old image, and a new one that is
+    /// written to the slot is never in it. But if the new image takes every
+    /// page before it, its own last page has to end at the same offset, and be
+    /// erased from there on.
     pub fn image_end(&self) -> Option<u32> {
         self.image_end
     }
@@ -140,7 +145,7 @@ impl TableSpace {
     }
 
     /// Whether it has pages of its own. If not, the marks are in the last of
-    /// its pages, and the end of an image can be in the first.
+    /// its pages, and the end of the old image can be in the first.
     pub(crate) fn has_own_pages(&self) -> bool {
         self.own_pages
     }
@@ -178,7 +183,7 @@ impl Trailers {
         if page_size < MARK_SIZE {
             return Err(Error::SlotTooSmall);
         }
-        // The swap needs one page before the image.
+        // The swap needs one page more than the image.
         let fixed = u64::from(1 + MARK_PAGES) * u64::from(page_size);
         let count = largest_count(layout, fixed)?;
 
@@ -197,16 +202,15 @@ impl Trailers {
     }
 
     /// The trailers if the upgrade slot is sectored. The marks are at the very
-    /// end, and the table is just before them. The image can use the rest of
-    /// the page where the table starts.
+    /// end, and the table is just before them. The page that the swap needs
+    /// after the image can use the rest of the page where the table starts.
     fn sectored(layout: &Layout) -> Result<Self, Error> {
         let size = layout.upgrade().size();
         let page_size = layout.page_size();
         let write_size = layout.upgrade_write_size();
 
-        // The last page of the image needs room for only one write unit, but
-        // the swap needs a whole page before the image. Between them, that is
-        // one write unit more than the size of the image in pages.
+        // The new image needs whole pages. The page after it, for the end of
+        // the old one, needs room for only one write unit.
         let marks = u64::from(MARK_UNITS) * u64::from(sectored_unit_size(layout));
         let count = largest_count(layout, marks + u64::from(write_size))?;
 
@@ -214,7 +218,7 @@ impl Trailers {
         let start = size - marks as u32 - table;
         let page = start / page_size;
         let pages = size / page_size - page;
-        // The image starts at page 1, so `count` is also its last page.
+        // The page after an image of `count` pages has that index.
         let upgrade = if page == count {
             Trailer {
                 pages,

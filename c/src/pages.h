@@ -89,8 +89,26 @@ const struct sb_slot *sb_pages_upgrade_slot(const struct sb_pages *pages);
 /* A page of the primary slot, which must be less than the largest count. */
 struct sb_page sb_pages_primary(const struct sb_pages *pages, uint32_t index);
 
-/* A page of the upgrade slot, which must be at most the largest count. */
+/*
+ * A page of the upgrade slot, which must be at most the largest count.  The new
+ * image starts at page 0, and the old one is put at page 1.
+ */
 struct sb_page sb_pages_upgrade(const struct sb_pages *pages, uint32_t index);
+
+/*
+ * What is left of the last page of a new image with `count` pages, after the
+ * most that the page it is swapped with can use.  It is empty unless that is
+ * limited.
+ */
+struct sb_page sb_pages_rest_of_last(const struct sb_pages *pages,
+				     uint32_t count);
+
+/*
+ * Whether a page of the upgrade slot also holds part of the trailer.  It can
+ * then only be erased along with that.
+ */
+bool sb_pages_is_shared(const struct sb_pages *pages,
+			const struct sb_page *page);
 
 /*
  * Find what a page holds, reading it in pieces of `len` bytes into `buf`.

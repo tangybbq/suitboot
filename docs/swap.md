@@ -1,10 +1,10 @@
 # Hash swap
 
 This is the working design for the swap: swap-offset, with recovery driven
-by a table of hashes instead of a log of progress. It is not final. The
-details depend on the exact requirements of the exchange algorithm, which
-are still being worked out. [Open questions](#open-questions) are at the
-end.
+by a table of hashes instead of a log of progress, and with the new image
+at the start of its slot. It is not final. The details depend on the exact
+requirements of the exchange algorithm, which are still being worked out.
+[Open questions](#open-questions) are at the end.
 
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).
@@ -64,34 +64,58 @@ is `P`, the upgrade slot is `U`, and `old` and `new` are the images.
 
 | | Before | After install |
 |---|---|---|
-| `old` | `P[0..k-1]` | `U[0..k-1]` |
-| `new` | `U[1..k]` | `P[0..k-1]` |
+| `old` | `P[0..k-1]` | `U[1..k]` |
+| `new` | `U[0..k-1]` | `P[0..k-1]` |
 
-Install works from the beginning to the end:
+The upgrade slot needs one page more than the image. Before the upgrade
+starts, the application puts a copy of the last page of `old` there:
 
 ```
-for i in 0 .. k-1:
-    U[i] = P[i]      (old page i)
-    P[i] = U[i+1]    (new page i)
+U[k] = P[k-1]
 ```
 
-Revert undoes this, from the end to the beginning:
+Install works from the end to the beginning:
 
 ```
 for i in k-1 .. 0:
-    U[i+1] = P[i]    (new page i)
-    P[i] = U[i]      (old page i)
+    U[i+1] = P[i]    (old page i; already done for the last page)
+    P[i] = U[i]      (new page i)
 ```
 
-Two properties matter below:
+Revert undoes this, from the beginning to the end:
+
+```
+for i in 0 .. k-1:
+    U[i] = P[i]      (new page i; U[0] still has the first page)
+    P[i] = U[i+1]    (old page i)
+```
+
+Three properties matter below:
 
 - Within one install or one revert, each page is written at most once.
 - Each write overwrites the source of the operation before it. At any
   moment, only one page of the data exists twice.
+- Neither direction writes `U[0]` or `U[k]`, so both always hold what they
+  did at the start.
 
-Install never writes `U[k]`. Unless something else changes it, it still
-holds the last page of `new` afterwards, so the first operation of a revert
-normally changes nothing.
+The application makes the first copy because `U[k]` can share a sector with
+the table and the marks. The bootloader could not erase it there without
+losing them. The copy comes before "requested", which then also shows that
+it is complete. If the page is shared, it was erased by [cleaning
+up](#cleaning-up), and is only written.
+
+MCUboot's swap-offset puts the new image at the second page instead, and
+installs from the beginning to the end. The copies are the same, with the
+images exchanged. Starting at the first page means that:
+
+- an application, or a tool that reads the slot, does not need to know
+  about an offset
+- a download never touches the sector with the table and the marks
+- after a revert, the new image is back where it was written
+
+After an install, `U[0]` still has the first page of the new image, and the
+old one starts at `U[1]`. A tool that lists what is in the slot would see a
+header without the rest of its image.
 
 ## Hash table
 
@@ -111,10 +135,9 @@ recovered from the contents of the rest of flash.
 A concern was that a revert would erase the table while restoring the
 upgrade slot, and so would need a copy in the primary slot. It appears that
 it does not. The only page a table could share with the image is `U[k]`,
-which a revert does not need to write, as described above. One table, in
-the upgrade slot, then serves both directions. The primary slot would be
-the worse place: both directions write `P[k-1]`, and a revert does so in
-its first real step.
+which the bootloader never writes. One table, in the upgrade slot, then
+serves both directions. The primary slot would be the worse place, as both
+directions write all of it.
 
 The table starts with a header: the version of its format, the hash
 function and the number of pages. A hash covers the header
@@ -142,9 +165,8 @@ list, so that page is not touched at all during the upgrade. Otherwise
 there is no way to tell whether the operation has happened.
 
 The list has to come out the same on every boot, so it is calculated from
-the table alone and not from what flash currently holds. The table does not
-cover the initial contents of `U[0]`, so the first operation of an install
-always stays in the list.
+the table alone and not from what flash currently holds. The table has what
+every page held before and after, so the same rule applies to all of them.
 
 ### Blank pages
 
@@ -328,14 +350,16 @@ upgrade could start again, or be reverted. The table must be gone before
   an interrupted erase could leave any of them readable. So first replace
   `U[0]` with a "closed" mark that has the upgrade's ID. That page is not
   needed once the upgrade has finished. Then erase the sector with the
-  table, and then `U[0]`. "Closed" means the same as "finished". If the
-  table and the marks take several sectors, these can be erased in any
-  order, since "closed" is complete before the first of them. The model
-  only covers one sector.
+  table. "Closed" means the same as "finished". It stays until the next
+  image is written over it. If the table and the marks take several
+  sectors, these can be erased in any order, since "closed" is complete
+  before the first of them. The model only covers one sector.
 
 If power is lost before the request is complete, the application cannot
-tell whether an erase had finished, so it cleans up again. On sectored
-flash this erases the end of the image, if that shares the sector.
+tell whether an erase had finished, so it cleans up again. The new image
+that it wrote is not affected, since an upgrade that was never requested
+does not need "closed". After an upgrade that finished, "closed" replaces
+the first page of what is in the slot.
 
 If this is interrupted, "closed" is only written again if every unit of
 "finished" is still valid. If one is not, the erase had started, which
@@ -383,22 +407,32 @@ table is large. The primary slot has no trailer.
 The marks are at the very end, and the space for the table is just before
 them. It has room for the table of the largest image that fits, since the
 table grows with the image. The table is at the start of that space, so
-that it can be found before the number of pages is known. The image can use
-the rest of the sector, up to the last write unit before the space.
+that it can be found before the number of pages is known. The copy in
+`U[k]` can use the rest of the sector, up to the last write unit before the
+space. That limits the size of an image.
 
 In the page that shares the sector, and the one it is swapped with in the
 primary slot, only the part up to this limit is read or copied. A hash
 still covers a whole page: the part past the limit counts as erased, with
 the erased value of the upgrade slot. Hashing only the part that is used
-would be wrong. The last page of the old image is copied over a page of the
-new one that is used in full. If that page happened to start with the same
-data, the copy would look complete before it had started, and recovery
-would not redo the one before it. The simulator finds this with a single
-loss. The model does not cover limited pages.
+would be wrong. The last page of the new image is limited, and an install
+copies a whole page of the old one over it. If only the start of that page
+were compared, and it happened to be the same in both, the copy would look
+complete before it had started, or be left out. The model does not cover
+limited pages.
 
 The limit is a multiple of the write size of the upgrade device. If the
 primary slot is on a device with a larger one, the end of that copy is
 padded to a whole write unit.
+
+**The new image's last page has to be blank past the limit**, if it has as
+many pages as fit. That page is `U[k-1]`, which is used in full and hashed
+in full, but only the part up to the limit is copied to `P[k-1]`. If the
+new image is shorter than the old one, the page may not be part of it at
+all, and could still hold data from an earlier upgrade. The application has
+to erase it anyway. The request checks this before it writes anything, and
+fails if it is not blank. The simulator found this without any power loss:
+the request succeeded, and the install then failed.
 
 Marks are written to blank units, without an erase:
 
@@ -487,48 +521,11 @@ hold the hash table, followed by the pages for the marks.
 
 Erase regions are relatively large, typically 4 KB to 128 KB, and the write
 size is much smaller, 1 to 32 bytes. The table and marks can share a sector
-with the end of the image. This is needed for small devices, with as few as
-three 128 KB sectors in total: one for the primary slot, and two for the
-upgrade slot. The image is then limited to a little less than one sector.
-An image larger than one sector needs at least five, two and three.
-
-## Placing the new image at the start of the slot
-
-This is decided, but **neither the code nor the rest of this document has
-it yet**. It swaps the roles of an install and a revert. The new image is
-written to the start of the upgrade slot, instead of at the second page:
-
-| | Before | After install |
-|---|---|---|
-| `old` | `P[0..k-1]` | `U[1..k]` |
-| `new` | `U[0..k-1]` | `P[0..k-1]` |
-
-Install then works from the end to the beginning, and revert from the
-beginning to the end. These are the same copies as now, in the same orders,
-with the images exchanged.
-
-- **An application does not need to know about the offset**, and a tool
-  that reads the slot finds the image where it expects it. After a revert,
-  the new image is back at the start of the slot.
-- **`U[k]` needs care.** The first copy of an install would be of the last
-  page of the old image to `U[k]`. On sectored flash that can share a
-  sector with the table and the marks, which cannot be erased at that
-  point. So the application makes this copy, when it requests the upgrade
-  and before it writes the table. "Requested" then shows that the copy is
-  complete, and the bootloader never writes `U[k]`, as now.
-- **The table must also be checked against that copy** before the swap
-  starts, along with the other pages.
-- **A download never writes to the sector with the trailer**, which it does
-  now for the largest images.
-- **One erase is saved.** "Closed" is in `U[0]`, where the next image
-  replaces it, so it does not need to be erased first.
-- After an install, `U[0]` still has the first page of the new image, and
-  the old image starts at `U[1]`. A tool that lists what is in the slot
-  would see a header without the rest of its image.
-
-A modified copy of the model gives the same results as in [What it
-survives](#what-it-survives), in all of its cases. It does not model that
-`U[k]` shares a sector while the bootloader runs.
+with the copy of the old image's last page. This is needed for small
+devices, with as few as three 128 KB sectors in total: one for the primary
+slot, and two for the upgrade slot. The image is then limited to a little
+less than one sector. An image larger than one sector needs at least five,
+two and three.
 
 ## Open questions
 

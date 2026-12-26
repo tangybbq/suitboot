@@ -168,7 +168,7 @@ Each part is done when the suite passes on every configuration it supports.
       Every boot authenticates the primary slot, and says where to start
       it. An image can be read while its pages are in both slots, and is
       checked before a swap starts or resumes.
-- [ ] Move the new image to the start of the upgrade slot, as in
+- [x] Move the new image to the start of the upgrade slot, as in
       `docs/swap.md`. Change the model, then both languages.
 - [ ] MCUboot front end, with ECDSA P-256. Check it against the samples in
       `docs/suit/samples`.

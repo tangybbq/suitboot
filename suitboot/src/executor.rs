@@ -353,7 +353,8 @@ mod tests {
         fn new() -> Self {
             let mut flash = TestFlash::new(PAGE as u32, 8);
             flash.data[PRIMARY_SLOT..][..2 * PAGE].copy_from_slice(&image(1));
-            flash.data[UPGRADE_SLOT + PAGE..][..2 * PAGE].copy_from_slice(&image(100));
+            flash.data[UPGRADE_SLOT..][..2 * PAGE].copy_from_slice(&image(100));
+            flash.data[UPGRADE_SLOT + 2 * PAGE..][..PAGE].copy_from_slice(&image(1)[PAGE..]);
             let mut setup = Setup { flash };
             setup.with_layout(|devices, layout, buffer| {
                 table::write(devices, layout, 2, buffer).unwrap();
@@ -651,16 +652,28 @@ mod tests {
         let mut commands = [Command::Swap; 7];
         commands[..6].copy_from_slice(&before_swap());
         // The digest does not cover these. They are in the last page of the
-        // new image, and in each page of the old one.
+        // new image, and in each page of the old one. The last of those is
+        // where the application copied it to.
         for at in [
-            UPGRADE_SLOT + 3 * PAGE - 1,
+            UPGRADE_SLOT + 2 * PAGE - 1,
             PRIMARY_SLOT,
-            PRIMARY_SLOT + 2 * PAGE - 1,
+            UPGRADE_SLOT + 2 * PAGE,
+            UPGRADE_SLOT + 3 * PAGE - 1,
         ] {
             let mut setup = Setup::new();
             setup.flash.data[at] ^= 1;
             setup.refuses(&commands, Error::PageMismatch);
         }
+
+        // Nothing depends on the page that is replaced first.
+        let mut setup = Setup::new();
+        setup.flash.data[PRIMARY_SLOT + 2 * PAGE - 1] ^= 1;
+        assert_eq!(setup.install(&commands), (Ok(None), true));
+        assert_eq!(setup.flash.data[PRIMARY_SLOT..][..2 * PAGE], image(100));
+        assert_eq!(
+            setup.flash.data[UPGRADE_SLOT + PAGE..][..2 * PAGE],
+            image(1)
+        );
     }
 
     /// What was found out before a swap does not count after it.

@@ -62,8 +62,7 @@ pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), 
     let slot = machine.config().slots().upgrade();
     let page_size = machine.config().page_size();
     let flash = &mut *machine.devices()[slot.device()];
-    // The last page may have the start of the trailer in it, so only write as
-    // far as the image goes.
+    // The rest of the last page stays blank.
     let len = image
         .data()
         .len()
@@ -72,16 +71,20 @@ pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), 
     let data = &image.pages(count).concat()[..len];
     for (page, start) in data
         .chunks(page_size as usize)
-        .zip((page_size..).step_by(page_size as usize))
+        .zip((0..).step_by(page_size as usize))
     {
-        // A page that has some of the trailer was erased by cleaning up.
-        if start + page_size <= room.trailer {
-            flash.erase(slot.offset() + start, page_size)?;
-        }
+        assert!(start + page_size <= room.trailer);
+        flash.erase(slot.offset() + start, page_size)?;
         let blank = page.iter().all(|&byte| Some(byte) == flash.erased_value());
         if flash.has_ecc() || !blank {
             flash.write(slot.offset() + start, page)?;
         }
+    }
+    // If the largest image cannot use all of its last page, the rest of that has
+    // to be erased, even if this one is shorter.
+    let last = room.trailer / page_size - 1;
+    if !room.trailer.is_multiple_of(page_size) && count as u32 <= last {
+        flash.erase(slot.offset() + last * page_size, page_size)?;
     }
     Ok(())
 }
@@ -173,7 +176,7 @@ fn install_and_confirm<'a>(config: &Config, setup: &'a Setup, name: String) -> S
         },
         move |machine| {
             machine.check_image(slots.primary(), 0, second)?;
-            machine.check_image(slots.upgrade(), 0, first)
+            machine.check_image(slots.upgrade(), 1, first)
         },
     )
 }
@@ -201,7 +204,8 @@ fn install_and_revert<'a>(config: &Config, setup: &'a Setup, name: String) -> Sc
         },
         move |machine| {
             machine.check_image(slots.primary(), 0, first)?;
-            machine.check_image(slots.upgrade(), 1, second)
+            // It is back where it was written.
+            machine.check_image(slots.upgrade(), 0, second)
         },
     )
 }
@@ -230,7 +234,7 @@ fn second_upgrade<'a>(config: &Config, setup: &'a Setup, name: String) -> Scenar
         },
         move |machine| {
             machine.check_image(slots.primary(), 0, third)?;
-            machine.check_image(slots.upgrade(), 0, second)
+            machine.check_image(slots.upgrade(), 1, second)
         },
     )
 }

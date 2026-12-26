@@ -43,8 +43,8 @@ This records what has been decided and what has not. Paths starting with
   only if its image is correctly signed and intact.
 - **The new image goes at the start of the upgrade slot**, and is installed
   from the last page to the first. This differs from MCUboot's swap-offset,
-  where it starts at the second page. It is not implemented yet. See
-  [swap.md](swap.md#placing-the-new-image-at-the-start-of-the-slot).
+  where it starts at the second page. The application makes the first copy,
+  when it requests the upgrade. See [swap.md](swap.md#sequence).
 - **Rollback protection will use a security counter in trusted storage**,
   raised only once an image was confirmed. It comes later, and nothing
   before then may rule it out. See [security.md](security.md#downgrades).
@@ -70,9 +70,13 @@ This records what has been decided and what has not. Paths starting with
   version and a hash. Memory that needs no erase uses the same layout. See
   [swap.md](swap.md).
 - **On sectored flash, the table and the marks are at the end of the
-  upgrade slot**, and can share a sector with the end of the image. Each
-  mark has two units. Cleaning up first writes a "closed" mark to `U[0]`,
-  which costs one more erase for each upgrade. See [swap.md](swap.md).
+  upgrade slot**, and can share a sector with the copy of the old image's
+  last page. Each mark has two units. Cleaning up first writes a "closed"
+  mark to `U[0]`, which costs one more erase for each upgrade, as the next
+  image has to be written over it. See [swap.md](swap.md).
+- **The application has to erase the end of the last page** if an image has
+  as many pages as fit and that page is limited. A request fails if it is
+  not blank. See [swap.md](swap.md#sectored-encoding).
 - **A new image gets one test boot**, and is reverted at the next boot if
   it was not confirmed.
 - **The boot state is the hash table and a few marks**, as in

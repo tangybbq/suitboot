@@ -57,7 +57,7 @@ uint32_t sb_table_space_size(const struct sb_table_space *space);
 
 /*
  * Whether it has pages of its own.  If not, the marks are in the last of its
- * pages, and the end of an image can be in the first.
+ * pages, and the end of the old image can be in the first.
  */
 bool sb_table_space_has_own_pages(const struct sb_table_space *space);
 

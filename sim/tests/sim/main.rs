@@ -106,6 +106,7 @@ mod hash_swap;
 mod hash_table;
 mod image;
 mod lifetimes;
+mod request;
 mod search;
 mod sha256;
 mod slots;

@@ -86,9 +86,9 @@ fn upgrade(
 
     // What the marks ask for is wrong, and nothing has changed yet. If the
     // primary slot has a good image, leave it alone. This has to come before
-    // the other direction. If no copy was ever made, then that would look as
-    // if it only had to repeat its last one, from a page that nothing was ever
-    // copied to.
+    // the other direction. If no copy was ever made, then that looks as if it
+    // only had to repeat its last one. That would write to the primary slot,
+    // and risk an image that was good.
     match find_start(devices, pages, Reading::Unstable, anchors, buffer) {
         Ok(_) => {
             finish(devices, &upgrade, buffer)?;

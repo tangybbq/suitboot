@@ -94,13 +94,14 @@ impl Contents {
 
 /// The pages of both slots that a swap uses.
 ///
-/// The last page of the largest image can share a page of the upgrade slot
-/// with the trailer. That page, and the one it is swapped with in the primary
-/// slot, are only used up to where the trailer starts.
+/// The last page of the old image can share a page of the upgrade slot with
+/// the trailer, if the image has the largest size. That page, and the one in
+/// the primary slot that it comes from, are only used up to where the trailer
+/// starts.
 ///
 /// The hash always covers the contents of a whole page. What cannot be used
 /// counts as erased, without being read. The upgrade slot also has a page
-/// that holds the end of the old image but is all available, and there the
+/// that holds the end of the new image but is all available, and there the
 /// rest really is erased. A page can then be compared with one that is used in
 /// full, which would not work if the hash covered less.
 #[derive(Clone, Debug)]
@@ -152,6 +153,25 @@ impl Pages {
         &self.primary
     }
 
+    /// What is left of the last page of a new image with `count` pages, after
+    /// the most that the page it is swapped with can use. It is empty unless
+    /// that is limited.
+    pub(crate) fn rest_of_last(&self, count: u32) -> Page {
+        let page = self.upgrade(Image::New, count - 1);
+        let used = self.primary(count - 1).len;
+        Page {
+            device: page.device,
+            offset: page.offset + used,
+            len: page.len - used,
+        }
+    }
+
+    /// Whether a page of the upgrade slot also holds part of the trailer. It
+    /// can then only be erased along with that.
+    pub(crate) fn is_shared(&self, page: &Page) -> bool {
+        page.len < self.page_size
+    }
+
     /// The slot that has the trailer.
     pub(crate) fn upgrade_slot(&self) -> &Slot {
         &self.upgrade
@@ -163,11 +183,12 @@ impl Pages {
     }
 
     /// Where the upgrade slot has a page of an image that is there, which must
-    /// be less than `largest_count`. The new image starts one page further on.
+    /// be less than `largest_count`. The new image starts at the first page, and
+    /// the old one at the second.
     pub(crate) fn upgrade(&self, image: Image, index: u32) -> Page {
         let index = match image {
-            Image::Old => index,
-            Image::New => index + 1,
+            Image::Old => index + 1,
+            Image::New => index,
         };
         self.page(&self.upgrade, index, self.largest_count)
     }

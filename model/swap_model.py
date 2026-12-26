@@ -244,31 +244,35 @@ class Swap:
         self.U = [("U", i) for i in range(k + 1)]
         P, U = self.P, self.U
 
-        # Each operation is (source, destination, contents).
+        # Each operation is (source, destination, contents).  The new image
+        # is in U[0..k-1].  The application put old[k-1] in U[k], and neither
+        # direction writes U[0] or U[k].
         self.install, self.revert = [], []
-        for i in range(k):
-            if i == 0 or new[i - 1] != old[i]:
-                self.install.append((P[i], U[i], old[i]))
-            if old[i] != new[i]:
-                self.install.append((U[i + 1], P[i], new[i]))
         for i in reversed(range(k)):
-            # U[k] still holds the last page of new, and is never written.
-            if i + 1 < k and old[i + 1] != new[i]:
-                self.revert.append((P[i], U[i + 1], new[i]))
+            if i + 1 < k and new[i + 1] != old[i]:
+                self.install.append((P[i], U[i + 1], old[i]))
             if old[i] != new[i]:
-                self.revert.append((U[i], P[i], old[i]))
+                self.install.append((U[i], P[i], new[i]))
+        for i in range(k):
+            if i > 0 and old[i - 1] != new[i]:
+                self.revert.append((P[i], U[i], new[i]))
+            if old[i] != new[i]:
+                self.revert.append((U[i + 1], P[i], old[i]))
+
+        for _, dest, _ in self.install + self.revert:
+            assert dest not in (U[0], U[k])
 
         self.before = {
-            "install": {**dict(zip(P, old)), **dict(zip(U[1:], new))},
-            "revert": {**dict(zip(P, new)), **dict(zip(U, old))},
+            "install": {**dict(zip(P, old)), **dict(zip(U, new))},
+            "revert": {**dict(zip(P, new)), **dict(zip(U[1:], old))},
         }
 
-    def flash(self, direction, spare):
+    def flash(self, direction):
         """Contents at the start of an install or a revert."""
         if direction == "install":
-            pages = {self.U[0]: spare, **self.before["install"]}
+            pages = {**self.before["install"], self.U[self.k]: self.old[-1]}
         else:
-            pages = {**self.before["revert"], self.U[self.k]: self.new[-1]}
+            pages = {**self.before["revert"], self.U[0]: self.new[0]}
         return {a: firm(v) for a, v in pages.items()}
 
     def run(self, boot, direction):
@@ -293,7 +297,7 @@ class Swap:
             boot.replace([dest], dest, contents)
 
 
-def check_swap(cfg, old, new, spare, direction):
+def check_swap(cfg, old, new, direction):
     """The page swap alone, with the table and direction taken as given."""
     swap = Swap(cfg, old, new)
 
@@ -304,7 +308,7 @@ def check_swap(cfg, old, new, spare, direction):
                 raise Failure(f"{dest} left suspect")
         run.cut(0)
 
-    return explore(cfg, swap.flash(direction, spare), boot, [None])
+    return explore(cfg, swap.flash(direction), boot, [None])
 
 
 # ----------------------------------------------------------------------
@@ -340,7 +344,8 @@ class Upgrade:
                           "finished": [("finished", 0)]}
 
     def flash(self):
-        cells = self.swap.flash("install", "z")
+        cells = self.swap.flash("install")
+        cells[self.swap.U[-1]] = firm("z")
         cells[self.table] = firm(BLANK)
         cells[self.count] = firm(0)
         for places in self.where.values():
@@ -477,8 +482,17 @@ class Upgrade:
             if again:
                 run.cells[self.count] = firm(run.read(self.count) + 1)
             run.outcome = None
-            if self.cfg.sectored:
-                run.write(last, self.swap.new[-1])
+            # The download, which starts at U[0], and then the last page of
+            # the old image.  The bootloader cannot write that one, as it may
+            # share a sector with the table and the marks.
+            for a, value in zip(self.swap.U, self.swap.new):
+                run.replace([a], a, value)
+            if "copy-last" not in self.cfg.without:
+                old = run.read(self.swap.P[-1])
+                if not self.cfg.sectored:
+                    run.replace([last], last, old)
+                elif old != BLANK:
+                    run.write(last, old)
             # The ID is a hash of the table.  Every upgrade here has the same
             # images, so it is also the same.
             run.write(self.table, ("table", 0))
@@ -487,7 +501,7 @@ class Upgrade:
 
     def clean_up(self, run):
         """Erase the table, and then the marks, so that the ID can be used
-        again."""
+        again.  "Closed" stays until the next download replaces it."""
         first, last = self.swap.U[0], self.swap.U[-1]
         marks = list(dict.fromkeys(a for m in MARKS for a in self.where[m]))
         id_ = self.id(run)
@@ -500,7 +514,8 @@ class Upgrade:
                     for a in self.where["finished"]):
                 run.replace([first], first, self.value("closed", id_))
             run.erase([last, self.table] + marks)
-            marks = [first]
+            # The next download replaces "closed".
+            return
         else:
             self.wipe(run, self.table)
         if "erase-marks" not in self.cfg.without:
@@ -562,10 +577,8 @@ class Check:
         for k in self.pages:
             for old, new in patterns(k):
                 if self.swap_only:
-                    for spare in "az" + BLANK:
-                        yield check_swap, (self.cfg, old, new, spare,
-                                           "install")
-                    yield check_swap, (self.cfg, old, new, None, "revert")
+                    for direction in ("install", "revert"):
+                        yield check_swap, (self.cfg, old, new, direction)
                 else:
                     yield check_upgrade, (self.cfg, old, new, self.limit)
 
@@ -612,8 +625,9 @@ SECTIONS = {
         Check("old marks not erased", without("erase-marks"), 0, 0),
         Check("old marks not erased, no erase",
               without("erase-marks", no_erase=True), 0, 0),
-        Check('sectored: old "closed" not erased',
-              without("erase-marks", encoding="sectored"), 0, 0),
+        Check("last page not copied", without("copy-last"), 0, 0),
+        Check("sectored: last page not copied",
+              without("copy-last", encoding="sectored"), 0, 0),
         Check('no "started"', without("started"), 1, 1),
         Check('sectored: no "closed"', without("closed",
                                                encoding="sectored"), 1, 1),

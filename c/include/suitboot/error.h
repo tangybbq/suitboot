@@ -62,8 +62,9 @@ enum sb_error {
 	SB_ERROR_PAGE_COUNT = 11,
 
 	/*
-	 * The place for the hash table or the marks is not blank.  What was
-	 * there has to be cleaned up first.
+	 * The place for the hash table or the marks is not blank, or what an
+	 * image cannot use of its last page.  What was there has to be erased
+	 * first.
 	 */
 	SB_ERROR_NOT_ERASED = 12,
 

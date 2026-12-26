@@ -17,7 +17,7 @@ use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
-use crate::hash_swap::{Code, Room};
+use crate::hash_swap::{Code, Room, save_last_page};
 use crate::part;
 use crate::upgrades::{download, most_losses};
 
@@ -298,7 +298,8 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
         machines.each(|machine| {
             let image = |pages: &str| Image::new(config, seed, pages).truncated(room.image);
             machine.load(slots.primary(), 0, &image(&old));
-            machine.load(slots.upgrade(), 1, &image(&new));
+            machine.load(slots.upgrade(), 0, &image(&new));
+            save_last_page(machine, room, count);
         });
         machines
     };

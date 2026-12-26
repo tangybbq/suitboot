@@ -104,6 +104,22 @@ struct sb_page sb_pages_upgrade(const struct sb_pages *pages, uint32_t index)
 	return find_page(pages, &pages->upgrade, index, pages->largest_count);
 }
 
+struct sb_page sb_pages_rest_of_last(const struct sb_pages *pages,
+				     uint32_t count)
+{
+	struct sb_page page = sb_pages_upgrade(pages, count - 1);
+	uint32_t used = sb_pages_primary(pages, count - 1).len;
+	page.offset += used;
+	page.len -= used;
+	return page;
+}
+
+bool sb_pages_is_shared(const struct sb_pages *pages,
+			const struct sb_page *page)
+{
+	return page->len < pages->page_size;
+}
+
 static enum sb_error read_piece(const struct sb_flash *flash,
 				enum sb_reading reading, uint32_t offset,
 				uint8_t *buf, size_t len)

@@ -254,7 +254,7 @@ impl Snapshots {
         let mut machine = Machine::new(&self.config, 1, Unstable::Varying);
         let slots = self.config.slots();
         self.restore(&mut machine, &self.list[0]);
-        machine.load_bytes(slots.upgrade(), self.config.page_size(), new);
+        machine.load_bytes(slots.upgrade(), 0, new);
         let buffer = &mut vec![0; self.room.buffer as usize];
         self.code
             .write_table(&mut machine.devices(), slots, self.count, buffer)
@@ -682,11 +682,10 @@ fn a_request_needs_a_clean_slot(code: Code) {
             machine.load(slots.primary(), 0, &old);
         }
 
-        // "Closed" is the last thing to be erased, if there is one. Cleaning up
-        // can stop with only that left, which is not enough. That is after
-        // three operations: two to write it, and one to erase the trailer.
+        // "Closed" is not enough. Cleaning up can stop once that is written,
+        // which takes two operations, and before the trailer is erased.
         if is_sectored(&config) {
-            let result = machine.run(Some(3 * 4 - 1), |machine| {
+            let result = machine.run(Some(2 * 4 - 1), |machine| {
                 code.clean_up(&mut machine.devices(), slots, buffer)
             });
             assert_eq!(result, Ok(Err(Error::PowerLoss)));

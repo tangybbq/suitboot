@@ -57,8 +57,8 @@ struct Copy {
     dest: Page,
     /// The hash of the page that is copied.
     contents: u64,
-    /// The hash of what the destination holds before, if it is known.
-    before: Option<u64>,
+    /// The hash of what the destination holds before.
+    before: u64,
 }
 
 /// A swap that is ready to be started or resumed.
@@ -82,42 +82,48 @@ impl TestSwap {
         let mut copies = Vec::new();
         match direction {
             Direction::Install => {
-                for i in 0..count {
+                for i in (0..count).rev() {
+                    // The page after the new image has the last page of the old
+                    // one already.
+                    if let Some(&before) = new.get(i + 1) {
+                        copies.push(Copy {
+                            source: primary(i),
+                            dest: upgrade(i + 1),
+                            contents: old[i],
+                            before,
+                        });
+                    }
                     copies.push(Copy {
-                        source: primary(i),
-                        dest: upgrade(i),
-                        contents: old[i],
-                        before: i.checked_sub(1).map(|i| new[i]),
-                    });
-                    copies.push(Copy {
-                        source: upgrade(i + 1),
+                        source: upgrade(i),
                         dest: primary(i),
                         contents: new[i],
-                        before: Some(old[i]),
+                        before: old[i],
                     });
                 }
             }
             Direction::Revert => {
-                for i in (0..count).rev() {
+                for i in 0..count {
+                    // The first page of the slot still has the first page of
+                    // the new image.
+                    if i > 0 {
+                        copies.push(Copy {
+                            source: primary(i),
+                            dest: upgrade(i),
+                            contents: new[i],
+                            before: old[i - 1],
+                        });
+                    }
                     copies.push(Copy {
-                        source: primary(i),
-                        dest: upgrade(i + 1),
-                        contents: new[i],
-                        // The page after the old image still has the last page
-                        // of the new one.
-                        before: Some(*old.get(i + 1).unwrap_or(&new[i])),
-                    });
-                    copies.push(Copy {
-                        source: upgrade(i),
+                        source: upgrade(i + 1),
                         dest: primary(i),
                         contents: old[i],
-                        before: Some(new[i]),
+                        before: new[i],
                     });
                 }
             }
         }
         // There is no way to tell whether these have happened.
-        copies.retain(|copy| copy.before != Some(copy.contents));
+        copies.retain(|copy| copy.before != copy.contents);
         TestSwap {
             page_size,
             copies,
@@ -156,7 +162,7 @@ impl TestSwap {
         // The last one may be only partly complete, unless the one after it
         // had started.
         let next_started = match self.copies.get(done) {
-            Some(next) => self.hash_at(devices, next.dest)? != next.before,
+            Some(next) => self.hash_at(devices, next.dest)? != Some(next.before),
             None => false,
         };
         Ok(if next_started { done } else { done - 1 })

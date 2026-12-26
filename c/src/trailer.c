@@ -114,7 +114,7 @@ static enum sb_error trailers_init_paged(struct sb_trailers *trailers,
 	if (page_size < SB_MARK_SIZE) {
 		return SB_ERROR_SLOT_TOO_SMALL;
 	}
-	/* The swap needs one page before the image. */
+	/* The swap needs one page more than the image. */
 	uint64_t fixed = (uint64_t)(1 + MARK_PAGES) * page_size;
 	uint32_t count;
 	enum sb_error error = largest_count(layout, fixed, &count);
@@ -136,8 +136,8 @@ static enum sb_error trailers_init_paged(struct sb_trailers *trailers,
 
 /*
  * Initialize the trailers if the upgrade slot is sectored.  The marks are at
- * the very end, and the table is just before them.  The image can use the
- * rest of the page where the table starts.
+ * the very end, and the table is just before them.  The page that the swap
+ * needs after the image can use the rest of the page where the table starts.
  */
 static enum sb_error trailers_init_sectored(struct sb_trailers *trailers,
 					    const struct sb_layout *layout)
@@ -147,9 +147,8 @@ static enum sb_error trailers_init_sectored(struct sb_trailers *trailers,
 	uint32_t write_size = sb_layout_upgrade_write_size(layout);
 
 	/*
-	 * The last page of the image needs room for only one write unit, but
-	 * the swap needs a whole page before the image.  Between them, that is
-	 * one write unit more than the size of the image in pages.
+	 * The new image needs whole pages.  The page after it, for the end of
+	 * the old one, needs room for only one write unit.
 	 */
 	uint64_t marks = (uint64_t)MARK_UNITS * sb_sectored_unit_size(layout);
 	uint32_t count;
@@ -164,7 +163,7 @@ static enum sb_error trailers_init_sectored(struct sb_trailers *trailers,
 	uint32_t page = start / page_size;
 	uint32_t pages = size / page_size - page;
 	trailer_init_empty(&trailers->primary);
-	/* The image starts at page 1, so `count` is also its last page. */
+	/* The page after an image of `count` pages has that index. */
 	if (page == count) {
 		trailers->upgrade.pages = pages;
 		trailers->upgrade.shared = true;

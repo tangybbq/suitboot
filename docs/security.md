@@ -61,10 +61,16 @@ checked:
 - **The image authenticates**: its signature, and its digest. When
   resuming, its pages are split between the slots, and are read from
   wherever they are. See [commands.md](commands.md#swap-and-power-loss).
-- **Every page of both images matches the hash table.** A properly signed
-  image can come with a wrong table. The swap would otherwise only find
-  that out when it reached the page, with part of the primary slot already
-  overwritten.
+- **Every page of both images matches the hash table**, wherever the swap
+  has it now. A properly signed image can come with a wrong table. The swap
+  would otherwise only find that out when it reached the page, with part of
+  the primary slot already overwritten.
+
+One page is left out of the second check: the first that the swap replaces.
+That is the last page of the primary slot for an install, and the first for
+a revert. The upgrade slot already has a copy of it, which is checked
+instead, and nothing reads the original. It cannot be checked. If replacing
+it was interrupted, there may be no sign that the swap had started.
 
 What happens next is the first of these that applies:
 
@@ -77,6 +83,10 @@ What happens next is the first of these that applies:
    ends up with an image that is valid, and then write "finished".
 4. **Nothing authenticates.** Write nothing, and start nothing.
 
+Case 2 has to come before case 3. If nothing has moved yet, the other
+direction looks complete except for its last copy. Repeating that would
+write to a primary slot that may be good.
+
 Case 3 is not tried after an error from the device, as the first image may
 be good. If it is interrupted, the marks still ask for the first image. The
 next boot finds the same things wrong with it, and comes to the same
@@ -84,8 +94,11 @@ decision.
 
 Case 3 has limits:
 
-- **It does not help if a page is damaged.** Both images have to match the
-  table, so one bad page rules out both directions.
+- **It does not help if a page is damaged**, with one exception. Both
+  images have to match the table, so one bad page rules out both
+  directions. The exception is the page that the check leaves out. If that
+  is damaged and the new image is refused, the old one is restored from the
+  copy.
 - **One power loss in its last copy may not be recovered.** If the page
   then reads correctly, the next boot takes case 2 and starts the image,
   without writing that page again. It may go bad later. An image that is

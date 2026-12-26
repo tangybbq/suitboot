@@ -35,6 +35,11 @@ uint32_t sb_trailer_pages(const struct sb_trailer *trailer);
 /*
  * Whether the earliest of the pages can also hold image data.  If so, this
  * sets `end` to where that data has to end, as an offset in the page.
+ *
+ * That page is for the last page of the old image, and a new one that is
+ * written to the slot is never in it.  But if the new image takes every page
+ * before it, its own last page has to end at the same offset, and be erased
+ * from there on.
  */
 bool sb_trailer_image_end(const struct sb_trailer *trailer, uint32_t *end);
 

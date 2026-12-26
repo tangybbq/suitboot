@@ -19,7 +19,6 @@ struct sb_operation {
 	struct sb_page source;
 	struct sb_page dest;
 	uint8_t contents[SB_PAGE_HASH_SIZE];
-	bool has_before;
 	uint8_t before[SB_PAGE_HASH_SIZE];
 };
 
@@ -32,11 +31,20 @@ const struct sb_page *sb_operation_dest(const struct sb_operation *operation);
 /* The hash of the page that is copied. */
 const uint8_t *sb_operation_contents(const struct sb_operation *operation);
 
-/*
- * The hash of what the destination holds before the copy, or null if the
- * table does not have it.
- */
+/* The hash of what the destination holds before the copy. */
 const uint8_t *sb_operation_before(const struct sb_operation *operation);
+
+/*
+ * Find the copy that an install would start with, as its source and
+ * destination.  It moves the last page of the old image to the end of the
+ * upgrade slot.
+ *
+ * That can be next to the table, where the bootloader could not erase it.  So
+ * the application makes this copy before it writes the table, for images of
+ * `count` pages.  This must be from 1 to the number that the largest has.
+ */
+void sb_operations_first_copy(const struct sb_pages *pages, uint32_t count,
+			      struct sb_page *source, struct sb_page *dest);
 
 /*
  * The list of operations in one direction, as docs/swap.md gives it.

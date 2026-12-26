@@ -365,13 +365,11 @@ static enum sb_error erase_sectored(const struct sb_marks *marks,
 {
 	/* The table may start within a page.  Slots start on a page. */
 	uint32_t start = marks->table - marks->table % marks->page_size;
-	enum sb_error error =
-		sb_blank_wipe(flash, start, marks->end - start, buffer);
-	if (error != SB_OK) {
-		return error;
-	}
-	return sb_blank_wipe(flash, marks->first_page, marks->page_size,
-			     buffer);
+	/*
+	 * "Closed" stays, until the next image is written over it.  It is only
+	 * valid with a table that no longer exists.
+	 */
+	return sb_blank_wipe(flash, start, marks->end - start, buffer);
 }
 
 static enum sb_error erase_paged(const struct sb_marks *marks,
@@ -403,11 +401,6 @@ enum sb_error sb_marks_check_erased(const struct sb_marks *marks,
 				    const struct sb_buffer *buffer)
 {
 	const struct sb_flash *flash = &devices[marks->device];
-	enum sb_error error = sb_blank_check(
-		flash, marks->table, marks->end - marks->table, buffer);
-	if (error == SB_OK && marks->sectored) {
-		error = sb_blank_check(flash, marks->first_page,
-				       marks->unit_size, buffer);
-	}
-	return error;
+	return sb_blank_check(flash, marks->table, marks->end - marks->table,
+			      buffer);
 }

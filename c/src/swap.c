@@ -2,9 +2,11 @@
 
 #include "suitboot/swap.h"
 
+#include "blank.h"
 #include "buffer.h"
 #include "operations.h"
 #include "pages.h"
+#include "swap.h"
 #include "table.h"
 
 /*
@@ -32,12 +34,11 @@ static enum sb_error contents_unstable(const struct sb_flash *devices,
 /* Copy the data of a page to its destination, which was just erased. */
 static enum sb_error copy_data(struct sb_flash *devices,
 			       const struct sb_pages *pages,
-			       const struct sb_operation *operation,
+			       const struct sb_page *source,
+			       const struct sb_page *dest,
 			       const struct sb_buffer *buffer,
 			       struct sb_hasher *hasher)
 {
-	const struct sb_page *source = sb_operation_source(operation);
-	const struct sb_page *dest = sb_operation_dest(operation);
 	const struct sb_flash *from = &devices[sb_page_device(source)];
 	struct sb_flash *to = &devices[sb_page_device(dest)];
 	uint32_t write_size = sb_flash_write_size(to);
@@ -71,22 +72,29 @@ static enum sb_error copy_data(struct sb_flash *devices,
 	return SB_OK;
 }
 
-/* Copy the data, and check that what was copied is still good. */
-static enum sb_error copy_and_check(struct sb_flash *devices,
-				    const struct sb_pages *pages,
-				    const struct sb_operation *operation,
-				    const struct sb_buffer *buffer)
+/*
+ * Copy what a page was found to hold to another, which was erased.  This fails
+ * with SB_ERROR_PAGE_MISMATCH if it now reads differently.
+ */
+static enum sb_error copy_contents(struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   const struct sb_page *source,
+				   const struct sb_page *dest,
+				   const struct sb_contents *contents,
+				   const struct sb_buffer *buffer)
 {
+	if (sb_contents_is_blank_on(contents,
+				    &devices[sb_page_device(dest)])) {
+		return SB_OK;
+	}
 	struct sb_hasher hasher;
 	sb_hasher_init(&hasher);
 	enum sb_error error =
-		copy_data(devices, pages, operation, buffer, &hasher);
+		copy_data(devices, pages, source, dest, buffer, &hasher);
 	if (error == SB_OK) {
 		uint8_t hash[SB_PAGE_HASH_SIZE];
-		sb_pages_finish(pages, &hasher, sb_operation_source(operation),
-				hash);
-		if (!sb_page_hash_equals(hash,
-					 sb_operation_contents(operation))) {
+		sb_pages_finish(pages, &hasher, source, hash);
+		if (!sb_page_hash_equals(hash, sb_contents_hash(contents))) {
 			error = SB_ERROR_PAGE_MISMATCH;
 		}
 	}
@@ -94,11 +102,38 @@ static enum sb_error copy_and_check(struct sb_flash *devices,
 	return error;
 }
 
-/* Whether a page that was read has this hash, which may be null. */
+enum sb_error sb_save_last_page(struct sb_flash *devices,
+				const struct sb_pages *pages, uint32_t count,
+				const struct sb_buffer *buffer)
+{
+	struct sb_page source;
+	struct sb_page dest;
+	sb_operations_first_copy(pages, count, &source, &dest);
+	struct sb_contents contents;
+	enum sb_error error = sb_pages_contents(
+		pages, devices, &source, SB_READING_STABLE,
+		sb_buffer_data(buffer), sb_buffer_len(buffer), &contents);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_flash *flash = &devices[sb_page_device(&dest)];
+	uint32_t offset = sb_page_offset(&dest);
+	error = sb_pages_is_shared(pages, &dest) ?
+			sb_blank_check(flash, offset, sb_page_len(&dest),
+				       buffer) :
+			sb_flash_erase(flash, offset,
+				       sb_pages_page_size(pages));
+	if (error != SB_OK) {
+		return error;
+	}
+	return copy_contents(devices, pages, &source, &dest, &contents, buffer);
+}
+
+/* Whether a page that was read has this hash. */
 static bool holds(const struct sb_contents *contents, bool readable,
 		  const uint8_t *hash)
 {
-	return readable && hash != NULL &&
+	return readable &&
 	       sb_page_hash_equals(sb_contents_hash(contents), hash);
 }
 
@@ -125,13 +160,14 @@ static enum sb_error copy(struct sb_flash *devices,
 	}
 
 	const struct sb_page *dest = sb_operation_dest(operation);
-	struct sb_flash *flash = &devices[sb_page_device(dest)];
-	error = sb_flash_erase(flash, sb_page_offset(dest),
+	error = sb_flash_erase(&devices[sb_page_device(dest)],
+			       sb_page_offset(dest),
 			       sb_pages_page_size(pages));
-	if (error != SB_OK || sb_contents_is_blank_on(&contents, flash)) {
+	if (error != SB_OK) {
 		return error;
 	}
-	return copy_and_check(devices, pages, operation, buffer);
+	return copy_contents(devices, pages, sb_operation_source(operation),
+			     dest, &contents, buffer);
 }
 
 /* How far a swap got, and so what to do first. */

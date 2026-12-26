@@ -159,6 +159,13 @@ impl<'a> ImageView<'a> {
 /// Check that every page of both images is what the table says, wherever it
 /// is. This fails with [`Error::PageMismatch`] if one is not.
 ///
+/// Those are the pages that the rest of the swap copies from, and those that
+/// swapping back would. Before an install, that includes the copy of the last
+/// page of the old image that the application made. The one in the primary slot
+/// is about to be replaced, and nothing depends on it. It cannot be checked
+/// either, as an install that was interrupted there may have left no mark of
+/// its own. The first page of the new image is the same for a revert.
+///
 /// To find how far it got, a swap stops at the first copy that is not
 /// complete. It would only find a wrong entry after that once it got there,
 /// with part of the primary slot already replaced.

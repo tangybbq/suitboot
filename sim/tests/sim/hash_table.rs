@@ -64,11 +64,10 @@ impl Setup {
     fn load(&self, machine: &mut Machine) {
         let slots = *machine.config().slots();
         machine.load(slots.primary(), 0, &self.old);
-        machine.load(slots.upgrade(), 1, &self.new);
+        machine.load(slots.upgrade(), 0, &self.new);
     }
 
-    /// Erase the trailer, and write the end of the image again if that was in
-    /// the same page.
+    /// Erase the trailer. The new image is never in the same page.
     fn erase(&self, machine: &mut Machine) -> Result<(), Error> {
         let slot = machine.config().slots().upgrade();
         let page_size = machine.config().page_size();
@@ -77,12 +76,6 @@ impl Setup {
         let flash = &mut *devices[slot.device()];
         for page in first..slot.size() / page_size {
             flash.erase(slot.offset() + page * page_size, page_size)?;
-        }
-        // The image starts at the second page.
-        let start = ((first - 1) * page_size) as usize;
-        if let Some(end) = self.new.data().get(start..).filter(|end| !end.is_empty()) {
-            // The size of the largest image is a multiple of the write size.
-            flash.write(slot.offset() + first * page_size, end)?;
         }
         Ok(())
     }
@@ -195,7 +188,7 @@ fn writing_the_table_survives_losses(code: Code, index: usize) {
             |machine| {
                 let slots = machine.config().slots();
                 machine.check_image(slots.primary(), 0, &setup.old)?;
-                machine.check_image(slots.upgrade(), 1, &setup.new)?;
+                machine.check_image(slots.upgrade(), 0, &setup.new)?;
                 let trailer = setup.trailer(machine).unwrap();
                 if !trailer.starts_with(&tables.borrow()[0]) {
                     return Err("wrong table".into());

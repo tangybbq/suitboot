@@ -13,9 +13,10 @@ use sim::{Config, Image, Implementation, Machine, RustCode, Scenario, Search, St
 use simflash::Unstable;
 use suitboot::boot::Start;
 use suitboot::flash::{Error, Flash};
+use suitboot::layout::Slot;
 
 use crate::damage::{Action, Snapshot, Snapshots};
-use crate::hash_swap::Room;
+use crate::hash_swap::{Room, WrongRead, save_last_page};
 use crate::part;
 use crate::swap::tiny;
 use crate::upgrades::download;
@@ -158,7 +159,7 @@ fn a_new_image_that_is_not_accepted_is_not_installed(index: usize) {
                 let slot = config.slots().upgrade();
                 let bad = system.image("cd");
                 for _ in 0..8 {
-                    let is_bad = machine.check_image(slot, 1, &bad).is_ok();
+                    let is_bad = machine.check_image(slot, 0, &bad).is_ok();
                     let before = system.pages(machine);
                     system.boot(machine)?;
                     if system.has(machine, "ef") {
@@ -174,7 +175,7 @@ fn a_new_image_that_is_not_accepted_is_not_installed(index: usize) {
             },
             |machine| {
                 machine.check_image(config.slots().primary(), 0, &system.image("ef"))?;
-                machine.check_image(config.slots().upgrade(), 0, &system.image("ab"))
+                machine.check_image(config.slots().upgrade(), 1, &system.image("ab"))
             },
         )
         .with_unstable_trailer(system.room.trailer);
@@ -388,16 +389,17 @@ fn a_wrong_entry_in_the_table_is_found_before_the_swap() {
         let (old, new) = (&"abcd"[..most], &"efgh"[..most]);
         let system = System::new(&config, &[old, new]);
         let slots = config.slots();
-        for (slot, start, pages) in [(slots.primary(), 0, old), (slots.upgrade(), 1, new)] {
+        for (slot, is_old, pages) in [(slots.primary(), true, old), (slots.upgrade(), false, new)] {
             for page in 0..most {
                 let mut wrong = pages.to_string();
                 wrong.replace_range(page..page + 1, "x");
                 let mut machine = Machine::new(&config, 1, Unstable::Varying);
-                system.load(&mut machine, if start == 0 { &wrong } else { old });
-                let asked = if start == 0 { new } else { &wrong };
+                system.load(&mut machine, if is_old { &wrong } else { old });
+                let asked = if is_old { new } else { &wrong };
                 system.upgrade(&mut machine, asked).unwrap();
                 // Now that the table has been written, this is the good image.
-                machine.load(slot, start, &system.image(pages));
+                machine.load(slot, 0, &system.image(pages));
+                save_last_page(&mut machine, system.room, most as u32);
 
                 let before = system.pages(&machine);
                 for _ in 0..2 {
@@ -411,6 +413,193 @@ fn a_wrong_entry_in_the_table_is_found_before_the_swap() {
         }
     }
     assert!(count > 0);
+}
+
+/// A device that counts the changes to the primary slot.
+struct Watched<'a> {
+    flash: &'a mut dyn Flash,
+    device: usize,
+    primary: Slot,
+    changes: &'a Cell<usize>,
+}
+
+impl Watched<'_> {
+    fn change(&self, offset: u32) {
+        let start = self.primary.offset();
+        if self.device == self.primary.device()
+            && (start..start + self.primary.size()).contains(&offset)
+        {
+            self.changes.set(self.changes.get() + 1);
+        }
+    }
+}
+
+impl Flash for Watched<'_> {
+    fn size(&self) -> u32 {
+        self.flash.size()
+    }
+
+    fn erase_size(&self) -> u32 {
+        self.flash.erase_size()
+    }
+
+    fn write_size(&self) -> u32 {
+        self.flash.write_size()
+    }
+
+    fn erased_value(&self) -> Option<u8> {
+        self.flash.erased_value()
+    }
+
+    fn has_ecc(&self) -> bool {
+        self.flash.has_ecc()
+    }
+
+    fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.flash.read(offset, buf)
+    }
+
+    fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+        self.flash.read_unstable(offset, buf)
+    }
+
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
+        self.change(offset);
+        self.flash.write(offset, data)
+    }
+
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
+        self.change(offset);
+        self.flash.erase(offset, len)
+    }
+}
+
+/// Boot, check what is started, and count the changes to the primary slot.
+/// Writing the same data again would not show in what it holds.
+fn changes_to_primary(system: &System, machine: &mut Machine) -> usize {
+    let changes = Cell::new(0);
+    let result = machine.run(None, |machine| {
+        let mut watched: Vec<_> = machine
+            .devices()
+            .into_iter()
+            .enumerate()
+            .map(|(device, flash)| Watched {
+                flash,
+                device,
+                primary: system.config.slots().primary(),
+                changes: &changes,
+            })
+            .collect();
+        let mut devices: Vec<_> = watched
+            .iter_mut()
+            .map(|flash| flash as &mut dyn Flash)
+            .collect();
+        let start = system.boot_on(&mut devices);
+        drop(devices);
+        drop(watched);
+        machine.check_start(&start?, &system.accepted).unwrap();
+        Ok(())
+    });
+    assert_eq!(result, Ok(Ok(())), "{}", system.config);
+    changes.get()
+}
+
+/// The install replaces the last page of the old image first, and a revert
+/// needs the copy that the request made. If that was damaged since, nothing in
+/// the primary slot is written, and the old image starts.
+#[test]
+fn a_damaged_copy_of_the_last_page_stops_the_install() {
+    for config in configs() {
+        let system = System::new(&config, &["ab", "cd"]);
+        let page_size = config.page_size();
+        let end = system.room.trailer.min(3 * page_size);
+        for offset in 2 * page_size..end {
+            let mut machine = Machine::new(&config, 1, Unstable::Varying);
+            system.load(&mut machine, "ab");
+            system.upgrade(&mut machine, "cd").unwrap();
+            machine.corrupt(config.slots().upgrade(), offset, 1 << (offset % 8));
+            for _ in 0..2 {
+                let changes = changes_to_primary(&system, &mut machine);
+                assert_eq!(changes, 0, "byte {offset}: {config}");
+                assert!(system.has(&machine, "ab"), "byte {offset}: {config}");
+            }
+            system.clean_up(&mut machine).unwrap();
+        }
+    }
+}
+
+/// Before an install has begun, a revert looks as if only its last copy may be
+/// incomplete. If the new image is refused, that must not be repeated: the
+/// primary slot is good, and is left alone.
+#[test]
+fn a_refused_image_does_not_change_the_primary_slot() {
+    for config in configs() {
+        for (old, new) in [("ab", "cd"), ("ab", "cb"), ("a-", "cd"), ("ab", "ad")] {
+            let system = System::new(&config, &[old]);
+            let mut machine = Machine::new(&config, 1, Unstable::Varying);
+            system.load(&mut machine, old);
+            system.upgrade(&mut machine, new).unwrap();
+            for _ in 0..2 {
+                assert_eq!(changes_to_primary(&system, &mut machine), 0, "{config}");
+                assert!(system.has(&machine, old));
+            }
+            system.clean_up(&mut machine).unwrap();
+        }
+    }
+}
+
+/// If the last page of the old image is damaged instead, and the new image is
+/// refused, the copy that the request made puts it back.
+#[test]
+fn the_last_page_can_be_put_back_from_its_copy() {
+    for config in configs() {
+        let system = System::new(&config, &["ab"]);
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        system.load(&mut machine, "ab");
+        system.upgrade(&mut machine, "cd").unwrap();
+        machine.corrupt(config.slots().primary(), config.page_size(), 1);
+        assert!(changes_to_primary(&system, &mut machine) > 0, "{config}");
+        assert!(system.has(&machine, "ab"));
+        assert_eq!(changes_to_primary(&system, &mut machine), 0, "{config}");
+    }
+}
+
+/// Once something has been written, a page that reads differently from when it
+/// was checked is only a failure of this boot. The next one goes on with the
+/// request, instead of putting the old image back.
+#[test]
+fn a_wrong_read_during_the_swap_does_not_end_the_request() {
+    let mut resumed = 0;
+    for config in configs() {
+        let system = System::new(&config, &["ab", "cd"]);
+        let requested = || {
+            let mut machine = Machine::new(&config, 1, Unstable::Varying);
+            system.load(&mut machine, "ab");
+            system.upgrade(&mut machine, "cd").unwrap();
+            machine
+        };
+        let boot = |wrong: &WrongRead, machine: &mut Machine| {
+            wrong.run(machine, |devices| system.boot_on(devices).map(|_| ()))
+        };
+        let clean = WrongRead::new(u32::MAX, false);
+        boot(&clean, &mut requested()).unwrap();
+        for number in clean.before_change().unwrap().. {
+            let mut machine = requested();
+            let wrong = WrongRead::new(number, false);
+            // This may start the old image, the new one, or nothing.
+            let _ = boot(&wrong, &mut machine);
+            if !wrong.has_happened() {
+                break;
+            }
+            // If it was all installed, it may already count as tested.
+            if !system.has(&machine, "cd") {
+                assert_eq!(system.run(&mut machine), Ok(()));
+                assert!(system.has(&machine, "cd"), "read {number}: {config}");
+                resumed += 1;
+            }
+        }
+    }
+    assert!(resumed > 0);
 }
 
 /// The table has fewer pages than the image, so the rest would not be moved.

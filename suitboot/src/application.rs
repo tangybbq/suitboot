@@ -5,7 +5,7 @@
 //! For each upgrade, in this order:
 //!
 //! 1. Call [`clean_up`].
-//! 2. Write the new image to the upgrade slot, starting at its second page.
+//! 2. Write the new image to the upgrade slot, at its start.
 //! 3. Call [`request`], and reset.
 //! 4. The new image runs, and calls [`confirm`] once it is satisfied.
 //!
@@ -15,11 +15,14 @@
 //!
 //! None of these authenticates an image.
 
+use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::layout::Layout;
 use crate::marks::{Mark, Marks};
+use crate::pages::Pages;
+use crate::swap::save_last_page;
 use crate::table;
 use crate::upgrade::Upgrade;
 
@@ -33,11 +36,11 @@ use crate::upgrade::Upgrade;
 /// or the request was not completed. Otherwise it fails with
 /// [`Error::UpgradeInProgress`], and changes nothing.
 ///
-/// The end of an image can share a page with what this erases (see
-/// [`Trailer::image_end`](crate::trailer::Trailer::image_end)). The images in
-/// the upgrade slot are then no longer complete. In a slot like that, this
-/// erases every page of the trailer and the first page of the slot, which do
-/// not have to be erased again before the new image is written.
+/// If the table and the marks share a page, this can also replace the first
+/// page of the slot, to show that the upgrade is over while they are erased.
+/// An image that was there is then no longer complete. The new one is written
+/// over that, so it has to come after this, and its pages have to be erased
+/// first.
 pub fn clean_up(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,
@@ -54,16 +57,23 @@ pub fn clean_up(
 
 /// Ask for the image in the upgrade slot to be installed at the next boot.
 ///
-/// The running image is in the primary slot, and the new one starts at the
-/// second page of the upgrade slot. `count` is the number of pages in the
-/// larger one.
+/// The running image is in the primary slot, and the new one is at the start
+/// of the upgrade slot. `count` is the number of pages in the larger one.
+///
+/// If `count` is every page before the trailer, the last of them can only be
+/// used up to [`Trailer::image_end`](crate::trailer::Trailer::image_end). The
+/// rest of it has to be erased, even if the new image is shorter and does not
+/// reach that page. This fails with [`Error::NotErased`] if it is not.
+///
+/// This first copies the last page of the old image to the page after those of
+/// the new one, where the swap would put it. It fails with
+/// [`Error::PageMismatch`] if that page reads differently while it is copied.
 ///
 /// [`clean_up`] has to have completed since the last upgrade, or since an
 /// earlier request that did not succeed, and the new image has to have been
 /// written after it. This fails with [`Error::NotErased`] if it clearly was
 /// not, but it cannot tell if it was interrupted. If power is lost at any
-/// point before this succeeds, start again from [`clean_up`]. That can erase
-/// the end of the new image, which then has to be written again.
+/// point before this succeeds, start again from [`clean_up`].
 ///
 /// If an upgrade is already under way, this fails with
 /// [`Error::UpgradeInProgress`]. It changes nothing in either case, or if it
@@ -81,6 +91,16 @@ pub fn request(
     }
     Marks::new(layout)?.check_erased(devices, buffer)?;
 
+    let pages = Pages::from_layout(devices, layout)?;
+    if count == 0 || count > pages.largest_count() {
+        return Err(Error::PageCount);
+    }
+    let rest = pages.rest_of_last(count);
+    let flash = &*devices[rest.device()];
+    blank::check(flash, rest.offset(), rest.len(), buffer.data())?;
+
+    // The request shows that this is complete, so it has to come first.
+    save_last_page(devices, &pages, count, buffer)?;
     table::write(devices, layout, count, buffer)?;
     // This also checks what was written, before it is used.
     let upgrade = Upgrade::open(devices, layout, buffer)?;

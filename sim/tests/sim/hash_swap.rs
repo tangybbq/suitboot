@@ -72,6 +72,17 @@ impl Room {
     }
 }
 
+/// Copy the last page of the old image to the end of the upgrade slot, for
+/// images of `count` pages. A request does this, and a swap relies on it.
+pub fn save_last_page(machine: &mut Machine, room: Room, count: u32) {
+    let slots = *machine.config().slots();
+    let page_size = machine.config().page_size();
+    let len = page_size.min(room.trailer - count * page_size);
+    let start = (count - 1) * page_size;
+    let page = machine.inspect(slots.primary(), start, len).unwrap();
+    machine.load_bytes(slots.upgrade(), count * page_size, &page);
+}
+
 /// What the flash held before the swap.
 #[derive(Default)]
 struct Before {
@@ -84,10 +95,9 @@ impl Before {
     /// `len` is how much of both images the swap moves.
     fn new(machine: &Machine, room: Room, len: u32) -> Self {
         let slots = *machine.config().slots();
-        let page_size = machine.config().page_size();
         Before {
             old: machine.inspect(slots.primary(), 0, len).unwrap(),
-            new: machine.inspect(slots.upgrade(), page_size, len).unwrap(),
+            new: machine.inspect(slots.upgrade(), 0, len).unwrap(),
             trailer: Self::trailer(machine, room),
         }
     }
@@ -104,8 +114,8 @@ impl Before {
         let slots = *machine.config().slots();
         let page_size = machine.config().page_size();
         let (primary, upgrade, start) = match direction {
-            Direction::Install => (&self.new, &self.old, 0),
-            Direction::Revert => (&self.old, &self.new, page_size),
+            Direction::Install => (&self.new, &self.old, page_size),
+            Direction::Revert => (&self.old, &self.new, 0),
         };
         let len = primary.len() as u32;
         if machine.inspect(slots.primary(), 0, len).as_ref() != Ok(primary) {
@@ -129,8 +139,6 @@ struct Case {
     /// The pages of each image, as for [`Image::new`].
     old: String,
     new: String,
-    /// What the first page of the upgrade slot has before an install.
-    spare: char,
     image_seed: u64,
     /// The size of the buffer.
     buffer: usize,
@@ -143,7 +151,6 @@ impl Case {
             direction,
             old: old.into(),
             new: new.into(),
-            spare: 'z',
             image_seed: 1,
             buffer: config.page_size() as usize,
         }
@@ -160,8 +167,8 @@ impl Case {
         let slots = config.slots();
         let image = |pages: &str| Image::new(&config, self.image_seed, pages).truncated(room.image);
         machine.load(slots.primary(), 0, &image(&self.old));
-        machine.load(slots.upgrade(), 0, &image(&self.spare.to_string()));
-        machine.load(slots.upgrade(), 1, &image(&self.new));
+        machine.load(slots.upgrade(), 0, &image(&self.new));
+        save_last_page(machine, room, self.count());
 
         let mut buffer = vec![0; self.buffer];
         self.code
@@ -261,19 +268,10 @@ fn exhaustive(
         }
         for (old, new) in pairs {
             for direction in DIRECTIONS {
-                let mut case = Case::new(code, config, direction, &old, &new);
-                // The spare page does not matter to a revert. That it can look
-                // like the first copy does matter to an install.
-                let spares: &[char] = match direction {
-                    Direction::Install => &['a', 'z'],
-                    Direction::Revert => &['z'],
-                };
-                for &spare in spares {
-                    case.spare = spare;
-                    case.run(config, room, &mut total, |scenario| {
-                        search.exhaustive(scenario, 0..seeds(code, seed_count))
-                    });
-                }
+                let case = Case::new(code, config, direction, &old, &new);
+                case.run(config, room, &mut total, |scenario| {
+                    search.exhaustive(scenario, 0..seeds(code, seed_count))
+                });
             }
         }
     }
@@ -400,9 +398,10 @@ fn every_configuration_survives_further_losses(code: Code, index: usize) {
     sample(code, Search::further_losses(4, 2), index);
 }
 
-/// The last page of the old image is copied over a page of the new one that
-/// starts with the same data. Only what comes after the limit shows whether
-/// the copy has happened, or that it would change nothing.
+/// A whole page of the old image is copied over the last page of the new one,
+/// which starts with the same data and is blank after the limit. A revert does
+/// the opposite. Only what comes after the limit shows whether the copy has
+/// happened, or that it would change nothing.
 ///
 /// A swap that hashes no more than the image takes this copy to be done before
 /// it is. It then does not redo the one before it, which may be unstable.
@@ -410,7 +409,16 @@ fn a_limited_page_can_start_like_a_whole_one(code: Code) {
     let mut total = Stats::default();
     for config in [Config::tiny_shared(2), Config::tiny_shared_pair(2)] {
         let room = Room::new(code, &config);
-        for (old, new) in [("ab", "bc"), ("a_", "_c"), ("a-", "-c")] {
+        for (old, new) in [
+            ("ab", "ca"),
+            ("_b", "c_"),
+            ("-b", "c-"),
+            // Here it is the last page of the old image, and the first of the
+            // new one.
+            ("ab", "bc"),
+            ("a_", "_c"),
+            ("a-", "-c"),
+        ] {
             for direction in DIRECTIONS {
                 let case = Case::new(code, &config, direction, old, new);
                 case.run(&config, room, &mut total, |scenario| {
@@ -487,23 +495,25 @@ fn a_bad_source_does_no_damage(code: Code) {
                 &"ab"[..count as usize],
                 &"cd"[..count as usize],
             );
-            // What each copy has as its source and its destination.
+            // What each copy has as its source and its destination. The first
+            // one is left out.
             let (primary, upgrade) = (slots.primary(), slots.upgrade());
             let copies: Vec<_> = match direction {
                 Direction::Install => (0..count)
-                    .flat_map(|i| {
-                        [
-                            ((primary, i), (upgrade, i)),
-                            ((upgrade, i + 1), (primary, i)),
-                        ]
-                    })
-                    .collect(),
-                Direction::Revert => (0..count)
                     .rev()
                     .flat_map(|i| {
                         [
                             ((primary, i), (upgrade, i + 1)),
                             ((upgrade, i), (primary, i)),
+                        ]
+                    })
+                    .skip(1)
+                    .collect(),
+                Direction::Revert => (0..count)
+                    .flat_map(|i| {
+                        [
+                            ((primary, i), (upgrade, i)),
+                            ((upgrade, i + 1), (primary, i)),
                         ]
                     })
                     .skip(1)
@@ -536,6 +546,10 @@ pub struct WrongRead {
     good_reads: Cell<Option<u32>>,
     /// Whether it fails, instead of giving the wrong data.
     fails: bool,
+    /// How many reads there were.
+    reads: Cell<u32>,
+    /// How many of them came before anything was changed, once something is.
+    before_change: Cell<Option<u32>>,
 }
 
 impl WrongRead {
@@ -544,7 +558,20 @@ impl WrongRead {
         WrongRead {
             good_reads: Cell::new(Some(good_reads)),
             fails,
+            reads: Cell::new(0),
+            before_change: Cell::new(None),
         }
+    }
+
+    /// Whether there were enough reads for it to happen.
+    pub fn has_happened(&self) -> bool {
+        self.good_reads.get().is_none()
+    }
+
+    /// How many reads there were before anything was changed, or `None` if
+    /// nothing was.
+    pub fn before_change(&self) -> Option<u32> {
+        self.before_change.get()
     }
 
     /// Run a boot in which it can happen.
@@ -570,6 +597,7 @@ impl WrongRead {
 
     /// Count a read, and make it go wrong if it is the one.
     fn after(&self, buf: &mut [u8]) -> Result<(), Error> {
+        self.reads.set(self.reads.get() + 1);
         let left = self.good_reads.get();
         self.good_reads
             .set(left.and_then(|left| left.checked_sub(1)));
@@ -581,6 +609,17 @@ impl WrongRead {
         }
         buf[0] ^= 1;
         Ok(())
+    }
+}
+
+impl Fickle<'_> {
+    fn change(&self) {
+        let WrongRead {
+            reads,
+            before_change,
+            ..
+        } = self.wrong;
+        before_change.set(before_change.get().or(Some(reads.get())));
     }
 }
 
@@ -622,10 +661,12 @@ impl Flash for Fickle<'_> {
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
+        self.change();
         self.flash.write(offset, data)
     }
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
+        self.change();
         self.flash.erase(offset, len)
     }
 }
@@ -656,7 +697,7 @@ fn a_wrong_read_is_not_copied(code: Code) {
                     Err(Error::PageMismatch | Error::InvalidTable) => failures += 1,
                     Err(error) => panic!("{error:?} from read {number}"),
                 }
-                if wrong.good_reads.get().is_some() {
+                if !wrong.has_happened() {
                     // It finished before the wrong read.
                     break;
                 }

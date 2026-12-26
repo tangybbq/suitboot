@@ -4,11 +4,12 @@
 //!
 //! The design, and the reasons that it is safe, are in `docs/swap.md`.
 
+use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::{Hasher, PageHash};
-use crate::operations::{Operation, Operations, Progress};
+use crate::operations::{Operation, Operations, Progress, first_copy};
 use crate::pages::{Contents, Image, Page, Pages, Reading};
 use crate::table::Table;
 
@@ -39,9 +40,40 @@ impl Direction {
     }
 }
 
+/// Make the first copy of an install, as the application: put the last page of
+/// the old image at the end of the upgrade slot. `count` is the number of pages
+/// in the larger image, which must be from 1 to the number that the largest
+/// has.
+///
+/// The bootloader never writes that page, and relies on it being complete. So
+/// this has to come before "requested", and be done again if it is interrupted.
+///
+/// If the page is shared with the trailer, it can only be erased along with
+/// that. This fails with [`Error::NotErased`] if it does not look erased, and
+/// then writes nothing.
+pub(crate) fn save_last_page(
+    devices: &mut [&mut dyn Flash],
+    pages: &Pages,
+    count: u32,
+    buffer: &mut Buffer<'_>,
+) -> Result<(), Error> {
+    let (source, dest) = first_copy(pages, count);
+    let contents = pages.contents(devices, &source, Reading::Stable, buffer.data())?;
+    let flash = &mut *devices[dest.device()];
+    if pages.is_shared(&dest) {
+        blank::check(flash, dest.offset(), dest.len(), buffer.data())?;
+    } else {
+        flash.erase(dest.offset(), pages.page_size())?;
+    }
+    copy_contents(devices, pages, (&source, &dest), &contents, buffer)
+}
+
 /// Start a swap, or resume one in the same direction that was interrupted.
 ///
-/// If it had already completed, this only repeats the last copy, which may
+/// An install relies on the copy of the last page of the old image that
+/// [`request`](crate::application::request) makes.
+///
+/// If a swap had already completed, this only repeats the last copy, which may
 /// have been interrupted. It must not be called again once something else
 /// shows that the swap has completed.
 ///
@@ -92,7 +124,7 @@ impl<'a> Swap<'a> {
         while let Some(operation) = next {
             let found = hash_unstable(devices, pages, operation.dest(), buffer)?;
             if found != Some(operation.contents()) {
-                if found.is_none() || found != operation.before() {
+                if found != Some(operation.before()) {
                     redo = None;
                 }
                 break;
@@ -182,8 +214,19 @@ fn copy(
         .filter(|contents| contents.hash() == operation.contents())
         .ok_or(Error::PageMismatch)?;
 
-    let page_size = pages.page_size();
-    devices[dest.device()].erase(dest.offset(), page_size)?;
+    devices[dest.device()].erase(dest.offset(), pages.page_size())?;
+    copy_contents(devices, pages, (source, dest), &contents, buffer)
+}
+
+/// Copy what a page was found to hold to another, which was erased. This fails
+/// with [`Error::PageMismatch`] if it now reads differently.
+fn copy_contents(
+    devices: &mut [&mut dyn Flash],
+    pages: &Pages,
+    (source, dest): (&Page, &Page),
+    contents: &Contents,
+    buffer: &mut Buffer<'_>,
+) -> Result<(), Error> {
     if contents.is_blank_on(devices[dest.device()]) {
         return Ok(());
     }
@@ -209,7 +252,7 @@ fn copy(
         devices[dest.device()].write(dest.offset() + done, &buf[..padded])?;
         done += len as u32;
     }
-    if pages.finish(hasher, source) != operation.contents() {
+    if pages.finish(hasher, source) != contents.hash() {
         return Err(Error::PageMismatch);
     }
     Ok(())
@@ -291,7 +334,9 @@ mod tests {
             };
             let data = &mut flash.flash.data;
             data[..2 * PAGE].copy_from_slice(&old);
-            data[3 * PAGE..5 * PAGE].copy_from_slice(&new);
+            data[2 * PAGE..4 * PAGE].copy_from_slice(&new);
+            // The application saves the last page of the old image.
+            data[4 * PAGE..5 * PAGE].copy_from_slice(&old[PAGE..]);
 
             let devices: &mut [&mut dyn Flash] = &mut [&mut flash];
             let primary = Slot::new(0, 0, 2 * PAGE as u32);
@@ -311,7 +356,7 @@ mod tests {
             match result {
                 Ok(()) => {
                     assert_eq!(flash.flash.data[..2 * PAGE], new);
-                    assert_eq!(flash.flash.data[2 * PAGE..4 * PAGE], old);
+                    assert_eq!(flash.flash.data[3 * PAGE..5 * PAGE], old);
                 }
                 Err(error) => {
                     assert_eq!(error, Error::PageMismatch, "read {good_reads}");
@@ -323,7 +368,7 @@ mod tests {
                 break;
             }
         }
-        // Each of the four pages is read twice to copy it.
-        assert!(failures >= 8, "{failures}");
+        // Each of the three pages is read twice to copy it.
+        assert!(failures >= 6, "{failures}");
     }
 }

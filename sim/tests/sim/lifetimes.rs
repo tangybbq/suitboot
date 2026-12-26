@@ -384,7 +384,7 @@ impl Lifetime {
         let count = running.max(image.data().len().div_ceil(page_size as usize));
         let len = self.len(count);
         record.old = machine.inspect(slots.primary(), 0, len).unwrap();
-        record.new = machine.inspect(slots.upgrade(), page_size, len).unwrap();
+        record.new = machine.inspect(slots.upgrade(), 0, len).unwrap();
         let result = self
             .code
             .request(&mut machine.devices(), slots, count as u32, &mut buffer);
@@ -407,9 +407,9 @@ impl Lifetime {
     /// Check that the other image is where it should be.
     fn check_finished(&self, machine: &Machine, record: &Record) {
         let (start, expected) = if record.states == [State::Confirmed] {
-            (0, &record.old)
+            (self.config.page_size(), &record.old)
         } else {
-            (self.config.page_size(), &record.new)
+            (0, &record.new)
         };
         let slot = self.config.slots().upgrade();
         let found = machine.inspect(slot, start, expected.len() as u32);

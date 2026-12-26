@@ -138,7 +138,7 @@ either slot**. This has three uses:
 | Image | Where its pages are |
 |---|---|
 | in the primary slot | all there, in order |
-| to be installed | all in the upgrade slot, starting at its second page |
+| to be installed | all in the upgrade slot, in order |
 | in the middle of a swap | page by page, from the point where recovery resumes |
 
 Component 1 is the image that is to be installed, *wherever its pages

@@ -106,23 +106,24 @@ uint32_t sb_table_count(const struct sb_table *table);
 /*
  * Write the table, as the application, for images of up to `count` pages.
  *
- * The running image is in the primary slot, and the new one starts at the
- * second page of the upgrade slot.  Both must be complete, and stable.
- * `count` is the number of pages in the larger one.  This fails with
- * SB_ERROR_PAGE_COUNT if there is no room for that many.
+ * The running image is in the primary slot, and the new one is at the start
+ * of the upgrade slot.  Both must be complete, and stable.  `count` is the
+ * number of pages in the larger one.  This fails with SB_ERROR_PAGE_COUNT if
+ * there is no room for that many.
  *
  * The same images always give the same table.  Any marks that were made for it
  * would then count again, so they have to be erased first.
  *
  * If the table has pages of its own, this erases them.  If not, which is when
  * the upgrade slot has to be erased and can be written in units smaller than
- * a page, they are shared with the marks, and possibly with the end of the
- * new image.  The caller then has to erase every page of the trailer (see
- * sb_trailer_pages()) first, and write the end of the image again if it is
- * there.  That includes any earlier attempt that was interrupted.  This fails
- * with SB_ERROR_NOT_ERASED, and writes nothing, if the place for the table
- * does not look erased.  That it does look erased is not proof, as the erase
- * may have been interrupted, so it is still up to the caller.
+ * a page, they are shared with the marks, and possibly with the copy of the
+ * end of the old image that sb_request() makes.  The caller then has to erase
+ * every page of the trailer (see sb_trailer_pages()) first, and make that copy
+ * again if it is there.  That includes any earlier attempt that was
+ * interrupted.  This fails with SB_ERROR_NOT_ERASED, and writes nothing, if
+ * the place for the table does not look erased.  That it does look erased is
+ * not proof, as the erase may have been interrupted, so it is still up to the
+ * caller.
  *
  * This hashes each page twice.  The hash of the table comes before the
  * entries, and the buffer may not have room for them all.

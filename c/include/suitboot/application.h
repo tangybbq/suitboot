@@ -6,7 +6,7 @@
  * For each upgrade, in this order:
  *
  * 1. Call sb_clean_up().
- * 2. Write the new image to the upgrade slot, starting at its second page.
+ * 2. Write the new image to the upgrade slot, at its start.
  * 3. Call sb_request(), and reset.
  * 4. The new image runs, and calls sb_confirm() once it is satisfied.
  *
@@ -41,11 +41,11 @@
  * or the request was not completed.  Otherwise it fails with
  * SB_ERROR_UPGRADE_IN_PROGRESS, and changes nothing.
  *
- * The end of an image can share a page with what this erases (see
- * sb_trailer_image_end()).  The images in the upgrade slot are then no longer
- * complete.  In a slot like that, this erases every page of the trailer and
- * the first page of the slot, which do not have to be erased again before the
- * new image is written.
+ * If the table and the marks share a page, this can also replace the first
+ * page of the slot, to show that the upgrade is over while they are erased.
+ * An image that was there is then no longer complete.  The new one is written
+ * over that, so it has to come after this, and its pages have to be erased
+ * first.
  */
 enum sb_error sb_clean_up(struct sb_flash *devices,
 			  const struct sb_layout *layout,
@@ -54,16 +54,23 @@ enum sb_error sb_clean_up(struct sb_flash *devices,
 /*
  * Ask for the image in the upgrade slot to be installed at the next boot.
  *
- * The running image is in the primary slot, and the new one starts at the
- * second page of the upgrade slot.  `count` is the number of pages in the
- * larger one.
+ * The running image is in the primary slot, and the new one is at the start
+ * of the upgrade slot.  `count` is the number of pages in the larger one.
+ *
+ * If `count` is every page before the trailer, the last of them can only be
+ * used up to sb_trailer_image_end().  The rest of it has to be erased, even if
+ * the new image is shorter and does not reach that page.  This fails with
+ * SB_ERROR_NOT_ERASED if it is not.
+ *
+ * This first copies the last page of the old image to the page after those of
+ * the new one, where the swap would put it.  It fails with
+ * SB_ERROR_PAGE_MISMATCH if that page reads differently while it is copied.
  *
  * sb_clean_up() has to have completed since the last upgrade, or since an
  * earlier request that did not succeed, and the new image has to have been
  * written after it.  This fails with SB_ERROR_NOT_ERASED if it clearly was
  * not, but it cannot tell if it was interrupted.  If power is lost at any
- * point before this succeeds, start again from sb_clean_up().  That can erase
- * the end of the new image, which then has to be written again.
+ * point before this succeeds, start again from sb_clean_up().
  *
  * If an upgrade is already under way, this fails with
  * SB_ERROR_UPGRADE_IN_PROGRESS.  It changes nothing in either case, or if it

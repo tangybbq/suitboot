@@ -22,9 +22,6 @@ struct Case {
     /// The pages of each image, as for [`Image::new`].
     old: String,
     new: String,
-    /// What the first page of the upgrade slot has before an install, which
-    /// the design does not control.
-    spare: char,
     /// The most that an image can have, in bytes.
     len: u32,
     image_seed: u64,
@@ -38,7 +35,6 @@ impl Case {
             direction,
             old: old.into(),
             new: new.into(),
-            spare: 'z',
             len: u32::MAX,
             image_seed: 1,
             redo: true,
@@ -61,12 +57,15 @@ impl Case {
         let padded = |pages: &str| format!("{pages:-<count$}");
         let whole_old = image(&padded(&self.old));
         let whole_new = image(&padded(&self.new));
-        let last_new = Image::new(config, self.image_seed, &padded(&self.new)[count - 1..]);
-        let last_len = self
-            .len
-            .saturating_sub((count as u32 - 1) * config.page_size());
-        let last_new = last_new.truncated(last_len).whole_pages();
-        let spare = Image::new(config, self.image_seed, &self.spare.to_string());
+        // Neither direction writes these. The first is a copy that has to be
+        // there already.
+        let page = |pages: &str, index: usize| {
+            let page = Image::new(config, self.image_seed, &padded(pages)[index..=index]);
+            let start = index as u32 * config.page_size();
+            page.truncated(self.len.saturating_sub(start)).whole_pages()
+        };
+        let last_old = page(&self.old, count - 1);
+        let first_new = page(&self.new, 0);
 
         let table = Table::new(&old.pages(count), &new.pages(count));
         let swap = TestSwap::new(self.direction, &table, &slots, config.page_size());
@@ -79,13 +78,13 @@ impl Case {
             move |machine| match direction {
                 Direction::Install => {
                     machine.load(primary, 0, &whole_old);
-                    machine.load(upgrade, 0, &spare);
-                    machine.load(upgrade, 1, &whole_new);
+                    machine.load(upgrade, 0, &whole_new);
+                    machine.load(upgrade, count as u32, &last_old);
                 }
                 Direction::Revert => {
                     machine.load(primary, 0, &whole_new);
-                    machine.load(upgrade, 0, &whole_old);
-                    machine.load(upgrade, count as u32, &last_new);
+                    machine.load(upgrade, 0, &first_new);
+                    machine.load(upgrade, 1, &whole_old);
                 }
             },
             move |machine| {
@@ -99,11 +98,11 @@ impl Case {
             move |machine| match direction {
                 Direction::Install => {
                     machine.check_image(primary, 0, &new)?;
-                    machine.check_image(upgrade, 0, &old)
+                    machine.check_image(upgrade, 1, &old)
                 }
                 Direction::Revert => {
                     machine.check_image(primary, 0, &old)?;
-                    machine.check_image(upgrade, 1, &new)
+                    machine.check_image(upgrade, 0, &new)
                 }
             },
         )
@@ -146,12 +145,7 @@ pub fn image_pairs(count: u32) -> Vec<(String, String)> {
 fn cases(count: u32) -> Vec<Case> {
     let mut cases = Vec::new();
     for (old, new) in image_pairs(count) {
-        for spare in ['a', 'z', '-'] {
-            let mut case = Case::new(Direction::Install, &old, &new);
-            case.spare = spare;
-            cases.push(case);
-        }
-        cases.push(Case::new(Direction::Revert, &old, &new));
+        cases.extend(DIRECTIONS.map(|direction| Case::new(direction, &old, &new)));
     }
     cases
 }
