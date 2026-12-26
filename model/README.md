@@ -8,6 +8,7 @@ fewest losses that cause a failure.
 ```
 python3 swap_model.py        # check everything, in a minute or two
 python3 swap_model.py -v     # also show a failing case for each failure
+python3 swap_model.py -o two # only the sections with this in the title
 ```
 
 It needs only the Python standard library. It exits with an error if a
@@ -19,15 +20,22 @@ not. For the second, only the paged encodings of the marks are modeled,
 with each mark overwritten in place. Encodings that were not chosen are
 only checked with `--all`.
 
+It also covers an encrypted upgrade slot, two images that are upgraded
+together, and upgrades that are never reverted. The code has none of these
+yet.
+
 This is a check on the design, not on any code. It is meant to inform the
 simulator, and any formal proof, and not to replace them. It does not
 cover:
 
 - the contents of the table and marks, or hash collisions
+- how writing the first copy or a table is resumed part way, as each is a
+  single write
 - images of different sizes
 - read errors from ECC
 - verification of the images
-- images of more than two pages, or three for the swap alone
+- images of more than two pages, or three for the swap alone, or one if two
+  images are upgraded together
 
 With the assumption, a power loss while erasing a sector with many marks in
 it tries only some combinations of which ones become unreadable.

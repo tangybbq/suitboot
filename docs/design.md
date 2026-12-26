@@ -44,8 +44,12 @@ This records what has been decided and what has not. Paths starting with
   See [security.md](security.md#limiting-the-damage).
 - **The new image goes at the start of the upgrade slot**, and is installed
   from the last page to the first. This differs from MCUboot's swap-offset,
-  where it starts at the second page. The application makes the first copy,
-  when it requests the upgrade. See [swap.md](swap.md#sequence).
+  where it starts at the second page. See [swap.md](swap.md#sequence).
+- **The bootloader prepares the swap**: it makes the first copy and writes
+  the hash table. The application only writes the new image and the marks.
+  It may not have the key for an encrypted slot, or be able to read a
+  secure image. The code does not do this yet. See
+  [swap.md](swap.md#preparing-the-swap).
 - **Rollback protection will use a security counter in trusted storage**,
   raised only once an image was confirmed. It comes later, and nothing
   before then may rule it out. See [security.md](security.md#downgrades).
@@ -85,9 +89,10 @@ This records what has been decided and what has not. Paths starting with
   assumption in
   [suit/design-embedded-suit.md](suit/design-embedded-suit.md) that
   MCUboot's trailer is unchanged does not apply here.
-- **The upgrade ID is the hash of the table**, so the application does not
-  supply one. The old table and marks are erased before each new upgrade,
-  so that an ID can be used again.
+- **Marks have no upgrade ID**, and mean the same in every upgrade. They
+  are erased before each new one. An ID that came from the table would need
+  the application to read it. The code still has one. See
+  [swap.md](swap.md#no-upgrade-id).
 - **The primary slot has no trailer**, on any kind of memory.
 - **The page hash is chosen at compile time**, starting with SHA-256, which
   is needed for images anyway.

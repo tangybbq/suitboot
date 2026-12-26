@@ -214,15 +214,21 @@ What is in flash, and the application's part:
 - [ ] **Refuse reserved bytes that are not zero**, in the table and the
       marks, in both languages. An older bootloader then never ignores
       something new.
-- [ ] **Decide** how to request a permanent upgrade. A flag in the table is
-      proposed.
+- [ ] **Decide** how to request a permanent upgrade. A flag in "requested",
+      which the bootloader copies to the table, is proposed and works in
+      the model.
 - [ ] **Decide** where the marks are if there are several images. One set
-      for all of them is proposed. Try it in the model, with two images
-      that depend on each other.
-- [ ] **Decide** who makes the first copy of a swap, given that an
-      application cannot encrypt it. Try encrypted pages in the model,
-      including pages that are the same in both images.
-- [ ] **Decide** the ID of the marks for a test boot without a swap.
+      for all of them is proposed, and works in the model. How a request
+      says which images it is for is still open.
+- [x] **Decide** who makes the first copy of a swap. The bootloader makes
+      it, and the table, so that the slot can be encrypted and the
+      application does not have to read the primary slot.
+- [ ] **Prepare the swap in the bootloader**, in Rust and then in C, as in
+      `docs/swap.md`. This removes the ID of the marks, and changes the
+      order of cleaning up. Writing the copy and the table on sectored
+      flash has to be resumed without an erase.
+- [ ] **Decide** how the number of pages is found, including when the
+      primary slot has no valid image.
 
 Interfaces:
 

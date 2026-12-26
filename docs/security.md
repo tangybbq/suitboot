@@ -46,9 +46,11 @@ At other times the primary slot holds a complete image, and it should not
 be possible to destroy it by writing to the upgrade slot. The table and the
 marks are in the upgrade slot, so they can be forged:
 
-- A forged table with "requested" asks for an install.
-- With "started" as well, it claims that an install is already under way.
-- With "testing", it claims that an unconfirmed image has to be reverted.
+- A forged "requested" asks for an install.
+- With a forged table and "started", it claims that an install is already
+  under way.
+- With "testing" instead, it claims that an unconfirmed image has to be
+  reverted.
 
 A forged "finished" can stop an upgrade, but not start one.
 

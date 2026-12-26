@@ -17,9 +17,10 @@ MCUboot does any of them. [../PLAN.md](../PLAN.md) has the work.
 A bootloader is often never updated after it ships. The application is. So
 what they have in common is what matters most:
 
-- the format of the table and the marks in the upgrade slot
-- the order in which the application does things, such as making the first
-  copy before it requests an upgrade
+- the format of the marks in the upgrade slot. The table is only used by
+  the bootloader, once it [prepares the swap
+  itself](swap.md#preparing-the-swap)
+- what the application does for an upgrade, and in which order
 - which images the bootloader accepts
 
 Everything else is internal, and can be changed as features are added. That
@@ -31,12 +32,14 @@ bytes that are written as zero and ignored when read. If one of them gets a
 meaning, an older bootloader would ignore that and do something else, such
 as reverting an upgrade that was meant to be permanent. A bootloader has to
 refuse a table with reserved bytes that are not zero, or every such change
-needs a new version. The marks have the same problem.
+needs a new version. The marks have the same problem, and it matters more
+there, as the application writes some of them.
 
 ## What does not fit yet
 
-None of the answers below are decided. "Proposed" is a suggestion that has
-to be worked out, and tried in the model if it changes the swap.
+"Proposed" is a suggestion that has to be worked out, and is not decided.
+Those that change the swap were tried in the model, and are described in
+[swap.md](swap.md).
 
 ### Permanent upgrades
 
@@ -44,9 +47,9 @@ The application, or serial recovery, asks for an upgrade that is never
 reverted. The marks cannot say this. "Confirmed" cannot be written early,
 as it means that there is nothing left to install.
 
-**Proposed:** a flag in the header of the table. The hash of the table
-covers it, so no new mark is needed. After the install, the bootloader
-writes "finished" instead of "testing".
+**Proposed:** a flag in "requested", which the bootloader copies to the
+table. After the install, it writes "finished" instead of "testing". See
+[swap.md](swap.md#permanent-upgrades).
 
 ### Several images
 
@@ -59,10 +62,14 @@ installed, confirmed and reverted together, whenever power is lost. If each
 pair has marks of its own, some can say "confirmed" and others not.
 
 **Proposed:** one set of marks for the whole upgrade, always in the same
-slot, and a table for each image. The ID that the marks use would cover all
-of the tables. Each swap still finds its own progress from its hashes, so
-there is only one decision to record. Images that are independent could
-still be upgraded one at a time.
+slot, and a table for each image. Each swap still finds its own progress
+from its hashes, so there is only one decision to record. Images that are
+independent could still be upgraded one at a time. See
+[swap.md](swap.md#several-images).
+
+An application may not be able to read every image, such as a non-secure
+one that upgrades a secure one. So the bootloader has to do everything that
+reads the primary slot.
 
 Also needed:
 
@@ -77,30 +84,17 @@ Also needed:
 
 Only the upgrade slot is encrypted, so each page has two forms. The device
 has a key that unwraps the key of each image. The application may have
-neither.
+neither, so only the bootloader can do what needs both forms:
 
-- **The table can stay as it is.** The application can hash the new image
-  as it was delivered, which is encrypted, and the old one as it runs,
-  which is not. The bootloader has the keys, so it can convert what it
-  reads to the form that was hashed.
-- **The application cannot make the first copy.** It copies the last page
-  of the old image to the upgrade slot, and that would be in the clear.
-  Moving the new image to the start of the slot is what gave this step to
-  the application. The bootloader would have to do it instead, after
-  "requested", and recover if that is interrupted.
-- **Pages that do not change can no longer be found from the table.** A
-  page that is the same in both images has two different hashes, as one is
-  of the encrypted form. The copy to the primary slot is then not left out,
-  and looks complete before it has started. As recovery only repeats the
-  last copy that looks complete, it could miss the one before that, which
-  was really interrupted. The bootloader may be able to notice by
-  decrypting the source, which is still there at that point.
+- **It makes the first copy of a swap.** The application would leave the
+  last page of the old image in the clear.
+- **It makes the table.** Only the bootloader can see which pages are the
+  same in both images. Recovery would not be safe without knowing that.
 - **The old image needs a wrapped key too**, or it cannot be encrypted as
   it moves. The first image on a device has to be signed with that in mind.
 
-Both the first copy and the unchanged pages have to be tried in the model
-before this is decided. Until then, what the application does for a request
-may still have to change.
+[swap.md](swap.md#encrypted-upgrade-slot) has the rules, and the model
+shows that they work.
 
 Also:
 
@@ -142,9 +136,8 @@ What stands in the way:
 - **Choosing the newer of two slots needs the version**, which is not
   authenticated until image-match. A wrong choice does no harm if the image
   that was chosen then has to match.
-- **A test boot without a swap has no table**, so the marks need another
-  ID, and each slot needs marks of its own. The digest of the image could
-  be the ID. The code for the marks takes any ID.
+- **Each slot needs marks of its own** for a test boot without a swap. The
+  marks no longer depend on a table, so that is possible.
 - **RAM can be given as a device that needs no erase.** The place to start
   is then a device and an offset, as it is now. The load address in the
   header is not authenticated before the copy, so the copy must be limited
@@ -168,6 +161,7 @@ a request then, as there is no application.
 **Proposed:** the bootloader makes the request itself, and marks it as
 permanent. This uses the application's operations, so it needs no new
 recovery. It is only allowed if nothing in the primary slot authenticates.
+The number of pages then comes from the new image alone.
 
 ### What the platform provides
 
@@ -316,7 +310,7 @@ interface has no way to say that.
 | Starting the image: caches, interrupts, vectors, clearing RAM | Outside | Part of each port. |
 | Benchmarks | Outside | |
 | Signing images | Done | imgtool works, without `--pad`, `--test` or `--confirm`. Those write MCUboot's trailer, which is ignored. |
-| Preparing an upgrade slot in the factory | Planned | A tool on the host would have to write the table and marks, and needs the old image. Not needed for an empty primary slot. |
+| Preparing an upgrade slot in the factory | Planned | A tool on the host would only have to write "requested" after the image. |
 
 MCUboot has ports for Zephyr, Mynewt, NuttX, RIOT, Mbed, ThreadX, and parts
 from Espressif and Infineon. Zephyr is the first one here, along with Rust

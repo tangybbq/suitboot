@@ -73,6 +73,10 @@ class Config:
     # reverted, a reverted one comes back, or a request is ignored.
     # Otherwise, only fail if there is nothing valid to boot.
     outcomes: bool = True
+    # Pages in the upgrade slot are encrypted, each image with its own key.
+    encrypted: bool = False
+    # The upgrade is not tested, and cannot be reverted.
+    permanent: bool = False
     # Rules left out, to show that they are needed.
     without: frozenset = field(default_factory=frozenset)
 
@@ -174,6 +178,15 @@ class Boot:
                          loc: Cell(old | {value, BAD}, True)})
         self.set(loc, firm(value))
 
+    def repeat(self, loc, value):
+        """Write to a cell again that may have been written before.
+
+        Flash may only allow this once, so as in write(), a repeat is not
+        interrupted.
+        """
+        if self.cells[loc] != firm(value):
+            self.write(loc, value)
+
     def write(self, loc, value, continued=False):
         """Write to a cell that is blank, or repeat an interrupted write.
 
@@ -237,62 +250,91 @@ def explore(cfg, cells, boot, choices, outcome=None, max_losses=None):
 # The swap
 
 class Swap:
-    def __init__(self, cfg, old, new):
+    """The swap of one pair of slots.
+
+    The bootloader knows what a page of either image looks like in each slot.
+    In the upgrade slot that depends on the image and the page as well, if it
+    is encrypted.  An encrypted page is never blank.
+    """
+
+    def __init__(self, cfg, old, new, pair=0):
         self.cfg, self.old, self.new = cfg, tuple(old), tuple(new)
         k = self.k = len(old)
-        self.P = [("P", i) for i in range(k)]
-        self.U = [("U", i) for i in range(k + 1)]
+        self.P = [(f"P{pair}", i) for i in range(k)]
+        self.U = [(f"U{pair}", i) for i in range(k + 1)]
         P, U = self.P, self.U
+        self.old_in_U = [self.in_U("old", i) for i in range(k)]
+        self.new_in_U = [self.in_U("new", i) for i in range(k)]
+        old_in_U, new_in_U = self.old_in_U, self.new_in_U
 
-        # Each operation is (source, destination, contents).  The new image
-        # is in U[0..k-1].  The application put old[k-1] in U[k], and neither
-        # direction writes U[0] or U[k].
+        # Each operation is (source, its contents, destination, contents).
+        # The new image is in U[0..k-1].  old[k-1] was copied to U[k] before
+        # this, and neither direction writes U[0] or U[k].
+        #
+        # An operation is left out if it would not change its destination.
+        # An application could not tell if the slots are encrypted.
+        def changes(before, after):
+            return before != after or "leave-out" in cfg.without
+
         self.install, self.revert = [], []
         for i in reversed(range(k)):
-            if i + 1 < k and new[i + 1] != old[i]:
-                self.install.append((P[i], U[i + 1], old[i]))
-            if old[i] != new[i]:
-                self.install.append((U[i], P[i], new[i]))
+            if i + 1 < k and changes(new_in_U[i + 1], old_in_U[i]):
+                self.install.append((P[i], old[i], U[i + 1], old_in_U[i]))
+            if changes(old[i], new[i]):
+                self.install.append((U[i], new_in_U[i], P[i], new[i]))
         for i in range(k):
-            if i > 0 and old[i - 1] != new[i]:
-                self.revert.append((P[i], U[i], new[i]))
-            if old[i] != new[i]:
-                self.revert.append((U[i + 1], P[i], old[i]))
+            if i > 0 and changes(old_in_U[i - 1], new_in_U[i]):
+                self.revert.append((P[i], new[i], U[i], new_in_U[i]))
+            if changes(old[i], new[i]):
+                self.revert.append((U[i + 1], old_in_U[i], P[i], old[i]))
 
-        for _, dest, _ in self.install + self.revert:
+        for _, _, dest, _ in self.install + self.revert:
             assert dest not in (U[0], U[k])
 
         self.before = {
-            "install": {**dict(zip(P, old)), **dict(zip(U, new))},
-            "revert": {**dict(zip(P, new)), **dict(zip(U[1:], old))},
+            "install": {**dict(zip(P, old)), **dict(zip(U, new_in_U))},
+            "revert": {**dict(zip(P, new)), **dict(zip(U[1:], old_in_U))},
         }
+
+    def in_U(self, image, page):
+        """How a page of an image reads in the upgrade slot."""
+        contents = getattr(self, image)[page]
+        if not self.cfg.encrypted:
+            return contents
+        return f"{image}{page}({contents})"
 
     def flash(self, direction):
         """Contents at the start of an install or a revert."""
+        pages = dict(self.before[direction])
         if direction == "install":
-            pages = {**self.before["install"], self.U[self.k]: self.old[-1]}
+            pages[self.U[self.k]] = self.old_in_U[-1]
         else:
-            pages = {**self.before["revert"], self.U[0]: self.new[0]}
+            pages[self.U[0]] = self.new_in_U[0]
         return {a: firm(v) for a, v in pages.items()}
+
+    def is_untouched(self, boot):
+        """Whether an install has not visibly changed anything yet."""
+        return not self.install or boot.read(self.install[0][2]) \
+            == self.before["install"][self.install[0][2]]
 
     def run(self, boot, direction):
         """Start, or resume, from what the hashes show."""
         ops = getattr(self, direction)
         done = 0
-        while done < len(ops) and boot.read(ops[done][1]) == ops[done][2]:
+        while done < len(ops) and boot.read(ops[done][2]) == ops[done][3]:
             done += 1
         if done and "redo" not in self.cfg.without:
             if "next-destination" in self.cfg.without:
-                source, _, contents = ops[done - 1]
+                source, contents, _, _ = ops[done - 1]
                 redo = boot.read(source) == contents
             else:
-                following = ops[done][1] if done < len(ops) else None
+                following = ops[done][2] if done < len(ops) else None
                 redo = (following is None or boot.read(following)
                         == self.before[direction].get(following))
             if redo:
                 done -= 1
-        for source, dest, contents in ops[done:]:
-            if boot.read(source) != contents:
+        for source, needed, dest, contents in ops[done:]:
+            if boot.read(source) != needed:
                 raise Failure(f"source {source} lost")
             boot.replace([dest], dest, contents)
 
@@ -303,7 +345,7 @@ def check_swap(cfg, old, new, direction):
 
     def boot(run, _):
         swap.run(run, direction)
-        for _, dest, contents in getattr(swap, direction):
+        for _, _, dest, contents in getattr(swap, direction):
             if run.cells[dest] != firm(contents):
                 raise Failure(f"{dest} left suspect")
         run.cut(0)
@@ -319,17 +361,23 @@ UPGRADES = 2
 
 
 class Upgrade:
-    """The bootloader and the application, with their state marks."""
+    """The bootloader and the application, with their state marks.
 
-    def __init__(self, cfg, old, new):
+    `pairs` has the old and new image of each pair of slots.  They are
+    upgraded together.  There is one set of marks, which is in the first
+    upgrade slot, and a table in each.
+    """
+
+    def __init__(self, cfg, pairs):
         self.cfg = cfg
-        self.swap = swap = Swap(cfg, old, new)
-        self.table = ("table", 0)
+        self.swaps = [Swap(cfg, old, new, i)
+                      for i, (old, new) in enumerate(pairs)]
+        self.first = self.swaps[0].U[0]
+        self.tables = [("table", i) for i in range(len(pairs))]
         self.count = ("upgrades", 0)    # bookkeeping, not real flash
         if cfg.encoding == "sectored":
             self.where = {m: [(m, i) for i in range(cfg.units)]
                           for m in MARKS}
-            self.beside_table = [a for m in MARKS for a in self.where[m]]
         elif cfg.encoding == "grouped":
             a, b = [("mark", 0)], [("mark", 1)]
             self.where = {"started": a, "testing": a, "confirmed": a,
@@ -344,39 +392,28 @@ class Upgrade:
                           "finished": [("finished", 0)]}
 
     def flash(self):
-        cells = self.swap.flash("install")
-        cells[self.swap.U[-1]] = firm("z")
-        cells[self.table] = firm(BLANK)
-        cells[self.count] = firm(0)
+        cells = {self.count: firm(0)}
+        for swap, table in zip(self.swaps, self.tables):
+            cells.update(swap.flash("install"))
+            cells[swap.U[-1]] = firm("z")
+            cells[table] = firm(BLANK)
         for places in self.where.values():
             cells.update({a: firm(BLANK) for a in places})
         return cells
 
-    # Marks
-
-    def id(self, run):
-        """The ID of the current upgrade, or None without a valid table."""
-        value = run.read(self.table)
-        return value[1] if isinstance(value, tuple) else None
-
-    def value(self, mark, id_):
-        # Values are compared as strings so that states can be sorted.
-        return f"{mark}:{id_}"
+    # Marks.  They mean the same in every upgrade, so old ones always count.
 
     def has(self, run, mark):
-        want = self.value(mark, self.id(run))
-        return any(run.read(a) == want for a in self.where[mark])
+        return any(run.read(a) == mark for a in self.where[mark])
 
     def mark(self, run, mark):
         if mark in self.cfg.without:
             return
-        value = self.value(mark, self.id(run))
-        places = self.where[mark]
-        for a in places:
+        for a in self.where[mark]:
             if not self.cfg.sectored:
-                run.replace([a], a, value)
-            elif run.read(a) != value:
-                run.write(a, value)
+                run.replace([a], a, mark)
+            elif run.read(a) != mark:
+                run.write(a, mark)
         if not self.has(run, mark):
             raise Failure(f"could not record {mark}")
 
@@ -390,8 +427,18 @@ class Upgrade:
         # Cleaning up sectored flash erases "finished" along with the table,
         # so it first records the same thing in U[0], which is free by then.
         return self.has(run, "finished") or (
-            self.cfg.sectored and run.read(self.swap.U[0])
-            == self.value("closed", self.id(run)))
+            self.cfg.sectored and run.read(self.first) == "closed")
+
+    def has_tables(self, run):
+        return all(str(run.read(a)).startswith("table") for a in self.tables)
+
+    def is_new(self, run):
+        return all(run.read(a) == v for swap in self.swaps
+                   for a, v in zip(swap.P, swap.new))
+
+    def is_old(self, run):
+        return all(run.read(a) == v for swap in self.swaps
+                   for a, v in zip(swap.P, swap.old))
 
     def wrong(self, reason):
         if self.cfg.outcomes:
@@ -407,25 +454,25 @@ class Upgrade:
 
     def bootloader(self, run):
         has = lambda mark: self.has(run, mark)
-        if self.id(run) is None:
-            return
         if self.closed(run):
-            if self.cfg.sectored and has("finished") and run.read(
-                    self.swap.U[0]) != self.value("closed", self.id(run)):
+            if self.cfg.sectored and has("finished") \
+                    and run.read(self.first) != "closed":
                 self.complete(run, "finished")
             if run.outcome == "started":
                 # Power was lost after this was recorded.
-                old = all(run.read(a) == v
-                          for a, v in zip(self.swap.P, self.swap.old))
-                run.outcome = "reverted" if old else "confirmed"
+                was_reverted = self.is_old(run) and not self.cfg.permanent
+                run.outcome = "reverted" if was_reverted else "confirmed"
             return
         if has("revert") or (has("testing") and not has("confirmed")):
+            if not self.has_tables(run):
+                raise Failure("no table for a revert")
             if run.outcome == "confirmed":
                 self.wrong("a confirmed image was reverted")
             if run.outcome == "requested":
                 self.wrong("an image was reverted without being tried")
             self.mark(run, "revert")
-            self.swap.run(run, "revert")
+            for swap in self.swaps:
+                swap.run(run, "revert")
             self.mark(run, "finished")
             run.outcome = "reverted"
         elif has("confirmed"):
@@ -435,92 +482,164 @@ class Upgrade:
             self.mark(run, "finished")
             run.outcome = "confirmed"
         elif has("started") or has("requested"):
-            if run.outcome in ("confirmed", "reverted"):
+            # A permanent install may be resumed after it completed, as
+            # nothing else shows that it had.  start_image() checks the result.
+            if run.outcome == "reverted" or (
+                    run.outcome == "confirmed" and not self.cfg.permanent):
                 self.wrong(f"a {run.outcome} upgrade was started again")
-            run.outcome = "started"
+            if not has("started") and self.is_unprepared(run):
+                self.prepare(run)
+            if not self.has_tables(run):
+                raise Failure("no table for an install")
+            if not self.cfg.sectored and not has("requested") \
+                    and "request-again" not in self.cfg.without:
+                # "Finished" was to replace it.  "Started" is all that is
+                # left, so do not put it at risk yet.
+                self.mark(run, "requested")
             self.mark(run, "started")
-            self.swap.run(run, "install")
-            self.mark(run, "testing")
+            if run.outcome != "confirmed":
+                run.outcome = "started"
+            for swap in self.swaps:
+                swap.run(run, "install")
+            if self.cfg.permanent:
+                self.mark(run, "finished")
+                run.outcome = "confirmed"
+            else:
+                self.mark(run, "testing")
+
+    def is_unprepared(self, run):
+        """Whether to prepare a swap, given that "started" is not there.
+
+        It may only have been lost, if another mark was to replace it.  The
+        pages may then have been swapped, and the tables must be left alone.
+        """
+        if "look-first" in self.cfg.without:
+            return True
+        return not self.has_tables(run) or all(
+            swap.is_untouched(run) for swap in self.swaps)
+
+    def prepare(self, run):
+        """Make the first copy and write the table, for each pair.
+
+        This needs both images as they were, so it can be repeated until
+        "started" is written.  Something that is not blank shows that what
+        comes before it is complete.  That only works for what cleaning up
+        erased, which does not include the copies unless they share a sector
+        with the table.
+        """
+        steps = [(swap.U[-1], swap.P[-1], swap.old_in_U[-1])
+                 for swap in self.swaps]
+        if "copy-last" in self.cfg.without:
+            steps = []
+        copies = [step[0] for step in steps]
+        steps += [(table, None, None) for table in self.tables]
+        order = [step[0] for step in steps] + self.where["started"]
+        for n, (loc, source, contents) in enumerate(steps):
+            later = [a for a in order[n + 1:]
+                     if self.cfg.sectored or a not in copies
+                     or "stale-copies" in self.cfg.without]
+            if any(run.read(a) != BLANK for a in later):
+                continue
+            if source is None:
+                swap = self.swaps[loc[1]]
+                for a, v in swap.before["install"].items():
+                    if run.read(a) != v:
+                        raise Failure("made a table from the wrong pages")
+                contents = "table"
+            elif run.read(source) != self.swaps[int(loc[0][1:])].old[-1]:
+                raise Failure("copied the wrong last page")
+            if self.cfg.sectored:
+                # It shares a sector with "requested", so this cannot erase.
+                if contents != BLANK:
+                    run.repeat(loc, contents)
+            else:
+                run.replace([loc], loc, contents)
 
     def start_image(self, run):
-        swap = self.swap
-        if any(run.cells[a].suspect for a in swap.P):
+        if any(run.cells[a].suspect for swap in self.swaps for a in swap.P):
             raise Failure("booted a suspect page")
-        image = tuple(run.read(a) for a in swap.P)
-        if image not in (swap.old, swap.new):
+        old, new = self.is_old(run), self.is_new(run)
+        if not old and not new:
             raise Failure("booted a broken image")
-        if swap.old == swap.new:
+        if old and new:
             return
-        if run.outcome == "reverted" and image == swap.new:
+        if run.outcome == "reverted" and new:
             self.wrong("a reverted image came back")
-        if run.outcome == "requested" and image == swap.old:
+        if run.outcome in ("requested", "confirmed") and old:
             self.wrong("a request was ignored")
 
     def application(self, run, choice):
-        last = self.swap.U[-1]
-        id_ = self.id(run)
-        table = id_ is not None
-        closed = table and self.closed(run)
-        if choice == "confirm" and table and not closed \
+        # This never reads a table, as it may not be able to use one.
+        if choice == "confirm" and not self.closed(run) \
                 and self.has(run, "testing"):
             self.mark(run, "confirmed")
             run.outcome = "confirmed"
             self.mark(run, "finished")
-        elif choice == "clean up" and closed:
+        elif choice == "clean up" and self.closed(run):
             self.clean_up(run)
         elif choice == "request" and run.outcome in (None, "reverted"):
-            if table and not closed and any(
+            if not self.closed(run) and any(
                     self.has(run, m) for m in MARKS):
                 return
             again = run.outcome == "reverted" or not run.read(self.count)
             if again and run.read(self.count) == UPGRADES:
                 return
             # This is also needed if an earlier request was interrupted.
-            # Without "requested", there is no evidence that the table is
-            # complete, even if it is valid.
             self.clean_up(run)
             if again:
                 run.cells[self.count] = firm(run.read(self.count) + 1)
             run.outcome = None
-            # The download, which starts at U[0], and then the last page of
-            # the old image.  The bootloader cannot write that one, as it may
-            # share a sector with the table and the marks.
-            for a, value in zip(self.swap.U, self.swap.new):
-                run.replace([a], a, value)
-            if "copy-last" not in self.cfg.without:
-                old = run.read(self.swap.P[-1])
-                if not self.cfg.sectored:
-                    run.replace([last], last, old)
-                elif old != BLANK:
-                    run.write(last, old)
-            # The ID is a hash of the table.  Every upgrade here has the same
-            # images, so it is also the same.
-            run.write(self.table, ("table", 0))
+            for swap in self.swaps:
+                for a, value in zip(swap.U, swap.new_in_U):
+                    run.replace([a], a, value)
             self.mark(run, "requested")
             run.outcome = "requested"
 
     def clean_up(self, run):
-        """Erase the table, and then the marks, so that the ID can be used
-        again.  "Closed" stays until the next download replaces it."""
-        first, last = self.swap.U[0], self.swap.U[-1]
-        marks = list(dict.fromkeys(a for m in MARKS for a in self.where[m]))
-        id_ = self.id(run)
+        """Remove the marks, so that they do not count in the next upgrade.
+        "Closed" stays until the next download replaces it."""
         if self.cfg.sectored:
             # The bootloader wrote every unit of "finished".  If any is
             # gone, its erase had started, which shows that "closed" is
             # complete.  Do not put it at risk.
-            if id_ is not None and "closed" not in self.cfg.without and all(
-                    run.read(a) == self.value("finished", id_)
-                    for a in self.where["finished"]):
-                run.replace([first], first, self.value("closed", id_))
-            run.erase([last, self.table] + marks)
-            # The next download replaces "closed".
+            if "closed" not in self.cfg.without \
+                    and str(run.read(self.tables[0])).startswith("table") \
+                    and all(run.read(a) == "finished"
+                            for a in self.where["finished"]):
+                run.replace([self.first], self.first, "closed")
+            # The slot with the marks is the first, as "requested" may have
+            # been interrupted, and could still count later.
+            slots = list(zip(self.swaps, self.tables))
+            if "marks-first" in self.cfg.without:
+                slots.reverse()
+            for swap, table in slots:
+                marks = [a for m in MARKS for a in self.where[m]]
+                run.erase([swap.U[-1], table]
+                          + (marks if table == self.tables[0] else []))
             return
+        finished = self.where["finished"][0]
+        others = [a for a in dict.fromkeys(a for m in MARKS
+                                           for a in self.where[m])
+                  if a != finished]
+        if self.closed(run):
+            # "Finished" has to outlast every other mark.  It may have been
+            # interrupted, and later read as "requested" again.  Until it is
+            # rewritten, the others still show that the upgrade is over.
+            if "finish-again" not in self.cfg.without:
+                self.mark(run, "finished")
+            order = others + self.tables + [finished]
+            if "finished-last" in self.cfg.without:
+                order.reverse()
         else:
-            self.wipe(run, self.table)
-        if "erase-marks" not in self.cfg.without:
-            for a in marks:
-                self.wipe(run, a)
+            # An interrupted "requested" could still count later, so it has
+            # to go before anything that it needs.
+            order = [finished] + others + self.tables
+            if "marks-first" in self.cfg.without:
+                order = others + self.tables + [finished]
+        if "erase-marks" in self.cfg.without:
+            order = self.tables
+        for a in order:
+            self.wipe(run, a)
 
     def wipe(self, run, address):
         """Erase a page that has to stop being valid."""
@@ -531,8 +650,8 @@ class Upgrade:
             run.erase([address])
 
 
-def check_upgrade(cfg, old, new, max_losses):
-    upgrade = Upgrade(cfg, old, new)
+def check_upgrade(cfg, pairs, max_losses):
+    upgrade = Upgrade(cfg, pairs)
     return explore(cfg, upgrade.flash(), upgrade.boot,
                    ["nothing", "request", "confirm", "clean up"],
                    max_losses=max_losses)
@@ -572,21 +691,22 @@ class Check:
     fails: object = None
     swap_only: bool = False
     pages: tuple = (1, 2)
+    pairs: int = 1
 
     def cases(self):
         for k in self.pages:
-            for old, new in patterns(k):
-                if self.swap_only:
+            if self.swap_only:
+                for old, new in patterns(k):
                     for direction in ("install", "revert"):
                         yield check_swap, (self.cfg, old, new, direction)
-                else:
-                    yield check_upgrade, (self.cfg, old, new, self.limit)
+            else:
+                for pairs in itertools.product(patterns(k),
+                                               repeat=self.pairs):
+                    yield check_upgrade, (self.cfg, pairs, self.limit)
 
 
-def without(*rules, encoding="grouped", assume=False, outcomes=True,
-            no_erase=False):
-    return Config(encoding, assume, outcomes=outcomes, no_erase=no_erase,
-                  without=frozenset(rules))
+def without(*rules, encoding="grouped", assume=False, **options):
+    return Config(encoding, assume, without=frozenset(rules), **options)
 
 
 def held(encoding, units=2, outcomes=False, no_erase=False):
@@ -616,7 +736,49 @@ SECTIONS = {
         Check("sectored, 2 pages", held("sectored", outcomes=True), 2,
               pages=(2,)),
     ],
+    "Encrypted upgrade slot, any wrong result": [
+        Check("swap, no assumption", Config(encrypted=True), None, 2, True,
+              (1, 2, 3)),
+        Check("swap, assumption", Config(assume=True, encrypted=True), None,
+              None, True, (1, 2, 3)),
+        Check("grouped", Config(encrypted=True), 2, 2),
+        Check("grouped, assumption", Config(assume=True, encrypted=True),
+              None),
+        Check("grouped, no erase", Config(no_erase=True, encrypted=True), 1),
+        Check("sectored", Config("sectored", encrypted=True), 1),
+    ],
+    "Two images in one upgrade, 1 page each, any wrong result": [
+        Check("grouped", Config(), 1, pages=(1,), pairs=2),
+        Check("grouped, assumption", Config(assume=True), None, pages=(1,),
+              pairs=2),
+        Check("grouped, no erase", Config(no_erase=True), 1, pages=(1,),
+              pairs=2),
+        Check("sectored", Config("sectored"), 1, pages=(1,), pairs=2),
+    ],
+    "Permanent upgrade, any wrong result": [
+        Check("grouped", Config(permanent=True), 1),
+        Check("grouped, assumption", Config(assume=True, permanent=True),
+              None),
+        Check("grouped, no erase", Config(no_erase=True, permanent=True), 1),
+        Check("sectored", Config("sectored", permanent=True), 1),
+    ],
     "Controls: a rule left out, which should fail sooner": [
+        Check("encrypted: unchanged pages not left out",
+              without("leave-out", encrypted=True), 1, 1, True),
+        Check("table made again without looking first",
+              without("look-first"), 1, 1),
+        Check("no erase: finished not written again",
+              without("finish-again", no_erase=True), 1, 1),
+        Check('"finished" erased first', without("finished-last"), 0, 0),
+        Check("two images: old copies taken as evidence",
+              without("stale-copies"), 0, 0, pages=(1,), pairs=2),
+        Check("two images: tables erased before marks",
+              without("marks-first"), 1, 1, pages=(1,), pairs=2),
+        Check("the same, sectored",
+              without("marks-first", encoding="sectored"), 1, 1,
+              pages=(1,), pairs=2),
+        Check('permanent: "requested" not put back',
+              without("request-again", assume=True, permanent=True), 3, 3),
         Check("swap: no redo", without("redo"), 1, 1, True),
         Check("swap: no redo, no erase", without("redo", no_erase=True), 1,
               1, True),
@@ -655,7 +817,7 @@ REJECTED = {
         Check("alternating", Config("alternating"), 2, 2),
     ],
     "Not chosen, assumption, nothing valid to boot": [
-        Check("write-once", held("write-once"), None),
+        Check("write-once", held("write-once"), 3, 3),
         Check("alternating", held("alternating"), 3, 3),
     ],
     "Not chosen, assumption, any wrong result": [
@@ -684,9 +846,13 @@ def main():
                         help="show a failing case for each check that fails")
     parser.add_argument("-a", "--all", action="store_true",
                         help="also check the encodings that were not chosen")
+    parser.add_argument("-o", "--only", default="", metavar="TEXT",
+                        help="only the sections with this in the title")
     options = parser.parse_args()
 
     sections = {**SECTIONS, **(REJECTED if options.all else {})}
+    sections = {title: section for title, section in sections.items()
+                if options.only.lower() in title.lower()}
     checks = [c for section in sections.values() for c in section]
     jobs = [(i, f, a) for i, c in enumerate(checks) for f, a in c.cases()]
     # Start the longest first, so that they do not run alone at the end.
@@ -716,8 +882,10 @@ def main():
                   f"{'' if fails == check.fails else '   UNEXPECTED'}")
             if options.verbose and fails is not None:
                 _, reason, args = worst
-                print(f"      {''.join(args[1])} -> {''.join(args[2])}: "
-                      f"{reason}")
+                pairs = [args[1:3]] if check.swap_only else args[1]
+                images = ", ".join(f"{''.join(old)} -> {''.join(new)}"
+                                   for old, new in pairs)
+                print(f"      {images}: {reason}")
             i += 1
     print(f"\n{len(jobs)} cases in {time.time() - begin:.0f} s, "
           f"{wrong} unexpected")

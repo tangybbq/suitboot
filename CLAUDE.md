@@ -17,7 +17,9 @@ only for tests. `PLAN.md` has the order of the work.
 - `docs/power-loss.md`: what recovery may assume about flash after a reset.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
-  state marks. Read together with `docs/power-loss.md`.
+  state marks. Read together with `docs/power-loss.md`. The swap is ahead
+  of the code here: the design has the bootloader make the first copy and
+  the hash table, and the code has the application do it.
 - `docs/security.md`: what must hold if the upgrade slot is tampered with.
   Read before working on anything that reads it, or that starts an image.
 - `docs/commands.md`: the loader runs SUIT commands for both image formats.

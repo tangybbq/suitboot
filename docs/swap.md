@@ -6,6 +6,11 @@ at the start of its slot. It is not final. The details depend on the exact
 requirements of the exchange algorithm, which are still being worked out.
 [Open questions](#open-questions) are at the end.
 
+**The code does not do all of this yet.** In both languages, the
+application still makes the first copy and writes the table, and the ID of
+the marks is the hash of the table. Encryption, several images and
+permanent upgrades are only in the model.
+
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).
 
@@ -67,8 +72,8 @@ is `P`, the upgrade slot is `U`, and `old` and `new` are the images.
 | `old` | `P[0..k-1]` | `U[1..k]` |
 | `new` | `U[0..k-1]` | `P[0..k-1]` |
 
-The upgrade slot needs one page more than the image. Before the upgrade
-starts, the application puts a copy of the last page of `old` there:
+The upgrade slot needs one page more than the image. Before the swap
+starts, the bootloader puts a copy of the last page of `old` there:
 
 ```
 U[k] = P[k-1]
@@ -98,11 +103,16 @@ Three properties matter below:
 - Neither direction writes `U[0]` or `U[k]`, so both always hold what they
   did at the start.
 
-The application makes the first copy because `U[k]` can share a sector with
-the table and the marks. The bootloader could not erase it there without
-losing them. The copy comes before "requested", which then also shows that
-it is complete. If the page is shared, it was erased by [cleaning
-up](#cleaning-up), and is only written.
+The bootloader makes this copy as part of [preparing the
+swap](#preparing-the-swap). An application may not be able to. If the
+upgrade slot is encrypted, it has no key to encrypt the page with. If there
+is a secure and a non-secure image, the one that is running cannot read the
+other.
+
+`U[k]` can share a sector with the table and the marks, where the
+bootloader must not erase it. It never has to. The new image ends before
+`U[k]`, so nothing is there until this copy, and [cleaning
+up](#cleaning-up) has left it blank.
 
 MCUboot's swap-offset puts the new image at the second page instead, and
 installs from the beginning to the end. The copies are the same, with the
@@ -122,38 +132,83 @@ header without the rest of its image.
 The table lists a hash of each page of both images. The hash function is
 chosen at compile time, and SHA-256 is the first one, cut to the length of
 an entry. The length is one constant, provisionally 8 bytes. The table's
-header says which function was used, as the application and the bootloader
-have to agree on it.
+header says which function was used.
 
 The table takes `2 * k * hash size` bytes. With 8-byte hashes that is one
 page in 32 for 512-byte pages, and one in 256 for 4 KB pages.
 
-The application builds the table and writes it at the end of the upgrade
-slot, which marks the upgrade as in progress. From then on, progress is
-recovered from the contents of the rest of flash.
+The bootloader builds the table and writes it at the end of the upgrade
+slot, when it [prepares the swap](#preparing-the-swap). From then on,
+progress is recovered from the contents of the rest of flash. The
+application does not read or write the table, so only the bootloader has to
+know its format.
 
 A concern was that a revert would erase the table while restoring the
 upgrade slot, and so would need a copy in the primary slot. It appears that
 it does not. The only page a table could share with the image is `U[k]`,
-which the bootloader never writes. One table, in the upgrade slot, then
+which neither direction writes. One table, in the upgrade slot, then
 serves both directions. The primary slot would be the worse place, as both
 directions write all of it.
 
 The table starts with a header: the version of its format, the hash
-function and the number of pages. A hash covers the header
-and every entry, and nothing in the table is used unless it matches. The
-version is there because the application writes the table and the
-bootloader reads it, and they may not be updated together.
+function and the number of pages. A hash covers the header and every entry,
+and nothing in the table is used unless it matches. The version is there
+because the bootloader itself may be replaced.
 
 A matching hash does not prove that the table was completely written. The
-"requested" mark does, since it is only written afterwards. If the
-application finds a table without that mark, it cleans up and writes the
-table again, even if its hash matches.
+"started" mark does, since it is only written afterwards.
 
 The table only guides recovery. It does not authenticate anything: the
 images are still verified through their own metadata, whichever image
 format is in use. The table and the marks can be forged by anyone who can
 write to the upgrade slot. See [security.md](security.md).
+
+## Preparing the swap
+
+The application writes the new image and then the "requested" mark, and
+nothing else. When the bootloader finds that mark without "started", it:
+
+1. authenticates the new image, and finds how many pages each image has
+2. makes the first copy, `U[k] = P[k-1]`
+3. hashes every page of both images, and writes the table
+4. writes "started", and begins the swap
+
+Both images are still as they were until the end of this, so if power is
+lost it can be done again, with exactly the same data. If the new image is
+refused, nothing has been written yet. What happens then is the same as for
+any other image that is refused (see
+[security.md](security.md#limiting-the-damage)).
+
+**Doing it again** depends on the flash. On paged flash, and on memory that
+needs no erase, each page is simply replaced. On sectored flash the copy
+and the table can share a sector with "requested", so they cannot be
+erased. There, everything is written in order, to space that was blank:
+
+- What was written last may have been interrupted, so it is written again,
+  with the same data. This is what the marks do as well (see
+  [power-loss.md](power-loss.md)).
+- What comes before that is complete, as a later write had started. It is
+  compared with what it should be, but not written again. Otherwise, every
+  reset at this point would use up some of the rewrites that the device
+  allows.
+- If anything there differs from what it should be, it did not come from
+  the bootloader, and the request is refused.
+
+This only counts for space that cleaning up has erased. On paged flash
+`U[k]` has a page of its own, which can have old data in it. That says
+nothing about the steps before it.
+
+**"Started" may only have been lost.** On paged flash, "testing" replaces
+it on the same page. If that is interrupted, "requested" is all that is
+left, although the pages have been swapped. Making the table again would
+then describe the wrong images. So if the table is valid, the bootloader
+first looks at the destination of the first operation. If that no longer
+has its old contents, the install had started. The table is left alone, and
+the install continues.
+
+**This costs little at boot.** Every page has to be read to make the table,
+but it then does not have to be compared with the table before the swap. A
+resumed swap still compares them.
 
 ## Operation list
 
@@ -209,13 +264,14 @@ that reason, recovering from a single loss does not rely on this
 assumption, beyond a page reading the same way twice within one boot. It is
 used to recover from further losses.
 
-Cleaning up needs it as well, for a loss before it and another during it.
-On sectored flash, the end of the upgrade can leave marks that were
-interrupted. On paged flash, "finished" can have been interrupted after a
-revert, and go bad once the table has started to be erased. If the table
-still reads as valid, the revert is then done again from it. So the
-bootloader has to treat the entries of the table as unstable too, and not
-only its hash.
+Cleaning up on sectored flash needs it as well, for a loss before it and
+another during it, as the end of the upgrade can leave marks that were
+interrupted.
+
+The table can also be found partly written, if preparing the swap was
+interrupted, or partly erased. Its hash may match on one boot and not on
+the next. So the bootloader has to treat its entries as unstable too, and
+not only its hash.
 
 ## Recovery
 
@@ -278,8 +334,8 @@ The marks are:
 
 | Mark | Written by | When | Needed because |
 |---|---|---|---|
-| requested | application | after the table | shows that the table is complete |
-| started | bootloader | before the first page changes | makes the request firm |
+| requested | application | after the new image | shows that the image is complete |
+| started | bootloader | after the first copy and the table | shows that those are complete, and that the images may be split |
 | testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
 | confirmed | application | once it is satisfied | decides against a revert |
 | revert | bootloader | before the first revert step | makes the decision firm |
@@ -297,14 +353,18 @@ only starts or resumes once the image that it leads to has been checked,
 and [security.md](security.md#limiting-the-damage) has what happens if that
 fails. The check comes before "started" or "revert" is written:
 
-1. There is no valid table, or "finished" or "closed" (see
-   [Cleaning up](#cleaning-up)) is present: boot the primary slot.
+1. "Finished" or "closed" (see [Cleaning up](#cleaning-up)) is present, or
+   there are no marks: boot the primary slot.
 2. "Revert" is present, or "testing" without "confirmed": write "revert",
    run or resume the revert, write "finished", and boot.
 3. "Confirmed" is present: write "finished", and boot.
-4. "Started" or "requested" is present: write "started", run or resume the
-   install, write "testing", and boot.
-5. Otherwise the request was not completed: boot the primary slot.
+4. "Started" or "requested" is present: [prepare the
+   swap](#preparing-the-swap) if it was not, write "started", run or resume
+   the install, write "testing", and boot.
+
+If a swap needs a table, and there is no valid one, the state did not come
+from losing power. The primary slot is then booted if it authenticates, and
+"finished" is written, as for any other state that is wrong.
 
 A mark found at boot may have been interrupted, and may later go bad. How
 each encoding deals with this is described below. On paged flash, "started"
@@ -315,22 +375,30 @@ The new image gets one test boot. A test boot that loses power before the
 new image runs is reverted. That cannot be avoided with a single attempt,
 because the mark has to come before the boot.
 
-### Upgrade ID
+### Permanent upgrades
 
-Each upgrade has an ID, which is the hash of its table. The hash in every
-mark covers the ID as well as the mark, so a mark counts only with its own
-table, and the ID does not have to be stored in it. The application does
-not have to provide anything, and the ID changes whenever either image
-does. "Finished", with the same ID, stops an upgrade from starting again
-after a revert, which leaves the new image and its table where an install
-expects them.
+An upgrade can be requested without a test boot. "Requested" says so, and
+the bootloader copies that to the table, since "requested" may be replaced
+before the upgrade ends. After the install it then writes "finished"
+instead of "testing".
 
-Installing the same image over the same old one, such as after a revert,
-gives the same ID again. Old marks would then count, and the request could
-be ignored, or the image reverted without being tried. So they are erased
-before a new table is written, by cleaning up first. The ID is then only an
-extra safeguard. The version of the image was considered, but versions are
-reused in practice, and it would tie the swap to an image format.
+On paged flash, "finished" replaces "requested". If that is interrupted,
+"started" is the only mark left. The bootloader has to write "requested"
+again before it writes "started" again, or it could lose both.
+
+### No upgrade ID
+
+The marks mean the same in every upgrade. Nothing ties them to one table or
+image, so old marks would count for a new upgrade. They are erased before
+each one, by [cleaning up](#cleaning-up), and a request is refused if any
+are still there.
+
+Each mark had an ID before, which was the hash of the table. "Requested"
+now comes before there is a table, and the application may not be able to
+read one. The ID was only an extra safeguard, as installing the same image
+again gave the same one. The version of the image was considered instead,
+but versions are reused in practice, and it would tie the swap to an image
+format.
 
 ### Cleaning up
 
@@ -339,21 +407,29 @@ and may do so as soon as an upgrade has finished. This is refused while an
 upgrade is under way. It is also how to start again after a request that
 was not completed.
 
-The marks must not be lost while the table can still be read, or the
-upgrade could start again, or be reverted. The table must be gone before
-"closed" is. So the order matters:
+Marks that are left must never give a wrong answer while others are being
+erased. The order depends on whether an upgrade has finished:
 
-- **Paged flash:** erase the table, then each page of marks.
-- **Memory that needs no erase:** the same, but overwrite them, as an erase
-  does nothing.
+- **After an upgrade, on paged flash or memory that needs no erase:** write
+  "finished" again, then erase the page with "started", "testing" and
+  "confirmed", then the table, and the page with "finished" last. The first
+  step matters. "Finished" may have been interrupted, and could later read
+  as the "requested" that it replaced. Until it is written again, the other
+  marks show that the upgrade is over.
+- **After a request that was not completed:** erase the page with
+  "requested" first, and then the rest. It may have been interrupted, and
+  only look as if it is not there. If it counted again later, some of what
+  it needs could be gone.
+- **Memory that needs no erase** is overwritten, as an erase does nothing.
 - **Sectored flash:** the table and the marks are in the same sector, and
   an interrupted erase could leave any of them readable. So first replace
-  `U[0]` with a "closed" mark that has the upgrade's ID. That page is not
-  needed once the upgrade has finished. Then erase the sector with the
-  table. "Closed" means the same as "finished". It stays until the next
-  image is written over it. If the table and the marks take several
-  sectors, these can be erased in any order, since "closed" is complete
-  before the first of them. The model only covers one sector.
+  `U[0]` with a "closed" mark. That page is not needed once the upgrade has
+  finished. Then erase the sector with the marks. "Closed" means the same
+  as "finished", and nothing else counts while it is there. It stays until
+  the next image is written over it. If the table and the marks take
+  several sectors, the ones with marks are erased first. After an upgrade
+  the order does not matter, since "closed" is complete before the first of
+  them. The model only covers one sector.
 
 If power is lost before the request is complete, the application cannot
 tell whether an erase had finished, so it cleans up again. The new image
@@ -361,15 +437,15 @@ that it wrote is not affected, since an upgrade that was never requested
 does not need "closed". After an upgrade that finished, "closed" replaces
 the first page of what is in the slot.
 
-If this is interrupted, "closed" is only written again if every unit of
-"finished" is still valid. If one is not, the erase had started, which
-shows that "closed" is complete.
+If this is interrupted, "closed" is only written again if the table and
+every unit of "finished" are still valid. If one is not, the erase had
+started, which shows that "closed" is complete.
 
 ### Paged encoding
 
 Two pages at the end of the upgrade slot hold the marks. Each contains one
-mark at a time, with its state, and a hash that covers the whole page and
-the ID. The hash table has pages of its own, and the primary slot has no
+mark at a time, with its state, and a hash that covers the whole page. The
+hash table has pages of its own, and the primary slot has no
 trailer.
 
 | Page | Marks |
@@ -381,9 +457,11 @@ Writing a mark replaces the one before it on that page. If that is
 interrupted, both are lost, but what is left on the other page always leads
 to something that is safe to repeat:
 
-- **"Started", "testing" or "confirmed" is lost.** "Requested" is still
-  there. The install is resumed, finds that there is nothing left to do,
-  and the image is tested again.
+- **"Started" is lost.** "Requested" is still there, and nothing has been
+  swapped. The swap is prepared again.
+- **"Testing" or "confirmed" is lost.** "Requested" is still there. The
+  install is resumed, finds that there is nothing left to do, and the image
+  is tested again.
 - **"Revert" is lost.** "Testing" is still there, so the revert is chosen
   again.
 - **"Finished" is lost after a revert.** This is the same, and the revert
@@ -432,7 +510,8 @@ new image is shorter than the old one, the page may not be part of it at
 all, and could still hold data from an earlier upgrade. The application has
 to erase it anyway. The request checks this before it writes anything, and
 fails if it is not blank. The simulator found this without any power loss:
-the request succeeded, and the install then failed.
+the request succeeded, and the install then failed. The bootloader has to
+check it as well, when it prepares the swap.
 
 Marks are written to blank units, without an erase:
 
@@ -449,6 +528,50 @@ Marks are written to blank units, without an erase:
 
 One unit for each mark would survive a single loss, but not two.
 
+## Encrypted upgrade slot
+
+If the upgrade slot is encrypted, each image has its own key, and a page
+looks different in each slot. The primary slot is not encrypted. The swap
+is the same, with these rules:
+
+- The bootloader knows how a page of either image should look in either
+  slot. It decrypts what it reads from the upgrade slot before it compares
+  it with the table, using the key of the image that should be there.
+- The operation `P[i] = U[i]` is left out if the page is the same in both
+  images, as before.
+- The operation `U[i+1] = P[i]` is never left out, as the same contents are
+  encrypted differently for each image.
+- An encrypted page always has to be written, even if its contents are
+  blank.
+
+Only the bootloader can apply the second rule. An application without the
+keys could not see that two pages are the same. The operation would then
+seem complete before it had been done, and the one before it, which was
+really interrupted, would not be done again. The model shows that this
+fails after a single loss.
+
+## Several images
+
+Images that depend on each other have to be installed, confirmed and
+reverted together. There is a pair of slots for each, and **one set of
+marks for all of them**, in the first upgrade slot. Each upgrade slot has a
+table for its own pair. There is then only one decision to record, and it
+cannot be different for two images.
+
+- Preparing makes the first copy for every image, then writes every table,
+  and then "started".
+- An install or a revert swaps one pair after the other. Each finds its own
+  progress from its hashes. A pair that was already done only repeats its
+  last operation.
+- Whether an install had started, if that mark was lost, is seen from the
+  first operation of any pair.
+- Cleaning up after a request that was not completed erases the marks
+  before any table.
+
+Still to be worked out are how a request says which images it is for, how
+an application can use marks in a slot that it cannot write, and how the
+dependencies are checked.
+
 ## What has been checked
 
 [../model](../model/README.md) explores every state that small images can
@@ -463,17 +586,31 @@ The swap alone, with the table and direction taken as given, survives:
 |---|---|
 | 1 loss | any number |
 
-The whole upgrade includes the marks, a confirm or a revert, cleaning up,
-and a second upgrade. A wrong result means that a confirmed image is
-reverted, a reverted one comes back, or a request is ignored, although a
-valid image still boots. Both upgrades have the same images, and so the
-same ID, which is the worst case. The number of losses survived is:
+The whole upgrade includes the request, preparing the swap, the marks, a
+confirm or a revert, cleaning up, and a second upgrade. A wrong result
+means that a confirmed image is reverted, a reverted one comes back, or a
+request is ignored, although a valid image still boots. Both upgrades have
+the same images, so nothing tells old marks from new ones. The number of
+losses survived is:
 
 | Encoding | Without: any failure | With: any failure |
 |---|---|---|
 | Paged, grouped as above | 1 | any number |
 | No erase, grouped | 1 | any number |
 | Sectored, 2 units per mark | at least 1 | 2 |
+
+These give the same results as far as they were tried. All were tried with
+one loss without the assumption, and none failed. With it, on paged flash:
+
+| Variation | Images | Survives |
+|---|---|---|
+| Encrypted upgrade slot | 1 or 2 pages | any number |
+| Two images upgraded together | 1 page each | any number |
+| Permanent upgrade | 1 or 2 pages | any number |
+
+More losses on sectored flash were not tried for these. The copy and the
+table are each a single write in the model, so it does not cover how a
+longer one is resumed. That is left to the simulator.
 
 For sectored flash, the last figure is from one-page images. With two
 pages, two losses were survived and more were not tried. The failure needs
@@ -492,7 +629,7 @@ survive more losses that all hit the same write.
 
 Two other paged encodings were considered: a page for every mark, which
 takes five, and three pages used in turn. Neither always gives the right
-result after two losses, and the second can fail to boot after three.
+result after two losses, and both can fail to boot after three.
 `swap_model.py --all` checks them.
 
 **Memory that needs no erase** gives the same results as paged flash, for
@@ -531,6 +668,10 @@ two and three.
 
 ### Sequencing and recovery
 
+- How to find the number of pages. The size of the new image comes from its
+  metadata. The old one may not have any that is valid, if the primary slot
+  is empty or damaged. Using every page of the slot would always work, but
+  takes longer.
 - When the two images differ in size, can the operations on pages beyond
   the smaller one be dropped?
 - What to do when flash matches no valid point in the sequence. The primary
@@ -539,7 +680,11 @@ two and three.
 ### State
 
 - How sectored marks work on parts with ECC, where repeating a write may
-  behave differently.
+  behave differently. The first copy and the table now depend on this too.
+  Until "started" is written, the bootloader could instead erase the sector
+  and drop the request, as the old image is still in place.
+- How a request that has not started can be cancelled. The application
+  could write "finished".
 - Whether any of this is CBOR, as first suggested for boot state. The code
   uses a small fixed format so far.
 
