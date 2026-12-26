@@ -12,7 +12,7 @@ use crate::digest::DigestHasher;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::front_end::Content;
-use crate::image::{ImageView, Located, check_pages};
+use crate::image::{ImageView, check_pages};
 use crate::marks::Mark;
 use crate::pages::Reading;
 use crate::swap::Swap;
@@ -48,23 +48,15 @@ impl Start {
 pub(crate) struct PendingSwap<'a> {
     upgrade: &'a Upgrade,
     swap: Swap<'a>,
-    located: Located,
-    /// What to record before the first page changes, if anything.
-    mark: Option<Mark>,
+    /// What to record before the first page changes.
+    mark: Mark,
 }
 
 impl<'a> PendingSwap<'a> {
-    /// `located` has to be for the same swap.
-    pub(crate) fn new(
-        upgrade: &'a Upgrade,
-        swap: Swap<'a>,
-        located: Located,
-        mark: Option<Mark>,
-    ) -> Self {
+    pub(crate) fn new(upgrade: &'a Upgrade, swap: Swap<'a>, mark: Mark) -> Self {
         PendingSwap {
             upgrade,
             swap,
-            located,
             mark,
         }
     }
@@ -237,7 +229,8 @@ impl<'a> Executor<'a> {
             return Err(Error::CommandRefused);
         };
         let pending = self.pending.take().ok_or(Error::CommandRefused)?;
-        check_pages(devices, pending.swap.table(), &pending.located, buffer)?;
+        let progress = pending.swap.progress();
+        check_pages(devices, pending.swap.table(), &progress, buffer)?;
 
         // From here on, nothing that was found out about either still counts.
         self.has_written = true;
@@ -245,9 +238,7 @@ impl<'a> Executor<'a> {
             component.image = None;
             component.matches = false;
         }
-        if let Some(mark) = pending.mark {
-            pending.upgrade.write(devices, mark, buffer)?;
-        }
+        pending.upgrade.write(devices, pending.mark, buffer)?;
         pending.swap.run(devices, buffer)?;
         self.has_swapped = true;
         // The source is now the other image, which has metadata of its own, so
@@ -396,10 +387,9 @@ mod tests {
                 let upgrade = Upgrade::open(devices, layout, buffer).unwrap();
                 let table = upgrade.table();
                 let swap = Swap::find(devices, table, Direction::Install, buffer).unwrap();
-                let located = Located::new(swap.progress(), Reading::Stable);
                 let new = Direction::Install.target();
-                let image = ImageView::swapped(table.pages(), new, &located);
-                let pending = PendingSwap::new(&upgrade, swap, located, Some(Mark::Started));
+                let image = ImageView::swapped(table.pages(), new, swap.progress());
+                let pending = PendingSwap::new(&upgrade, swap, Mark::Started);
                 let mut executor = Executor::for_install(CONTENT, image, pending);
                 let result = run(&mut executor, devices, commands, buffer);
                 (result, executor.has_swapped())

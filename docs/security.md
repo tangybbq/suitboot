@@ -79,34 +79,12 @@ What happens next is the first of these that applies:
    start it. If something was found to be wrong with the request, write
    "finished", so that the application can clean up. This is what happens
    if the state was forged, or if the new image was not signed properly.
-3. **The other image passes.** Go the other way, so that the primary slot
-   ends up with an image that is valid, and then write "finished".
-4. **Nothing authenticates.** Write nothing, and start nothing.
+3. **Nothing authenticates.** Write nothing, and start nothing. If the
+   image that was asked for is accepted later, the swap goes on.
 
-Case 2 has to come before case 3. If nothing has moved yet, the other
-direction looks complete except for its last copy. Repeating that would
-write to a primary slot that may be good.
-
-Case 3 is not tried after an error from the device, as the first image may
-be good. If it is interrupted, the marks still ask for the first image. The
-next boot finds the same things wrong with it, and comes to the same
-decision.
-
-Case 3 has limits:
-
-- **It does not help if a page is damaged**, with one exception. Both
-  images have to match the table, so one bad page rules out both
-  directions. The exception is the page that the check leaves out. If that
-  is damaged and the new image is refused, the old one is restored from the
-  copy.
-- **One power loss in its last copy may not be recovered.** If the page
-  then reads correctly, the next boot takes case 2 and starts the image,
-  without writing that page again. It may go bad later. An image that is
-  not accepted still never runs.
-
-A swap only starts once the first image has passed, so it can only be
-refused later if the state was forged or damaged, or the keys changed. Case
-3 may not be worth having, and dropping it is an open question.
+The other image is never swapped back in. That would almost never apply, as
+a swap only starts once its image has passed. It can only be refused after
+that if the state was forged, the flash was damaged, or the keys changed.
 
 **The primary slot is also tried if the work fails**, such as when a page
 matches nothing, or a write is refused. On sectored flash, a mark with bad
@@ -180,8 +158,6 @@ knows when no upgrade is under way.
 
 ## Open questions
 
-- Whether to drop case 3 under [Limiting the
-  damage](#limiting-the-damage), where the other image is put back.
 - Whether some of the marks should be in the primary slot. That makes them
   harder to forge where it is in internal flash, but on sectored flash a
   revert may erase them.

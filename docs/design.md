@@ -41,6 +41,9 @@ This records what has been decided and what has not. Paths starting with
   tests compare it with a version of the Rust that leaves them out.
 - **The primary slot is still started if the upgrade state is broken**, but
   only if its image is correctly signed and intact.
+- **If neither that image nor the one in the primary slot is accepted,
+  nothing is written or started.** The other image is not swapped back in.
+  See [security.md](security.md#limiting-the-damage).
 - **The new image goes at the start of the upgrade slot**, and is installed
   from the last page to the first. This differs from MCUboot's swap-offset,
   where it starts at the second page. The application makes the first copy,

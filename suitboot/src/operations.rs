@@ -5,7 +5,7 @@
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::PageHash;
-use crate::pages::{Image, Page, Pages};
+use crate::pages::{Image, Page, Pages, Reading};
 use crate::swap::Direction;
 use crate::table::Table;
 
@@ -108,15 +108,19 @@ impl Progress {
         self.count
     }
 
-    /// Where a page of an image is, and whether the swap has moved it there.
-    /// The page must be less than `count`.
-    pub(crate) fn place(&self, pages: &Pages, image: Image, page: u32) -> (Page, bool) {
+    /// Where a page of an image is, and what is known about it. The page must
+    /// be less than `count`.
+    ///
+    /// What the swap has moved is stable, as the copy after each of those pages
+    /// has started. The rest have yet to be copied, or copied again. They may
+    /// be unstable, for the same reason as the sources of those copies.
+    pub(crate) fn place(&self, pages: &Pages, image: Image, page: u32) -> (Page, Reading) {
         let (source, dest) = places(pages, self.direction, image, page);
         if position_of(self.count, self.direction, image, page) < self.position {
             // Not all of it is used, if the source is shorter.
-            (dest.limited_to(&source), true)
+            (dest.limited_to(&source), Reading::Stable)
         } else {
-            (source, false)
+            (source, Reading::Unstable)
         }
     }
 }

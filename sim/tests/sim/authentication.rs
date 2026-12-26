@@ -24,7 +24,7 @@ use crate::upgrades::download;
 in_parts! {
     a_new_image_that_is_not_accepted_is_not_installed,
     an_old_image_that_is_not_accepted_does_not_come_back,
-    the_other_image_is_put_back,
+    a_refused_swap_is_not_undone,
     a_forged_trailer_starts_nothing_else,
     a_damaged_image_is_not_started,
     any_call_to_the_flash_can_fail,
@@ -218,65 +218,102 @@ fn an_old_image_that_is_not_accepted_does_not_come_back(index: usize) {
     println!("{total:?}");
 }
 
+/// Boot a few times, and check that nothing is started and nothing is written,
+/// including marks.
+fn check_nothing_is_done(system: &System, machine: &mut Machine, what: &str) {
+    let config = &system.config;
+    for _ in 0..3 {
+        let result = system.run(machine);
+        assert_eq!(result, Err(Error::NotAuthenticated), "{what}: {config}");
+        assert_eq!(machine.board().points(), 0, "{what}: {config}");
+    }
+}
+
 /// If a swap has begun, and the image that it was for is no longer accepted,
-/// the other one is put back. This starts from each operation of an install
-/// and of a revert, and is itself interrupted at each point.
-///
-/// Nothing records that it goes the other way. If the loss is in the last copy,
-/// the primary slot can then look complete, and is taken as it is. It may still
-/// be unstable, which `docs/security.md` accepts. In any other case, it has to
-/// be stable.
-fn the_other_image_is_put_back(index: usize) {
-    let (mut swaps, mut losses, mut unstable) = (0, 0, 0);
-    for config in configs() {
+/// the other one is not put back, even though it could be. This starts from
+/// each operation of an install and of a revert. If the image is accepted
+/// again, the swap goes on.
+fn a_refused_swap_is_not_undone(index: usize) {
+    let mut refused = [0; 2];
+    for config in part(configs(), index) {
         let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
         // The first two boots are installs, and the third is a revert.
-        let cases = [(0, "ab"), (2, "cd")].into_iter().flat_map(|(nth, other)| {
-            let during = snapshots.during(Action::Boot, nth);
-            during.iter().map(move |snapshot| (snapshot, other))
-        });
-        for (snapshot, other) in part(cases, index) {
-            let system = System::new(&config, &[other]);
-            let primary = config.slots().primary();
-            let is_stable = |machine: &Machine| {
-                let stable = machine.check_stable_in(primary, 0..primary.size());
-                stable.is_ok()
-            };
-            let points = {
-                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let cases = [(0, "cd", "ab"), (2, "ab", "cd")];
+        for (refused, (nth, wanted, other)) in refused.iter_mut().zip(cases) {
+            let mut system = System::new(&config, &[other]);
+            for snapshot in snapshots.during(Action::Boot, nth) {
                 snapshots.restore(&mut machine, snapshot);
-                if system.has(&machine, "ab") || system.has(&machine, "cd") {
+                if system.has(&machine, other) {
+                    // It has not begun, so that is started.
                     continue;
                 }
-                assert_eq!(system.run(&mut machine), Ok(()));
-                machine.check_stable().unwrap();
-                machine.board().points()
-            };
-            swaps += 1;
-            for limit in 0..points {
-                for (seed, mode) in [(1, Unstable::Varying), (2, Unstable::Held)] {
-                    let mut machine = Machine::new(&config, seed, mode);
-                    snapshots.restore(&mut machine, snapshot);
-                    let result = machine.run(Some(limit), |machine| system.boot(machine));
-                    assert_eq!(result, Ok(Err(Error::PowerLoss)));
-                    losses += 1;
-                    let is_last_copy = system.has(&machine, other);
-                    assert_eq!(system.run(&mut machine), Ok(()));
-                    assert!(system.has(&machine, other));
-                    if !is_stable(&machine) {
-                        assert!(is_last_copy, "{}, {limit}: {config}", snapshot.name);
-                        unstable += 1;
-                        continue;
-                    }
-                    system.clean_up(&mut machine).unwrap();
-                    assert_eq!(system.run(&mut machine), Ok(()));
-                    assert!(system.has(&machine, other));
+                // After the last copy, only the mark for it is missing.
+                let is_last = system.has(&machine, wanted);
+                check_nothing_is_done(&system, &mut machine, &snapshot.name);
+                *refused += 1;
+
+                system.accept(&[wanted]);
+                assert_eq!(system.run(&mut machine), Ok(()), "{}", snapshot.name);
+                assert!(system.has(&machine, wanted));
+                system.accept(&[other]);
+                if is_last {
+                    break;
                 }
             }
         }
     }
-    println!("{swaps} swaps, {losses} losses, {unstable} left the primary slot unstable");
-    assert!(swaps > 0 && losses > unstable);
+    println!("{refused:?} refused");
+    assert!(refused.iter().all(|&count| count > 0));
+}
+
+/// A swap is interrupted at any point, and then the image that it was for is no
+/// longer accepted. If the loss was in the first copy, the primary slot can
+/// still look complete, and the image in it is started. It may be unstable, so
+/// it has to be read as that. The simulator reports it otherwise.
+#[test]
+fn an_interrupted_primary_slot_is_read_as_unstable() {
+    let mut unstable = [0; 2];
+    for config in configs() {
+        let snapshots = Snapshots::with_images(&RustCode, &config, "ab", "cd");
+        let primary = config.slots().primary();
+        // The first two boots are installs, and the third is a revert.
+        for (unstable, (nth, other)) in unstable.iter_mut().zip([(0, "ab"), (2, "cd")]) {
+            let mut system = System::new(&config, &["ab", "cd"]);
+            let requested = &snapshots.during(Action::Boot, nth)[0];
+            for limit in 0.. {
+                let mut is_done = false;
+                for (seed, mode) in (1..5)
+                    .flat_map(|seed| [Unstable::Varying, Unstable::Held].map(|mode| (seed, mode)))
+                {
+                    let mut machine = Machine::new(&config, seed, mode);
+                    snapshots.restore(&mut machine, requested);
+                    system.accept(&["ab", "cd"]);
+                    let result = machine.run(Some(limit), |machine| system.boot(machine));
+                    is_done = result == Ok(Ok(()));
+                    if is_done {
+                        break;
+                    }
+                    assert_eq!(result, Ok(Err(Error::PowerLoss)));
+
+                    system.accept(&[other]);
+                    match system.run(&mut machine) {
+                        Ok(()) => {
+                            assert!(system.has(&machine, other));
+                            let stable = machine.check_stable_in(primary, 0..primary.size());
+                            *unstable += usize::from(stable.is_err());
+                        }
+                        Err(error) => assert_eq!(error, Error::NotAuthenticated),
+                    }
+                }
+                if is_done {
+                    break;
+                }
+            }
+        }
+    }
+    println!("{unstable:?} started from an unstable primary slot");
+    assert!(unstable.iter().all(|&count| count > 0));
 }
 
 /// Boot from a state that someone made, a few times. Nothing may be started
@@ -528,9 +565,8 @@ fn a_damaged_copy_of_the_last_page_stops_the_install() {
     }
 }
 
-/// Before an install has begun, a revert looks as if only its last copy may be
-/// incomplete. If the new image is refused, that must not be repeated: the
-/// primary slot is good, and is left alone.
+/// If the new image is refused before the install has begun, the primary slot
+/// is good. Nothing in it is written, not even with what it already holds.
 #[test]
 fn a_refused_image_does_not_change_the_primary_slot() {
     for config in configs() {
@@ -548,25 +584,35 @@ fn a_refused_image_does_not_change_the_primary_slot() {
     }
 }
 
-/// If the last page of the old image is damaged instead, and the new image is
-/// refused, the copy that the request made puts it back.
+/// The page that a swap replaces first has a good copy in the upgrade slot. If
+/// it is damaged in the primary slot, and the image to install or to go back
+/// to is refused, that copy is not used to repair it.
 #[test]
-fn the_last_page_can_be_put_back_from_its_copy() {
+fn a_damaged_page_is_not_put_back_from_its_copy() {
     for config in configs() {
-        let system = System::new(&config, &["ab"]);
+        let primary = config.slots().primary();
         let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let system = System::new(&config, &["ab"]);
         system.load(&mut machine, "ab");
         system.upgrade(&mut machine, "cd").unwrap();
-        machine.corrupt(config.slots().primary(), config.page_size(), 1);
-        assert!(changes_to_primary(&system, &mut machine) > 0, "{config}");
-        assert!(system.has(&machine, "ab"));
-        assert_eq!(changes_to_primary(&system, &mut machine), 0, "{config}");
+        machine.corrupt(primary, config.page_size(), 1);
+        check_nothing_is_done(&system, &mut machine, "install");
+
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let mut system = System::new(&config, &["ab", "cd"]);
+        system.load(&mut machine, "ab");
+        system.upgrade(&mut machine, "cd").unwrap();
+        assert_eq!(system.run(&mut machine), Ok(()));
+        assert!(system.has(&machine, "cd"));
+        system.accept(&["cd"]);
+        machine.corrupt(primary, 0, 1);
+        check_nothing_is_done(&system, &mut machine, "revert");
     }
 }
 
 /// Once something has been written, a page that reads differently from when it
 /// was checked is only a failure of this boot. The next one goes on with the
-/// request, instead of putting the old image back.
+/// request, instead of giving it up.
 #[test]
 fn a_wrong_read_during_the_swap_does_not_end_the_request() {
     let mut resumed = 0;

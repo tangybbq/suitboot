@@ -30,14 +30,6 @@ impl Direction {
             Direction::Revert => Image::Old,
         }
     }
-
-    /// The other direction.
-    pub(crate) fn opposite(self) -> Self {
-        match self {
-            Direction::Install => Direction::Revert,
-            Direction::Revert => Direction::Install,
-        }
-    }
 }
 
 /// Make the first copy of an install, as the application: put the last page of

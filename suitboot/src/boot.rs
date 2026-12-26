@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::executor::{Executor, PendingSwap};
 use crate::flash::Flash;
 use crate::front_end::{FrontEnd, TrustAnchor};
-use crate::image::{ImageView, Located};
+use crate::image::ImageView;
 use crate::layout::Layout;
 use crate::marks::Mark;
 use crate::pages::{Pages, Reading};
@@ -27,8 +27,8 @@ pub use crate::executor::Start;
 ///
 /// Before any page changes, the image that the primary slot will end up with is
 /// authenticated, and every page is compared with the table. If either is
-/// wrong, the image in the primary slot is started if it can be. Otherwise the
-/// other image is put there, if that one passes.
+/// wrong, no page changes, and the image in the primary slot is started if it
+/// can be.
 ///
 /// An image that is being tested is reverted by the next call, unless
 /// [`confirm`](crate::application::confirm) comes first.
@@ -74,42 +74,17 @@ fn upgrade(
         Direction::Install => (Mark::Started, Mark::Testing),
         Direction::Revert => (Mark::Revert, Mark::Finished),
     };
-    let requested = Way {
-        direction,
-        moved: Reading::Stable,
-        mark: Some(before),
-    };
-    if install(devices, &upgrade, &requested, anchors, buffer)? {
+    if install(devices, &upgrade, direction, before, anchors, buffer)? {
         upgrade.write(devices, after, buffer)?;
         return Ok(Reading::Stable);
     }
 
     // What the marks ask for is wrong, and nothing has changed yet. If the
-    // primary slot has a good image, leave it alone. This has to come before
-    // the other direction. If no copy was ever made, then that looks as if it
-    // only had to repeat its last one. That would write to the primary slot,
-    // and risk an image that was good.
-    match find_start(devices, pages, Reading::Unstable, anchors, buffer) {
-        Ok(_) => {
-            finish(devices, &upgrade, buffer)?;
-            return Ok(Reading::Unstable);
-        }
-        Err(error) if is_wrong(error) => (),
-        Err(error) => return Err(error),
-    }
-
-    // If this is interrupted, the marks still ask for the same thing. It is
-    // then still wrong, so that leads back to here.
-    let other = Way {
-        direction: direction.opposite(),
-        moved: Reading::Unstable,
-        mark: None,
-    };
-    if install(devices, &upgrade, &other, anchors, buffer)? {
-        finish(devices, &upgrade, buffer)?;
-        return Ok(Reading::Stable);
-    }
-    Err(Error::NotAuthenticated)
+    // primary slot has a good image, leave it alone, and the request is over.
+    // If not, there is nothing to start, and nothing is written.
+    let _ = find_start(devices, pages, Reading::Unstable, anchors, buffer)?;
+    finish(devices, &upgrade, buffer)?;
+    Ok(Reading::Unstable)
 }
 
 /// Whether an error shows that something is wrong with an image, its metadata
@@ -135,37 +110,28 @@ fn finish(
     }
 }
 
-/// One way to swap the images.
-#[derive(Clone, Copy, Debug)]
-struct Way {
-    direction: Direction,
-    /// What is known about the pages that a swap in this direction would
-    /// already have moved.
-    moved: Reading,
-    /// What to record before the first page changes.
-    mark: Option<Mark>,
-}
-
-/// Put an image in the primary slot, if it is authentic and every page is what
-/// the table says. The result is `false` if not, and nothing has changed.
+/// Swap in one direction, if the image that this puts in the primary slot is
+/// authentic and every page is what the table says. The result is `false` if
+/// not, and nothing has changed. `mark` is what to record before the first page
+/// changes.
 ///
 /// If this fails, the primary slot may have parts of both images.
 fn install(
     devices: &mut [&mut dyn Flash],
     upgrade: &Upgrade,
-    way: &Way,
+    direction: Direction,
+    mark: Mark,
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
 ) -> Result<bool, Error> {
     let table = upgrade.table();
-    let swap = Swap::find(devices, table, way.direction, buffer)?;
-    let located = Located::new(swap.progress(), way.moved);
-    let image = ImageView::swapped(table.pages(), way.direction.target(), &located);
+    let swap = Swap::find(devices, table, direction, buffer)?;
+    let image = ImageView::swapped(table.pages(), direction.target(), swap.progress());
     let front_end = match FrontEnd::open(devices, &image, anchors, buffer) {
         Err(error) if is_wrong(error) => return Ok(false),
         result => result?,
     };
-    let pending = PendingSwap::new(upgrade, swap, located, way.mark);
+    let pending = PendingSwap::new(upgrade, swap, mark);
     let mut executor = Executor::for_install(front_end.content(), image, pending);
     let result = run(
         devices,

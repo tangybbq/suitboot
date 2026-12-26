@@ -10,38 +10,13 @@ use crate::operations::Progress;
 use crate::pages::{Image, Page, Pages, Reading};
 use crate::table::Table;
 
-/// Where the pages of both images of a swap are, and how to read them.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Located {
-    progress: Progress,
-    /// How to read what the swap has moved.
-    moved: Reading,
-}
-
-impl Located {
-    /// `moved` is what is known about the pages that the swap has moved. They
-    /// are stable if this is the way that it was going, as the copy after each
-    /// of them has started.
-    ///
-    /// The rest have yet to be copied, or copied again. They may be unstable,
-    /// for the same reason as the sources of those copies.
-    pub(crate) fn new(progress: Progress, moved: Reading) -> Self {
-        Located { progress, moved }
-    }
-
-    fn page(&self, pages: &Pages, image: Image, index: u32) -> (Page, Reading) {
-        let (page, moved) = self.progress.place(pages, image, index);
-        (page, if moved { self.moved } else { Reading::Unstable })
-    }
-}
-
 /// Where the pages of one image are.
 #[derive(Clone, Copy, Debug)]
 enum Place {
     /// All in the primary slot, in order.
     Primary(Reading),
     /// Wherever a swap has got to with them.
-    Swapped(Image, Located),
+    Swapped(Image, Progress),
 }
 
 /// An image to read, whose pages may be in either slot.
@@ -69,11 +44,11 @@ impl<'a> ImageView<'a> {
 
     /// One of the images of a swap. It ends with the last page that the table
     /// has.
-    pub(crate) fn swapped(pages: &'a Pages, image: Image, located: &Located) -> Self {
+    pub(crate) fn swapped(pages: &'a Pages, image: Image, progress: Progress) -> Self {
         ImageView {
             pages,
-            count: located.progress.count(),
-            place: Place::Swapped(image, *located),
+            count: progress.count(),
+            place: Place::Swapped(image, progress),
         }
     }
 
@@ -101,7 +76,7 @@ impl<'a> ImageView<'a> {
     fn page(&self, index: u32) -> (Page, Reading) {
         match self.place {
             Place::Primary(reading) => (self.pages.primary(index), reading),
-            Place::Swapped(image, located) => located.page(self.pages, image, index),
+            Place::Swapped(image, progress) => progress.place(self.pages, image, index),
         }
     }
 
@@ -159,8 +134,8 @@ impl<'a> ImageView<'a> {
 /// Check that every page of both images is what the table says, wherever it
 /// is. This fails with [`Error::PageMismatch`] if one is not.
 ///
-/// Those are the pages that the rest of the swap copies from, and those that
-/// swapping back would. Before an install, that includes the copy of the last
+/// Those are the pages that the rest of the swap copies from, and those that a
+/// later revert would. Before an install, that includes the copy of the last
 /// page of the old image that the application made. The one in the primary slot
 /// is about to be replaced, and nothing depends on it. It cannot be checked
 /// either, as an install that was interrupted there may have left no mark of
@@ -172,7 +147,7 @@ impl<'a> ImageView<'a> {
 pub(crate) fn check_pages(
     devices: &[&mut dyn Flash],
     table: &Table,
-    located: &Located,
+    progress: &Progress,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
     let pages = table.pages();
@@ -182,7 +157,7 @@ pub(crate) fn check_pages(
                 Image::Old => table.old_hash(devices, index)?,
                 Image::New => table.new_hash(devices, index)?,
             };
-            let (page, reading) = located.page(pages, image, index);
+            let (page, reading) = progress.place(pages, image, index);
             let contents = pages
                 .contents(devices, &page, reading, buffer.data())
                 .map_err(|error| match error {
