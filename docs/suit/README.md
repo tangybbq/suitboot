@@ -8,7 +8,7 @@ The overall design, with what is decided and what is open, is in
 It holds two kinds of material:
 
 - **Design work**, which is ours and changes as the design does:
-  `design-embedded-suit.md`, `samples/` and `gen/`. See
+  `design-embedded-suit.md`, `cbor-decoders.md`, `samples/` and `gen/`. See
   [Design work](#design-work).
 - **Specifications**, which are unmodified copies to design against: the
   drafts and RFCs, `related/` and `iana/`. Do not edit these. The files in
@@ -66,6 +66,7 @@ and code are the baseline for that comparison, not a model for suitboot.
 | Path | Contents |
 |------|----------|
 | `design-embedded-suit.md` | Design note: SUIT envelope in MCUboot slot images |
+| `cbor-decoders.md` | Measurements of CBOR decoders, and why suitboot has its own |
 | `samples/` | One directory per MCUboot TLV configuration; `samples/README.md` has the size table |
 | `gen/generate.py` | Builds the samples: imgtool image, SUIT envelope, slot image |
 | `gen/slotimage.py` | Proposed slot layout (locator header + envelope) |

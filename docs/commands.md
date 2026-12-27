@@ -102,6 +102,14 @@ and the protected TLVs, and for SUIT only the body. When the front end
 opens an image, it therefore says which range is the content of the
 component, and where in the image its code starts.
 
+**The SUIT front end does not keep the manifest.** The executor uses the
+caller's buffer between commands, so it cannot stay there. The front end
+only keeps offsets, and reads each command from the image when it is asked
+for. A flash device that returns different data the second time could then
+change a command after the signature was checked. What
+[security.md](security.md) says of that applies here too: the check before
+starting the image does not depend on the upgrade slot.
+
 ## The executor
 
 The executor does not rely on the metadata being sensible, only on it being
@@ -245,6 +253,4 @@ is selected, no image is accepted.
 - In the proposed SUIT layout, the offset of the body is not signed. A
   signed body could then be moved, and start at the wrong address. The
   executor has to be given a start that is authenticated.
-- Where a SUIT front end keeps the manifest. The executor uses the caller's
-  buffer between commands, so it cannot stay there.
 - How the code size compares with fixed templates.

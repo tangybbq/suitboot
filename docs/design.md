@@ -60,6 +60,11 @@ This records what has been decided and what has not. Paths starting with
   There can also be none, as development devices have to be able to go back
   to older builds. It comes later, and nothing before then may rule it out.
   See [security.md](security.md#downgrades).
+- **SUIT is read with a decoder of our own**, with the same structure in C
+  and Rust. It reads the manifest from the image, a few bytes at a time, so
+  no copy is kept in RAM. This is smaller than any library that was tried,
+  and those need contiguous data. The tests compare it with a library. See
+  [suit/cbor-decoders.md](suit/cbor-decoders.md).
 - **Encryption waits** until at least one signature algorithm works. It
   does not have to be compatible with MCUboot's. See
   [features.md](features.md#encryption).
