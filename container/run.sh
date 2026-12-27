@@ -37,6 +37,7 @@ args=(
 )
 if [ -t 0 ] && [ -t 1 ]; then
     args+=(--tty)
+    . "$here/terminal.sh"
 fi
 
 # Git on the host runs what these say, so the container must not change them.

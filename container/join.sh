@@ -12,6 +12,7 @@
 set -euo pipefail
 
 image=suitboot-dev
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 # Podman lists them in order of creation, so ask for that and take the last.
 ids=$(podman ps --quiet --sort created --filter "ancestor=$image")
@@ -24,6 +25,7 @@ id=${ids##*$'\n'}
 args=(--interactive)
 if [ -t 0 ] && [ -t 1 ]; then
     args+=(--tty)
+    . "$here/terminal.sh"
 fi
 
 if [ $# -eq 0 ]; then
