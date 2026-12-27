@@ -117,6 +117,37 @@ a swap starts or resumes, and nothing on an ordinary boot.
 It does not protect against flash that returns different data when it is
 read again. The check before starting the image still does.
 
+## Moving a signed image
+
+In a slot with a SUIT envelope, the digest covers only the body. The
+header, which says where the body starts, and the padding after it are not
+signed. Changing the offset alone makes the check fail, as the body and the
+envelope are no longer found. But someone who can write to the upgrade slot
+can do more, without a key:
+
+1. Take an image that is properly signed, and move the body and the
+   envelope further into the slot.
+2. Change the offset in the header to match. Nothing that is signed has
+   changed, so the signature and the digest are still good.
+3. Put code of their own in the padding, which is now larger.
+
+The vector table is found at the new offset, but the addresses in it are
+absolute. The reset vector still points to where the code was linked, and
+that is now in the padding. **The device would run the attacker's code.**
+
+**So the caller configures the one offset that images are linked for, and
+the SUIT front end refuses any other.** It is the size of the header with
+its padding. It follows from the alignment that the vector table needs,
+which depends on how many interrupts the SoC has. It is not enough to check
+the alignment, as an image can be moved by a multiple of it.
+
+The same value has to be used to link the firmware and to sign it. All the
+images for a device then have the same offset, including the old one that a
+revert goes back to.
+
+This does not apply to the MCUboot format, where the digest starts at the
+beginning of the slot and covers the header and the padding.
+
 ## Downgrades
 
 An old image can be properly signed. Someone who can write to the upgrade

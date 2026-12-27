@@ -65,6 +65,20 @@ This records what has been decided and what has not. Paths starting with
   no copy is kept in RAM. This is smaller than any library that was tried,
   and those need contiguous data. The tests compare it with a library. See
   [suit/cbor-decoders.md](suit/cbor-decoders.md).
+- **The slot layout for SUIT** is the header, padding, the body, the
+  envelope info and the envelope. The upgrade slot then has a gap and the
+  trailer. The sizes and magic numbers are those in
+  [suit/design-embedded-suit.md](suit/design-embedded-suit.md).
+- **The offset of the body is configured, and any other is refused.** It is
+  not signed, and a signed image that was moved could otherwise run code
+  from the padding. See [security.md](security.md#moving-a-signed-image).
+- **Any sequence of supported commands is accepted** in a manifest. The
+  executor's own checks are what is relied on. This may be looked at again
+  if an analysis finds an attack.
+- **A signature has to have a `kid`**, which selects the key. It is the 32
+  bytes of the SHA-256 of the public key, in the DER form of its SPKI
+  structure. That is also the key hash of the MCUboot format. It is not
+  signed, and only the signature shows that the key was used.
 - **Encryption waits** until at least one signature algorithm works. It
   does not have to be compatible with MCUboot's. See
   [features.md](features.md#encryption).
@@ -211,12 +225,10 @@ how to handle each. Known so far:
 [suit/design-embedded-suit.md](suit/design-embedded-suit.md) ends with its
 own open questions. The ones that most affect the structure here are:
 
-- how general the command sequences can be (see
+- whether to support try-each and run-sequence (see
   [commands.md](commands.md#open-questions))
 - one envelope per image, or one manifest covering several images
 - which encryption algorithms to support
-
-That note's slot layout is a proposal, not yet a decision for suitboot.
 
 ### Upgrade modes
 

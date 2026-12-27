@@ -1,8 +1,9 @@
 # Embedding SUIT envelopes in MCUboot slot images
 
-Status: design note, draft.  Magic values are placeholders.
+Status: design note, draft.
 
-This is a proposal within suitboot's design, not yet a decision.  It was
+suitboot has decided on the slot layout here, and on `kid`.  See
+[../design.md](../design.md).  The rest is a proposal.  It was
 written as a change to MCUboot, before suitboot began, and has not been
 reworked.  Where it differs from [../design.md](../design.md), that
 document takes precedence.  In particular:
@@ -41,7 +42,7 @@ All fields are little-endian `uint32_t`.  The new magic means no
 16-bit field has to be carried over for compatibility.
 
 ```c
-#define IMAGE_MAGIC_SUIT     0x96f3b83e  /* placeholder */
+#define IMAGE_MAGIC_SUIT     0x96f3b83e
 #define ENVELOPE_INFO_MAGIC  0x54495553  /* "SUIT" in LE byte order */
 
 struct suit_image_header {
@@ -89,16 +90,15 @@ silently act on attacker-controlled data.  That is the
 unprotected-TLV problem in another form.  With a struct that lacks the
 fields, each one becomes a compile error.
 
-Tampering with the remaining fields is detected:
+Tampering with the remaining fields has to be detected:
 
-* A wrong `sh_hdr_size` or `sh_img_size` moves the body or the
-  envelope.  Either the envelope fails to parse or verify, or the
-  body digest fails.
+* `sh_hdr_size` must equal the value that the bootloader is configured
+  with.  If only the field is changed, the envelope or the body digest
+  fails.  If the body and envelope are moved to match, both are still
+  good, and the image could run code from the unsigned padding.  See
+  [../security.md](../security.md#moving-a-signed-image).
 * After the envelope is verified, `sh_img_size` must equal the
   manifest's `image-size` for the component the slot holds.
-
-This is the reasoning COSE applies to `kid` (RFC 9052 section 3.1).
-The value is a hint, and changing it can only make verification fail.
 
 ### The envelope goes after the image
 
@@ -144,9 +144,9 @@ identity.
 
 ## Processing order
 
-1. Read the header.  Check the magic, that `sh_hdr_size >= 12`, and
-   that `sh_hdr_size + sh_img_size + 8` lies inside the slot, short of
-   the trailer.
+1. Read the header.  Check the magic, that `sh_hdr_size` is the
+   configured value, and that `sh_hdr_size + sh_img_size + 8` lies
+   inside the slot, short of the trailer.
 2. Read `suit_envelope_info`.  Check the magic and that `se_len` fits
    the slot.
 3. Parse the outer envelope: tag 107, the authentication wrapper and
@@ -247,29 +247,19 @@ compressed images.
 
 ## Open questions
 
-1. **A full SUIT interpreter or fixed templates.**  MCUboot could
-   accept only manifests that match a small set of command-sequence
-   templates: secure boot, overwrite, swap, direct-xip and RAM load,
-   as in samples 02 and 20-23.  That keeps code size close to today's
-   and makes the accepted set auditable.  A general interpreter
-   supports more, at a cost in code size and attack surface.
-2. **Algorithms.**  The SUIT MTI profiles cover ESP256, Ed25519 and
+1. **Algorithms.**  The SUIT MTI profiles cover ESP256, Ed25519 and
    HSS/LMS (the recommended one), with AES-KW or ECDH-ES + AES-KW
    for encryption.  RSA, P-384 and RSA-OAEP are valid COSE but in no
    profile.  MCUboot's ECIES construction is not COSE's ECDH-ES
    (samples 11-12), so encrypted images would change format either
    way.
-3. **Key identification.**  Should `kid` keep MCUboot's KEYHASH value
-   (a hash of the public key), or should it be left out when there is
-   only one key?
-4. **Version comparison.**  `set-version` cannot carry MCUboot's build
+2. **Version comparison.**  `set-version` cannot carry MCUboot's build
    number (update-management 4.4.1), so
    `MCUBOOT_VERSION_CMP_USE_BUILD_NUMBER` has no equivalent.  The
    sequence number would take over anti-rollback.
-5. **Multi-image.**  Keep one envelope per image (this proposal), or
+3. **Multi-image.**  Keep one envelope per image (this proposal), or
    move to one manifest covering several images in a manifest
    partition, the full SUIT model.
-6. **Magic values.**  Both are placeholders.
-7. **Draft codepoints.**  `suit-parameter-encryption-info` is still
+4. **Draft codepoints.**  `suit-parameter-encryption-info` is still
    TBD19 in firmware-encryption-26; the samples use the proposed
    value, 19.

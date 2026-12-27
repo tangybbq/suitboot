@@ -256,7 +256,16 @@ Interfaces:
 The order here is not decided. One option is to start on SUIT once P-256
 works, so that the rest can be built for both image formats together.
 
-- [ ] SUIT manifests, starting with the commands that are there already.
+- [ ] SUIT manifests, starting with the commands that are there already:
+  - [x] **Decide** how CBOR is read, the slot layout, the form of `kid`,
+        and how a body that was moved is refused.
+  - [ ] Prepare the interface: a command for all components, reading from
+        an image that moves, and raw signatures.
+  - [ ] The decoder in Rust and C, with malformed input as tests.
+  - [ ] The front end in Rust.
+  - [ ] The same in C.
+  - [ ] Whole upgrades with signed SUIT images, and power loss.
+  - [ ] Compare the code size and stack with the MCUboot format.
 - [ ] Rollback protection, as in `docs/security.md`. The level is chosen at
       compile time: none, a comparison with the current image, or a device
       counter. The last includes counters with a limited number of updates,

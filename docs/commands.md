@@ -110,6 +110,12 @@ change a command after the signature was checked. What
 [security.md](security.md) says of that applies here too: the check before
 starting the image does not depend on the upgrade slot.
 
+**A revert needs the old image to have an install sequence.** If it has
+none, it cannot be put back. An upgrade is not refused for that, as it
+takes a mistake by whoever signed the old image, and not an attack. If the
+new image is then not confirmed, it stays, and is started as long as it
+authenticates.
+
 ## The executor
 
 The executor does not rely on the metadata being sensible, only on it being
@@ -245,12 +251,6 @@ is selected, no image is accepted.
 
 - Whether to support try-each and run-sequence for SUIT. The draft's own
   template for A/B images uses them.
-- Whether to accept any sequence of supported commands, or to check that it
-  is one of a known set first. The executor's own checks are what is relied
-  on so far.
-- What to do on a revert if the old image has a manifest with no install
-  sequence, or one whose conditions refuse it.
-- In the proposed SUIT layout, the offset of the body is not signed. A
-  signed body could then be moved, and start at the wrong address. The
-  executor has to be given a start that is authenticated.
+- What to do on a revert if the conditions in the old image's manifest
+  refuse it. None of the supported ones can do that yet.
 - How the code size compares with fixed templates.
