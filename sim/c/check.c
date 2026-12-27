@@ -66,8 +66,10 @@ bool sb_trailer_image_end(const struct sb_trailer *, uint32_t *);
 enum sb_error sb_hasher_init(struct sb_hasher *);
 void sb_hasher_deinit(struct sb_hasher *);
 enum sb_error sb_hasher_update(struct sb_hasher *, const uint8_t *, size_t);
-enum sb_error sb_hasher_finish(struct sb_hasher *, uint8_t *);
-bool sb_page_hash_equals(const uint8_t *, const uint8_t *);
+enum sb_error sb_hasher_finish(struct sb_hasher *,
+			       uint8_t[SB_PAGE_HASH_SIZE]);
+bool sb_page_hash_equals(const uint8_t[SB_PAGE_HASH_SIZE],
+			 const uint8_t[SB_PAGE_HASH_SIZE]);
 uint32_t sb_buffer_minimum_size(const struct sb_layout *);
 enum sb_error sb_buffer_init(struct sb_buffer *, const struct sb_layout *,
 			     uint8_t *, size_t);
@@ -85,7 +87,8 @@ enum sb_error sb_boot(struct sb_flash *, const struct sb_layout *,
 		      struct sb_buffer *, struct sb_start *);
 size_t sb_start_device(const struct sb_start *);
 uint32_t sb_start_offset(const struct sb_start *);
-void sb_digest_init_sha256(struct sb_digest *, const uint8_t *);
+void sb_digest_init_sha256(struct sb_digest *,
+			   const uint8_t[SB_SHA256_SIZE]);
 #ifdef SIM_FRONT_END_TEST
 void sb_trust_anchor_init(struct sb_trust_anchor *, const struct sb_digest *,
 			  uint32_t, uint32_t);
@@ -108,7 +111,7 @@ enum sb_error sim_run_commands(struct sb_flash *, const struct sb_layout *,
 			       const struct sb_content *,
 			       const struct sim_command *, size_t,
 			       struct sim_run *);
-size_t sim_synthesize(uint32_t, const uint8_t *, uint32_t,
+size_t sim_synthesize(uint32_t, const uint8_t[32], uint32_t,
 		      struct sim_command *);
 #ifdef SIM_FRONT_END_MCUBOOT
 enum sb_error sim_open(struct sb_flash *, const struct sb_layout *,
@@ -116,7 +119,8 @@ enum sb_error sim_open(struct sb_flash *, const struct sb_layout *,
 		       size_t, struct sb_front_end *);
 size_t sim_commands(const struct sb_front_end *, const struct sb_flash *,
 		    const struct sb_buffer *, uint32_t, struct sim_command *);
-bool sb_p256_signature_from_der(uint8_t *, const uint8_t *, size_t);
+bool sb_p256_signature_from_der(uint8_t[SB_P256_RAW_SIGNATURE_SIZE],
+				const uint8_t *, size_t);
 #endif
 
 /* The types of the callbacks in `struct sb_flash`. */
