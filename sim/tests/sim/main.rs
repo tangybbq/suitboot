@@ -140,6 +140,7 @@ macro_rules! c_upgrade_in_parts {
 }
 
 mod authentication;
+mod boot;
 mod compare;
 mod config;
 mod damage;

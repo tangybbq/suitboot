@@ -79,6 +79,7 @@ macro_rules! upgrade_on_both {
 mod crypto;
 mod front_end;
 mod image;
+mod raw_signature;
 mod signature;
 mod system;
 mod tampering;

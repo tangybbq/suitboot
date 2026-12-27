@@ -89,7 +89,7 @@ void sb_executor_init_for_install(struct sb_executor *executor,
 
 void sb_executor_deinit(struct sb_executor *executor)
 {
-	executor->has_current = false;
+	executor->selected = SB_SELECTED_NOTHING;
 	executor->pending = NULL;
 }
 
@@ -104,9 +104,20 @@ bool sb_executor_has_swapped(const struct sb_executor *executor)
 }
 
 const struct sb_image_view *
+sb_executor_image(const struct sb_executor *executor)
+{
+	for (uint32_t i = 0; i < SB_COMPONENTS; i++) {
+		if (executor->components[i].has_image) {
+			return &executor->components[i].image;
+		}
+	}
+	return NULL;
+}
+
+const struct sb_image_view *
 sb_executor_matched(const struct sb_executor *executor)
 {
-	if (!executor->has_current) {
+	if (executor->selected != SB_SELECTED_ONE) {
 		return NULL;
 	}
 	const struct sb_component *component =
@@ -115,18 +126,19 @@ sb_executor_matched(const struct sb_executor *executor)
 							    NULL;
 }
 
-/* The current component, or NULL if none has been set. */
+/* The current component, or NULL if there is not exactly one. */
 static struct sb_component *find_current(struct sb_executor *executor)
 {
-	return executor->has_current ?
+	return executor->selected == SB_SELECTED_ONE ?
 		       &executor->components[executor->current] :
 		       NULL;
 }
 
-/* Whether this component is the current one. */
+/* Whether this component is the current one, and the only one. */
 static bool is_current(const struct sb_executor *executor, uint32_t index)
 {
-	return executor->has_current && executor->current == index;
+	return executor->selected == SB_SELECTED_ONE &&
+	       executor->current == index;
 }
 
 static enum sb_error set_component_index(struct sb_executor *executor,
@@ -135,31 +147,32 @@ static enum sb_error set_component_index(struct sb_executor *executor,
 	if (index >= SB_COMPONENTS) {
 		return SB_ERROR_COMMAND_REFUSED;
 	}
-	executor->has_current = true;
+	executor->selected = SB_SELECTED_ONE;
 	executor->current = index;
+	return SB_OK;
+}
+
+static enum sb_error set_all_components(struct sb_executor *executor)
+{
+	executor->selected = SB_SELECTED_ALL;
 	return SB_OK;
 }
 
 static enum sb_error override_parameters(struct sb_executor *executor,
 					 const struct sb_parameters *new)
 {
+	if (executor->selected == SB_SELECTED_ALL) {
+		for (uint32_t i = 0; i < SB_COMPONENTS; i++) {
+			sb_parameters_set(&executor->components[i].parameters,
+					  new);
+		}
+		return SB_OK;
+	}
 	struct sb_component *component = find_current(executor);
 	if (component == NULL) {
 		return SB_ERROR_COMMAND_REFUSED;
 	}
-	struct sb_parameters *parameters = &component->parameters;
-	if (new->has_image_digest) {
-		parameters->has_image_digest = true;
-		parameters->image_digest = new->image_digest;
-	}
-	if (new->has_image_size) {
-		parameters->has_image_size = true;
-		parameters->image_size = new->image_size;
-	}
-	if (new->has_source_component) {
-		parameters->has_source_component = true;
-		parameters->source_component = new->source_component;
-	}
+	sb_parameters_set(&component->parameters, new);
 	return SB_OK;
 }
 
@@ -409,6 +422,8 @@ enum sb_error sb_executor_execute(struct sb_executor *executor,
 	switch (command->kind) {
 	case SB_COMMAND_SET_COMPONENT_INDEX:
 		return set_component_index(executor, command->component_index);
+	case SB_COMMAND_SET_ALL_COMPONENTS:
+		return set_all_components(executor);
 	case SB_COMMAND_OVERRIDE_PARAMETERS:
 		return override_parameters(executor, &command->parameters);
 	case SB_COMMAND_IMAGE_MATCH:

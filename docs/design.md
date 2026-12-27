@@ -138,8 +138,8 @@ This records what has been decided and what has not. Paths starting with
   keeps a key as the raw point, and gives it to PSA only while a signature
   is checked. It decodes the DER itself, as PSA takes a raw signature, and
   accepts exactly what the `p256` crate does. It also checks the range of
-  both numbers before PSA sees them, so that a hostile signature cannot
-  look like a failure of PSA.
+  both numbers before PSA sees them, in a signature that was raw as well,
+  so that a hostile one cannot look like a failure of PSA.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

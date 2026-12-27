@@ -56,7 +56,8 @@ impl FrontEnd {
         &self,
         _commands: &mut Commands,
         _devices: &[&mut dyn Flash],
-        _matched: Option<&ImageView<'_>>,
+        _image: &ImageView<'_>,
+        _matches: bool,
         _buffer: &mut Buffer<'_>,
     ) -> Result<Option<Command>, Error> {
         Ok(None)

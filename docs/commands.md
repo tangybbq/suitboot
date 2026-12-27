@@ -37,11 +37,18 @@ those of the manifest draft.
 
 | Kind | Command |
 |---|---|
-| State | set-component-index, override-parameters |
+| State | set-component-index (one, or all of them), override-parameters |
 | Condition | image-match |
 | Directives | swap, invoke |
 
 The parameters are image-digest, image-size and source-component.
+
+Set-component-index has an index, or `true` for all of the components. The
+shared sequence of sample 21 uses that to set the digest and size of both.
+While all of them are selected, override-parameters applies to each, and
+image-match, swap and invoke are refused. The draft would repeat those for
+each component. No manifest that is supported needs that, and before a swap
+the primary slot has no whole image to match.
 
 There are three sequences. For the MCUboot format the front end produces
 the ones below, which do the same as sample 21 in
@@ -76,8 +83,14 @@ operations:
 1. **Open** finds the metadata and checks its signature. Nothing else can
    be done with metadata that fails.
 2. **Next** gives the next command of a sequence, or the end of it. It is
-   only given the image to read once image-match has succeeded, so what it
-   reads then is authenticated.
+   given the image to read, wherever that is now: before a swap that is the
+   image to install, and after it the primary slot. It is also told whether
+   image-match has succeeded on the current component, and still counts.
+
+What next may read depends on what authenticates it. Metadata that the
+signature covers, such as a SUIT manifest, can be read at any time. Until
+image-match has succeeded, anything that only the digest of the image
+covers may only be used to locate things.
 
 The two formats turn out to be alike. In both, the signature authenticates
 a digest, and image-match compares the image with a digest that is by then
@@ -123,6 +136,9 @@ authenticated. It refuses:
 
 - **invoke**, unless it is for component 0, and image-match succeeded on
   that component during this boot, after the last write to it
+- **image-match, swap and invoke** while all components are selected. None
+  counts as matched then. A match counts again once its component is
+  selected on its own.
 - **swap**, unless image-match succeeded on its source during this boot,
   and every page of both images matches the hash table
 - an image-match without a digest and a size, or where the size is not that
@@ -183,6 +199,10 @@ copies from is still good.
   only selects between them, and a key in the metadata is not used.
 - **The digest type has to allow for each algorithm.** P-384 uses SHA-384
   in the MCUboot format. This is separate from the hash of the pages.
+- **Each format has its own encoding of a signature.** For ECDSA, that is
+  DER in the MCUboot format, and r and then s in COSE, with 32 bytes each
+  for P-256. Neither is accepted in place of the other. A number that is
+  out of range is refused in both.
 - **A signature is read whole into the caller's buffer**, so the smallest
   size of the buffer depends on the algorithms that are built in. For P-256
   that is 72 bytes, which only matters if the pages are smaller. The

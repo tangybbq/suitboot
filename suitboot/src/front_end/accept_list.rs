@@ -103,10 +103,16 @@ impl FrontEnd {
     pub(crate) fn next(
         &self,
         commands: &mut Commands,
-        _devices: &[&mut dyn Flash],
-        _matched: Option<&ImageView<'_>>,
+        devices: &[&mut dyn Flash],
+        image: &ImageView<'_>,
+        matches: bool,
         _buffer: &mut Buffer<'_>,
     ) -> Result<Option<Command>, Error> {
+        // Nothing here depends on these. The unit tests check what they are.
+        #[cfg(test)]
+        crate::boot::tests::watch(devices, image, matches);
+        #[cfg(not(test))]
+        let _ = (devices, image, matches);
         Ok(commands.next())
     }
 }

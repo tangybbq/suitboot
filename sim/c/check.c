@@ -121,6 +121,12 @@ size_t sim_commands(const struct sb_front_end *, const struct sb_flash *,
 		    const struct sb_buffer *, uint32_t, struct sim_command *);
 bool sb_p256_signature_from_der(uint8_t[SB_P256_RAW_SIGNATURE_SIZE],
 				const uint8_t *, size_t);
+enum sb_error sb_public_key_verifies(const struct sb_public_key *,
+				     const struct sb_digest *, const uint8_t *,
+				     size_t, bool *);
+enum sb_error sb_public_key_verifies_raw(const struct sb_public_key *,
+					 const struct sb_digest *,
+					 const uint8_t *, size_t, bool *);
 #endif
 
 /* The types of the callbacks in `struct sb_flash`. */
@@ -289,6 +295,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_start, device),
 		FIELD(struct sb_start, offset),
 		SB_COMMAND_SET_COMPONENT_INDEX,
+		SB_COMMAND_SET_ALL_COMPONENTS,
 		SB_COMMAND_OVERRIDE_PARAMETERS,
 		SB_COMMAND_IMAGE_MATCH,
 		SB_COMMAND_SWAP,
@@ -314,6 +321,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sim_run, ready),
 		FIELD(struct sim_run, started),
 		FIELD(struct sim_run, has_swapped),
+		FIELD(struct sim_run, matches),
 		FIELD(struct sim_run, start),
 #ifdef SIM_FRONT_END_TEST
 		TYPE(struct sb_digest),

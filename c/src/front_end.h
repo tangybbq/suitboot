@@ -12,11 +12,14 @@
  * key and its algorithm.
  *
  * A front end may leave the digest of the image to the executor, as long as
- * the signature covers the one that it puts in a command.  Until that has
- * matched, anything else that the digest covers is not authenticated, and can
- * only be used to locate things.  So sb_front_end_next() is given the image
- * if, and only if, it is known to match.  A value that needs this, such as a
- * version, can be read then, and put in a command that comes after the match.
+ * the signature covers the one that it puts in a command.  That decides what
+ * sb_front_end_next() may read from the image:
+ *
+ * - Metadata that the signature covers can be read at any time.
+ * - Anything that only the digest of the image covers is not authenticated
+ *   until it is told that the image matches.  Before that, it can only be used
+ *   to locate things.  A value that needs this, such as a version, can be read
+ *   then, and put in a command that comes after the match.
  */
 
 #ifndef SB_SRC_FRONT_END_H
@@ -105,12 +108,15 @@ void sb_front_end_commands(const struct sb_front_end *front_end,
 /*
  * Give the next command.  At the end of the sequence, this sets `found` to
  * false, and leaves `command` alone.  The command before it has succeeded by
- * then.  `matched` is the image, or NULL if it is not known to match.
+ * then.
+ *
+ * `image` is the image, wherever it is now, as a swap moves it.  `matches` is
+ * whether image-match has succeeded on the current component, and still counts.
  */
 enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 				struct sb_commands *commands,
 				const struct sb_flash *devices,
-				const struct sb_image_view *matched,
+				const struct sb_image_view *image, bool matches,
 				const struct sb_buffer *buffer,
 				struct sb_command *command, bool *found);
 

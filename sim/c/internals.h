@@ -37,6 +37,8 @@ struct sim_run {
 	bool ready;
 	bool started;
 	bool has_swapped;
+	/* Whether the front end would then be told that the image matches. */
+	bool matches;
 	struct sb_start start;
 };
 
@@ -70,5 +72,24 @@ size_t sim_commands(const struct sb_front_end *front_end,
 		    const struct sb_flash *devices,
 		    const struct sb_buffer *buffer, uint32_t sequence,
 		    struct sim_command *commands);
+
+/*
+ * What c/src/boot.c calls instead of sb_front_end_next(), which this passes the
+ * call on to.  If a test wants to know, it first reads the image that it was
+ * given, and passes that to sim_watch().
+ */
+enum sb_error sim_front_end_next(const struct sb_front_end *front_end,
+				 struct sb_commands *commands,
+				 const struct sb_flash *devices,
+				 const struct sb_image_view *image,
+				 bool matches, const struct sb_buffer *buffer,
+				 struct sb_command *command, bool *found);
+
+/* The largest image that can be read for that. */
+#define SIM_MOST_WATCHED 256
+
+/* These are in src/ffi/internals.rs. */
+bool sim_is_watched(void);
+void sim_watch(const uint8_t *contents, size_t len, bool matches);
 
 #endif

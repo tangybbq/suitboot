@@ -7,7 +7,7 @@
 //! [`PublicKey`], and the length of its signatures to [`LONGEST`].
 
 #[cfg(feature = "sig-ecdsa-p256")]
-use p256::ecdsa::{DerSignature, VerifyingKey, signature::hazmat::PrehashVerifier};
+use p256::ecdsa::{DerSignature, Signature, VerifyingKey, signature::hazmat::PrehashVerifier};
 
 use crate::digest::{Digest, DigestHasher};
 
@@ -70,8 +70,9 @@ impl PublicKey {
         hasher.finish()
     }
 
-    /// Whether `signature` is one that this key made for `digest`. It is not, if
-    /// the digest is not from the function that goes with the algorithm.
+    /// Whether `signature` is one that this key made for `digest`. For ECDSA, it
+    /// is in DER. It is not, if the digest is not from the function that goes with
+    /// the algorithm.
     pub(crate) fn verifies(&self, digest: &Digest, signature: &[u8]) -> bool {
         match (self, digest) {
             #[cfg(feature = "sig-ecdsa-p256")]
@@ -81,4 +82,24 @@ impl PublicKey {
             }
         }
     }
+
+    /// The same, for a signature as COSE has it. For ECDSA, that is r and then s,
+    /// each with the size of the order.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the front end for SUIT will use this")
+    )]
+    pub(crate) fn verifies_raw(&self, digest: &Digest, signature: &[u8]) -> bool {
+        match (self, digest) {
+            #[cfg(feature = "sig-ecdsa-p256")]
+            (PublicKey::EcdsaP256(key), Digest::Sha256(digest)) => {
+                // This also refuses any other length, and numbers out of range.
+                Signature::from_slice(signature)
+                    .is_ok_and(|signature| key.verify_prehash(digest, &signature).is_ok())
+            }
+        }
+    }
 }
+
+#[cfg(all(test, feature = "sig-ecdsa-p256"))]
+mod tests;

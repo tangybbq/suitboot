@@ -341,8 +341,9 @@ fn run(
 ) -> Result<Option<Start>, Error> {
     let mut commands = front_end.commands(sequence);
     loop {
-        let matched = executor.matched();
-        let next = front_end.next(&mut commands, devices, matched.as_ref(), buffer)?;
+        let image = executor.image().ok_or(Error::CommandRefused)?;
+        let matches = executor.matched().is_some();
+        let next = front_end.next(&mut commands, devices, &image, matches, buffer)?;
         let Some(command) = next else {
             return Ok(None);
         };
@@ -352,3 +353,6 @@ fn run(
         }
     }
 }
+
+#[cfg(all(test, feature = "front-end-test"))]
+pub(crate) mod tests;

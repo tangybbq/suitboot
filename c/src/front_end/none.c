@@ -60,14 +60,15 @@ void sb_front_end_commands(const struct sb_front_end *front_end,
 enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 				struct sb_commands *commands,
 				const struct sb_flash *devices,
-				const struct sb_image_view *matched,
+				const struct sb_image_view *image, bool matches,
 				const struct sb_buffer *buffer,
 				struct sb_command *command, bool *found)
 {
 	(void)front_end;
 	(void)commands;
 	(void)devices;
-	(void)matched;
+	(void)image;
+	(void)matches;
 	(void)buffer;
 	(void)command;
 	*found = false;

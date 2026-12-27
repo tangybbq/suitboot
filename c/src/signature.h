@@ -48,8 +48,9 @@ enum sb_error sb_public_key_digest(const struct sb_public_key *key,
 				   struct sb_digest *digest);
 
 /*
- * Find whether `signature` is one that this key made for `digest`.  It is not,
- * if the digest is not from the function that goes with the algorithm.
+ * Find whether `signature` is one that this key made for `digest`.  For ECDSA,
+ * it is in DER.  It is not, if the digest is not from the function that goes
+ * with the algorithm.
  *
  * This fails with SB_ERROR_CRYPTO if that is not known, which says nothing
  * about the signature.  `verified` is false whenever this does not succeed.
@@ -58,6 +59,15 @@ enum sb_error sb_public_key_verifies(const struct sb_public_key *key,
 				     const struct sb_digest *digest,
 				     const uint8_t *signature, size_t len,
 				     bool *verified);
+
+/*
+ * The same, for a signature as COSE has it.  For ECDSA, that is r and then s,
+ * each with the size of the order.
+ */
+enum sb_error sb_public_key_verifies_raw(const struct sb_public_key *key,
+					 const struct sb_digest *digest,
+					 const uint8_t *signature, size_t len,
+					 bool *verified);
 
 #if SUITBOOT_SIG_ECDSA_P256
 /* The size in bytes of a signature as PSA takes it: r, and then s. */
@@ -68,9 +78,9 @@ enum sb_error sb_public_key_verifies(const struct sb_public_key *key,
  * if it is not one that could be valid for any key.  Then the contents of `raw`
  * are unspecified.
  *
- * There is exactly one encoding of each signature that this accepts.  PSA is
- * never given anything else, so an error from it is not because of the
- * signature.
+ * There is exactly one encoding of each signature that this accepts.  Both
+ * numbers are in range, as they are in a raw signature before PSA is given it.
+ * So an error from PSA is not because of the signature.
  */
 bool sb_p256_signature_from_der(uint8_t raw[SB_P256_RAW_SIGNATURE_SIZE],
 				const uint8_t *der, size_t len);

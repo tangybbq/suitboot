@@ -259,7 +259,7 @@ works, so that the rest can be built for both image formats together.
 - [ ] SUIT manifests, starting with the commands that are there already:
   - [x] **Decide** how CBOR is read, the slot layout, the form of `kid`,
         and how a body that was moved is refused.
-  - [ ] Prepare the interface: a command for all components, reading from
+  - [x] Prepare the interface: a command for all components, reading from
         an image that moves, and raw signatures.
   - [ ] The decoder in Rust and C, with malformed input as tests.
   - [ ] The front end in Rust.

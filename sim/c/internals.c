@@ -76,6 +76,7 @@ static enum sb_error run_all(struct sb_executor *executor,
 					    &result->start, &result->started);
 	}
 	result->has_swapped = sb_executor_has_swapped(executor);
+	result->matches = sb_executor_matched(executor) != NULL;
 	return error;
 }
 
@@ -175,6 +176,8 @@ size_t sim_commands(const struct sb_front_end *front_end,
 		    const struct sb_buffer *buffer, uint32_t sequence,
 		    struct sim_command *commands)
 {
+	/* It has no pages, as nothing is to be read from it. */
+	const struct sb_image_view image = { 0 };
 	struct sb_commands place;
 	sb_front_end_commands(front_end, (enum sb_sequence)sequence, &place);
 	size_t count = 0;
@@ -182,12 +185,36 @@ size_t sim_commands(const struct sb_front_end *front_end,
 		struct sb_command command;
 		bool found = false;
 		enum sb_error error =
-			sb_front_end_next(front_end, &place, devices, NULL,
-					  buffer, &command, &found);
+			sb_front_end_next(front_end, &place, devices, &image,
+					  false, buffer, &command, &found);
 		if (error != SB_OK || !found) {
 			break;
 		}
 		commands[count++] = from_command(&command);
 	}
 	return count;
+}
+
+enum sb_error sim_front_end_next(const struct sb_front_end *front_end,
+				 struct sb_commands *commands,
+				 const struct sb_flash *devices,
+				 const struct sb_image_view *image,
+				 bool matches, const struct sb_buffer *buffer,
+				 struct sb_command *command, bool *found)
+{
+	if (sim_is_watched()) {
+		uint8_t contents[SIM_MOST_WATCHED];
+		uint32_t size = sb_image_view_size(image);
+		if (size > sizeof(contents)) {
+			return SB_ERROR_BUFFER_TOO_SMALL;
+		}
+		enum sb_error error =
+			sb_image_view_read(image, devices, 0, contents, size);
+		if (error != SB_OK) {
+			return error;
+		}
+		sim_watch(contents, size, matches);
+	}
+	return sb_front_end_next(front_end, commands, devices, image, matches,
+				 buffer, command, found);
 }

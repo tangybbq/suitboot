@@ -355,6 +355,150 @@ fn a_swap_forgets_what_matched() {
     }
 }
 
+/// The parameters that are set for all of them are there for each one later, as
+/// in sample 21.
+#[test]
+fn parameters_can_be_set_for_all_components() {
+    let set = Command::SetComponentIndex;
+    let commands = [
+        Command::SetAllComponents,
+        Command::OverrideParameters(good(&image(100))),
+        set(UPGRADE),
+        Command::ImageMatch,
+        set(PRIMARY),
+        with_source(UPGRADE),
+        Command::Swap,
+        Command::ImageMatch,
+        Command::Invoke,
+    ];
+    let mut setup = Setup::new();
+    assert_eq!(setup.install(&commands), (started(24), true));
+
+    // The source as well. It means nothing for the upgrade slot.
+    let commands = [
+        Command::SetAllComponents,
+        Command::OverrideParameters(Parameters {
+            source_component: Some(UPGRADE),
+            ..good(&image(100))
+        }),
+        set(UPGRADE),
+        Command::ImageMatch,
+        set(PRIMARY),
+        Command::Swap,
+        Command::ImageMatch,
+        Command::Invoke,
+    ];
+    let mut setup = Setup::new();
+    assert_eq!(setup.install(&commands), (started(24), true));
+}
+
+/// A value that is set for all of them replaces the one that each had, and leaves
+/// the others alone. One that is then set for one changes only that.
+#[test]
+fn a_component_can_differ_from_the_rest() {
+    let set = Command::SetComponentIndex;
+    let all = Command::SetAllComponents;
+    let new = Command::OverrideParameters(good(&image(100)));
+    let old = Command::OverrideParameters(good(&image(1)));
+    let source = with_source(UPGRADE);
+    let (matches, swap) = (Command::ImageMatch, Command::Swap);
+    let refused = Err(Error::NotAuthenticated);
+
+    // Only the primary slot has the wrong digest, which is found after the swap.
+    let commands = [
+        all,
+        new,
+        set(PRIMARY),
+        old,
+        source,
+        set(UPGRADE),
+        matches,
+        set(PRIMARY),
+        swap,
+        matches,
+    ];
+    assert_eq!(Setup::new().install(&commands), (refused, true));
+    // Only the upgrade slot has it.
+    let mut setup = Setup::new();
+    setup.refuses(
+        &[all, new, set(UPGRADE), old, matches],
+        Error::NotAuthenticated,
+    );
+    let commands = [all, old, set(UPGRADE), new, set(PRIMARY), matches];
+    assert_eq!(setup.primary(CONTENT, &commands), Ok(None));
+
+    // Each has a size of its own, and then they all get the digest.
+    let size = Command::OverrideParameters(Parameters {
+        image_digest: None,
+        ..good(&image(100))
+    });
+    let digest = Command::OverrideParameters(Parameters {
+        image_size: None,
+        ..good(&image(100))
+    });
+    let commands = [
+        set(PRIMARY),
+        size,
+        source,
+        set(UPGRADE),
+        old,
+        all,
+        digest,
+        set(UPGRADE),
+        matches,
+        set(PRIMARY),
+        swap,
+        matches,
+    ];
+    assert_eq!(Setup::new().install(&commands), (Ok(None), true));
+}
+
+/// Nothing else can be done with all of them, even if it could be with each. What
+/// matched before does again once that component is the current one.
+#[test]
+fn only_parameters_are_for_all_components() {
+    let mut setup = Setup::new();
+    let all = Command::SetAllComponents;
+    let refused = Error::CommandRefused;
+    for command in [Command::ImageMatch, Command::Swap, Command::Invoke] {
+        setup.refuses(&[all, command], refused);
+        let mut commands = [all; 8];
+        commands[..6].copy_from_slice(&before_swap());
+        commands[7] = command;
+        setup.refuses(&commands, refused);
+
+        let commands = [
+            Command::SetComponentIndex(PRIMARY),
+            Command::OverrideParameters(good(&image(1))),
+            Command::ImageMatch,
+            all,
+            command,
+        ];
+        assert_eq!(setup.primary(CONTENT, &commands), Err(refused));
+        assert_eq!(setup.flash.changes, 0);
+        let commands = [&commands[..4], &commands[..1], &[Command::Invoke]].concat();
+        assert_eq!(setup.primary(CONTENT, &commands), started(24));
+    }
+}
+
+#[test]
+fn only_the_current_component_counts_as_matched() {
+    let set = Command::SetComponentIndex;
+    let commands = [
+        set(PRIMARY),
+        Command::OverrideParameters(good(&image(1))),
+        Command::ImageMatch,
+        Command::SetAllComponents,
+        set(UPGRADE),
+        set(PRIMARY),
+    ];
+    let expected = [false, false, false, true, false, false, true];
+    for (count, expected) in expected.into_iter().enumerate() {
+        let matches = Setup::new().matches(&commands[..count]);
+        assert_eq!(matches, expected, "after {count}");
+    }
+}
+
 /// The sequences that stand for the metadata of an image without any do
 /// what they are for.
 #[test]

@@ -85,6 +85,19 @@ impl Setup {
         })
     }
 
+    /// Whether the front end is told that the image in the primary slot matches,
+    /// after commands that succeed.
+    fn matches(&mut self, commands: &[Command]) -> bool {
+        self.with_layout(|devices, layout, buffer| {
+            let pages = Pages::from_layout(devices, layout).unwrap();
+            let image = ImageView::primary(&pages, Reading::Stable);
+            let mut executor = Executor::for_primary(CONTENT, image);
+            let result = run(&mut executor, devices, commands, buffer);
+            assert_eq!(result, Ok(None));
+            executor.matched().is_some()
+        })
+    }
+
     /// Run commands to install the new image, and say whether it was.
     fn install(&mut self, commands: &[Command]) -> (Started, bool) {
         self.with_layout(|devices, layout, buffer| {

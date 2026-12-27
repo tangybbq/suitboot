@@ -156,10 +156,22 @@ fn build_suitboot(psa: &Path) {
         let shim = format!("sim_psa_{call}");
         build.define(&format!("psa_{call}"), shim.as_str());
     }
+    build.include("../c/include");
+
+    // This is what asks the front end for commands. The calls go to
+    // `c/internals.c` first, so that a test can see what they are given.
+    let boot = PathBuf::from("../c/src/boot.c");
+    assert!(files.contains(&boot));
+    files.retain(|path| *path != boot);
+    let watched = build
+        .clone()
+        .define("sb_front_end_next", "sim_front_end_next")
+        .file(boot)
+        .compile_intermediates();
     build
+        .objects(watched)
         .files(files)
         .files(["c/check.c", "c/internals.c"])
-        .include("../c/include")
         .compile("suitboot_c");
 }
 

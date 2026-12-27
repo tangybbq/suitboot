@@ -80,9 +80,11 @@ impl Opened {
         let mut buffer = Buffer::new(&system.layout, &mut data).unwrap();
         let mut commands = self.front_end.commands(sequence);
         let devices: &[&mut dyn Flash] = &[&mut system.rom];
+        let pages = Pages::from_layout(devices, &system.layout).unwrap();
+        let image = ImageView::primary(&pages, Reading::Stable);
         std::iter::from_fn(|| {
             self.front_end
-                .next(&mut commands, devices, None, &mut buffer)
+                .next(&mut commands, devices, &image, false, &mut buffer)
                 .unwrap()
         })
         .collect()

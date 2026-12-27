@@ -17,16 +17,21 @@
 //! - `FrontEnd::commands`, which starts a `Sequence` and gives a `Commands`
 //!   to keep the place in it.
 //! - `FrontEnd::next`, which gives the next command, or `None` at the end. The
-//!   one before it has succeeded by then.
+//!   one before it has succeeded by then. It is given the image, wherever that
+//!   is now, as a swap moves it. It is also told whether image-match has
+//!   succeeded on the current component, and still counts.
 //! - `LONGEST_READ`, which is how much it has to read into the buffer in one
 //!   piece. The buffer is never smaller than this.
 //!
 //! A front end may leave the digest of the image to the executor, as long as
-//! the signature covers the one that it puts in a command. Until that has
-//! matched, anything else that the digest covers is not authenticated, and can
-//! only be used to locate things. So `next` is given the image if, and only
-//! if, it is known to match. A value that needs this, such as a version, can
-//! be read then, and put in a command that comes after the match.
+//! the signature covers the one that it puts in a command. That decides what
+//! `next` may read from the image:
+//!
+//! - Metadata that the signature covers can be read at any time.
+//! - Anything that only the digest of the image covers is not authenticated
+//!   until `next` is told that the image matches. Before that, it can only be
+//!   used to locate things. A value that needs this, such as a version, can be
+//!   read then, and put in a command that comes after the match.
 
 #[cfg(all(feature = "front-end-test", feature = "front-end-mcuboot"))]
 compile_error!("more than one image format is selected: `front-end-test` and `front-end-mcuboot`");

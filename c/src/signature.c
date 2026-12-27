@@ -200,22 +200,20 @@ bool sb_p256_signature_from_der(uint8_t raw[SB_P256_RAW_SIGNATURE_SIZE],
 	       read_number(&raw[P256_SIZE], der, len, &at) && at == len;
 }
 
+/* Both numbers in `raw` have to be in range.  `verified` has to be false. */
 static enum sb_error verify_p256(const uint8_t point[SB_P256_POINT_SIZE],
 				 const uint8_t digest[SB_SHA256_SIZE],
-				 const uint8_t *signature, size_t len,
+				 const uint8_t raw[SB_P256_RAW_SIGNATURE_SIZE],
 				 bool *verified)
 {
-	uint8_t raw[SB_P256_RAW_SIGNATURE_SIZE];
-	if (!sb_p256_signature_from_der(raw, signature, len)) {
-		return SB_OK;
-	}
 	psa_key_id_t id;
 	psa_status_t status = import_p256(point, &id);
 	if (status != PSA_SUCCESS) {
 		return sb_error_from_psa(status);
 	}
 	status = psa_verify_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest,
-				 SB_SHA256_SIZE, raw, sizeof(raw));
+				 SB_SHA256_SIZE, raw,
+				 SB_P256_RAW_SIGNATURE_SIZE);
 	psa_status_t destroyed = psa_destroy_key(id);
 	if (destroyed != PSA_SUCCESS) {
 		/* Something is wrong with PSA, so do not believe the rest. */
@@ -243,8 +241,34 @@ enum sb_error sb_public_key_verifies(const struct sb_public_key *key,
 		if (digest->function != SB_DIGEST_SHA256) {
 			return SB_OK;
 		}
+		uint8_t raw[SB_P256_RAW_SIGNATURE_SIZE];
+		if (!sb_p256_signature_from_der(raw, signature, len)) {
+			return SB_OK;
+		}
+		return verify_p256(key->ecdsa_p256, digest->sha256, raw,
+				   verified);
+	}
+	return SB_OK;
+}
+
+enum sb_error sb_public_key_verifies_raw(const struct sb_public_key *key,
+					 const struct sb_digest *digest,
+					 const uint8_t *signature, size_t len,
+					 bool *verified)
+{
+	*verified = false;
+	switch (key->algorithm) {
+	case SB_SIGNATURE_ECDSA_P256:
+		if (digest->function != SB_DIGEST_SHA256) {
+			return SB_OK;
+		}
+		if (len != SB_P256_RAW_SIGNATURE_SIZE ||
+		    !is_in_range(&signature[0]) ||
+		    !is_in_range(&signature[P256_SIZE])) {
+			return SB_OK;
+		}
 		return verify_p256(key->ecdsa_p256, digest->sha256, signature,
-				   len, verified);
+				   verified);
 	}
 	return SB_OK;
 }

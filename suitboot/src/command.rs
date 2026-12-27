@@ -38,12 +38,33 @@ pub(crate) struct Parameters {
     pub(crate) source_component: Option<u32>,
 }
 
+impl Parameters {
+    /// Replace the values that `new` has.
+    pub(crate) fn set(&mut self, new: &Self) {
+        if new.image_digest.is_some() {
+            self.image_digest = new.image_digest;
+        }
+        if new.image_size.is_some() {
+            self.image_size = new.image_size;
+        }
+        if new.source_component.is_some() {
+            self.source_component = new.source_component;
+        }
+    }
+}
+
 /// One command. Nothing in it has been checked, apart from its signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     /// Choose the component that the commands after this are for.
     SetComponentIndex(u32),
-    /// Set parameters of the current component.
+    /// Choose all of the components.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the front end for SUIT will give this")
+    )]
+    SetAllComponents,
+    /// Set parameters of the current component, or of all of them.
     OverrideParameters(Parameters),
     /// Check the content of the current component against its parameters.
     ImageMatch,

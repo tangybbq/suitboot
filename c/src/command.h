@@ -53,10 +53,16 @@ struct sb_parameters {
 	uint32_t source_component;
 };
 
+/* Replace the values that `new` has. */
+void sb_parameters_set(struct sb_parameters *parameters,
+		       const struct sb_parameters *new);
+
 enum sb_command_kind {
 	/* Choose the component that the commands after this are for. */
 	SB_COMMAND_SET_COMPONENT_INDEX,
-	/* Set parameters of the current component. */
+	/* Choose all of the components. */
+	SB_COMMAND_SET_ALL_COMPONENTS,
+	/* Set parameters of the current component, or of all of them. */
 	SB_COMMAND_OVERRIDE_PARAMETERS,
 	/* Check the content of the current component against its parameters. */
 	SB_COMMAND_IMAGE_MATCH,

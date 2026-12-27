@@ -3,7 +3,7 @@
 //! The unit tests of the executor in Rust, on the one in C. Both are private.
 
 use sim::internals::{
-    Command, Content, PRIMARY, Parameters, Sequence, UPGRADE, run_commands, synthesize,
+    Command, Content, PRIMARY, Parameters, Run, Sequence, UPGRADE, run_commands, synthesize,
 };
 use sim::{CCode, Implementation, Slots};
 use suitboot::digest::{Digest, DigestHasher};
@@ -46,14 +46,14 @@ impl Setup {
         Setup { flash }
     }
 
-    fn run(&mut self, is_install: bool, content: Content, commands: &[Command]) -> (Started, bool) {
+    fn run(&mut self, is_install: bool, content: Content, commands: &[Command]) -> (Started, Run) {
         let devices: &mut [&mut dyn Flash] = &mut [&mut self.flash];
         let buffer = &mut [0; PAGE];
         let run = run_commands(devices, &slots(), buffer, is_install, content, commands);
         let started = run
             .result
             .map(|start| start.map(|start| (start.device(), start.offset())));
-        (started, run.has_swapped)
+        (started, run)
     }
 
     /// Run commands for the image in the primary slot.
@@ -63,6 +63,15 @@ impl Setup {
 
     /// Run commands to install the new image, and say whether it was.
     fn install(&mut self, commands: &[Command]) -> (Started, bool) {
-        self.run(true, CONTENT, commands)
+        let (started, run) = self.run(true, CONTENT, commands);
+        (started, run.has_swapped)
+    }
+
+    /// Whether the front end is told that the image in the primary slot matches,
+    /// after commands that succeed.
+    fn matches(&mut self, commands: &[Command]) -> bool {
+        let (started, run) = self.run(false, CONTENT, commands);
+        assert_eq!(started, Ok(None));
+        run.matches
     }
 }

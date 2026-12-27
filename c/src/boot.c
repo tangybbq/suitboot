@@ -55,10 +55,14 @@ static enum sb_error run(struct sb_flash *devices,
 	enum sb_error error = SB_OK;
 	bool found = true;
 	while (error == SB_OK && found && !*started) {
+		const struct sb_image_view *image = sb_executor_image(executor);
+		if (image == NULL) {
+			return SB_ERROR_COMMAND_REFUSED;
+		}
+		bool matches = sb_executor_matched(executor) != NULL;
 		struct sb_command command;
-		error = sb_front_end_next(front_end, &commands, devices,
-					  sb_executor_matched(executor), buffer,
-					  &command, &found);
+		error = sb_front_end_next(front_end, &commands, devices, image,
+					  matches, buffer, &command, &found);
 		if (error == SB_OK && found) {
 			error = sb_executor_execute(executor, devices, &command,
 						    buffer, start, started);

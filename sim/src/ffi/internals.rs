@@ -5,6 +5,8 @@
 //! The commands and the content of an image are private in the Rust as well, so
 //! there are types for them here.
 
+use std::cell::Cell;
+
 use suitboot::digest::Digest;
 use suitboot::flash::{Error, Flash};
 
@@ -55,7 +57,9 @@ pub struct Parameters {
 pub enum Command {
     /// Choose the component that the commands after this are for.
     SetComponentIndex(u32),
-    /// Set parameters of the current component.
+    /// Choose all of the components.
+    SetAllComponents,
+    /// Set parameters of the current component, or of all of them.
     OverrideParameters(Parameters),
     /// Check the content of the current component against its parameters.
     ImageMatch,
@@ -103,6 +107,7 @@ struct RawRun {
     ready: bool,
     started: bool,
     has_swapped: bool,
+    matches: bool,
     start: c::sb_start,
 }
 
@@ -114,6 +119,7 @@ impl Command {
                 raw.component_index = index;
                 0
             }
+            Command::SetAllComponents => 1,
             Command::OverrideParameters(parameters) => {
                 if let Some(Digest::Sha256(digest)) = parameters.image_digest {
                     raw.parameters |= HAS_DIGEST;
@@ -127,11 +133,11 @@ impl Command {
                     raw.parameters |= HAS_SOURCE;
                     raw.source_component = source;
                 }
-                1
+                2
             }
-            Command::ImageMatch => 2,
-            Command::Swap => 3,
-            Command::Invoke => 4,
+            Command::ImageMatch => 3,
+            Command::Swap => 4,
+            Command::Invoke => 5,
         };
         raw
     }
@@ -140,14 +146,15 @@ impl Command {
         let has = |parameter| raw.parameters & parameter != 0;
         match raw.kind {
             0 => Command::SetComponentIndex(raw.component_index),
-            1 => Command::OverrideParameters(Parameters {
+            1 => Command::SetAllComponents,
+            2 => Command::OverrideParameters(Parameters {
                 image_digest: has(HAS_DIGEST).then_some(Digest::Sha256(raw.image_digest)),
                 image_size: has(HAS_SIZE).then_some(raw.image_size),
                 source_component: has(HAS_SOURCE).then_some(raw.source_component),
             }),
-            2 => Command::ImageMatch,
-            3 => Command::Swap,
-            4 => Command::Invoke,
+            3 => Command::ImageMatch,
+            4 => Command::Swap,
+            5 => Command::Invoke,
             kind => panic!("C gave a command of kind {kind}"),
         }
     }
@@ -179,6 +186,8 @@ pub struct Run {
     pub result: Result<Option<Start>, Error>,
     /// Whether the image was installed.
     pub has_swapped: bool,
+    /// Whether the image of the current component is known to match after it.
+    pub matches: bool,
 }
 
 /// Run commands in C, up to the first that fails or that starts the image. They
@@ -223,6 +232,7 @@ pub fn run_commands(
     Run {
         result: result.map(|()| run.started.then_some(start)),
         has_swapped: run.has_swapped,
+        matches: run.matches,
     }
 }
 
@@ -241,6 +251,42 @@ pub fn synthesize(sequence: Sequence, digest: Digest, size: u32) -> Vec<Command>
         )
     };
     commands[..count].iter().map(Command::from_c).collect()
+}
+
+/// What is told of each call to the front end for the next command: all of the
+/// image that it was given, and whether that is known to match.
+pub type Watcher = fn(contents: &[u8], matches: bool);
+
+thread_local! {
+    static WATCHER: Cell<Option<Watcher>> = const { Cell::new(None) };
+}
+
+/// Run `call`, and tell `watcher` what the bootloader in C gives its front end
+/// for each command. The image is read for this first, which the flash sees.
+/// The watcher must not panic.
+pub fn watch_next<R>(watcher: Watcher, call: impl FnOnce() -> R) -> R {
+    WATCHER.set(Some(watcher));
+    let result = call();
+    WATCHER.set(None);
+    result
+}
+
+// What `sim_front_end_next()` calls.
+
+#[unsafe(no_mangle)]
+extern "C" fn sim_is_watched() -> bool {
+    WATCHER.get().is_some()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sim_watch(contents: *const u8, len: usize, matches: bool) {
+    if let Some(watcher) = WATCHER.get() {
+        // SAFETY: C passes a pointer that is valid for the length.
+        watcher(
+            unsafe { std::slice::from_raw_parts(contents, len) },
+            matches,
+        );
+    }
 }
 
 #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
@@ -278,6 +324,20 @@ mod mcuboot {
             commands: *mut RawCommand,
         ) -> usize;
         fn sb_p256_signature_from_der(raw: *mut u8, der: *const u8, len: usize) -> bool;
+        fn sb_public_key_verifies(
+            key: *const c::sb_public_key,
+            digest: *const c::sb_digest,
+            signature: *const u8,
+            len: usize,
+            verified: *mut bool,
+        ) -> c::sb_error;
+        fn sb_public_key_verifies_raw(
+            key: *const c::sb_public_key,
+            digest: *const c::sb_digest,
+            signature: *const u8,
+            len: usize,
+            verified: *mut bool,
+        ) -> c::sb_error;
     }
 
     /// A trust anchor that C made.
@@ -320,6 +380,43 @@ mod mcuboot {
         pub fn hash(&self) -> Digest {
             assert_eq!(self.anchor.hash.function, 1);
             Digest::Sha256(self.anchor.hash.sha256)
+        }
+
+        /// Whether the key made this signature, which is in DER, or raw.
+        pub fn verifies(
+            &self,
+            digest: &Digest,
+            signature: &[u8],
+            is_raw: bool,
+        ) -> Result<bool, Error> {
+            let Digest::Sha256(sha256) = *digest;
+            let digest = c::sb_digest {
+                function: 1,
+                sha256,
+            };
+            // For a sanitizer, this has just the right size.
+            let signature = signature.to_vec().into_boxed_slice();
+            let verify = if is_raw {
+                sb_public_key_verifies_raw
+            } else {
+                sb_public_key_verifies
+            };
+            let mut verified = true;
+            psa::start_call();
+            // SAFETY: the key is initialized, and the signature is valid for its
+            // length. The others are values with the right types.
+            let result = result_from_c(unsafe {
+                verify(
+                    &self.anchor.key,
+                    &digest,
+                    signature.as_ptr(),
+                    signature.len(),
+                    &mut verified,
+                )
+            });
+            psa::check_call();
+            assert!(result.is_ok() || !verified, "it failed, but is verified");
+            result.map(|()| verified)
         }
     }
 
@@ -428,6 +525,7 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
     }
     for command in [
         Command::SetComponentIndex(0),
+        Command::SetAllComponents,
         Command::OverrideParameters(Parameters::default()),
         Command::ImageMatch,
         Command::Swap,
@@ -451,7 +549,7 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
         source_component,
         image_digest
     );
-    add_type!(RawRun, ready, started, has_swapped, start);
+    add_type!(RawRun, ready, started, has_swapped, matches, start);
     #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
     {
         add_type!(mcuboot::RawFrontEnd, digest, content, size);

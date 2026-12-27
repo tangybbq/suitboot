@@ -84,14 +84,23 @@ struct Component<'a> {
     matches: bool,
 }
 
+/// The components that the commands are for. An index is always of one that
+/// exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selected {
+    /// None has been set yet.
+    Nothing,
+    One(u32),
+    All,
+}
+
 /// The state that the commands work on.
 #[derive(Debug)]
 pub(crate) struct Executor<'a> {
     /// Where the parts of the image are, whichever component it is in.
     content: Content,
     components: [Component<'a>; COMPONENTS],
-    /// Which one is set, or `None` at first. It is always one that exists.
-    current: Option<u32>,
+    selected: Selected,
     pending: Option<PendingSwap<'a>>,
     has_written: bool,
     has_swapped: bool,
@@ -111,7 +120,7 @@ impl<'a> Executor<'a> {
         Executor {
             content,
             components: images.map(component),
-            current: None,
+            selected: Selected::Nothing,
             pending,
             has_written: false,
             has_swapped: false,
@@ -144,16 +153,29 @@ impl<'a> Executor<'a> {
         self.has_swapped
     }
 
-    /// The image of the current component, if it is known to match.
+    /// The image that the commands are about, wherever it is now. Only one
+    /// component has it: before a swap that is the one to install, and after it
+    /// the primary slot. There is none if a swap failed.
+    pub(crate) fn image(&self) -> Option<ImageView<'a>> {
+        self.components.iter().find_map(|component| component.image)
+    }
+
+    /// The image of the current component, if it is known to match. If all of
+    /// them are selected, none counts.
     pub(crate) fn matched(&self) -> Option<ImageView<'a>> {
-        let component = &self.components[self.current? as usize];
+        let Selected::One(index) = self.selected else {
+            return None;
+        };
+        let component = &self.components[index as usize];
         component.image.filter(|_| component.matches)
     }
 
-    /// The current component, which has to have been set.
+    /// The current component. There has to be exactly one.
     fn current(&mut self) -> Result<&mut Component<'a>, Error> {
-        let index = self.current.ok_or(Error::CommandRefused)?;
-        Ok(&mut self.components[index as usize])
+        match self.selected {
+            Selected::One(index) => Ok(&mut self.components[index as usize]),
+            Selected::Nothing | Selected::All => Err(Error::CommandRefused),
+        }
     }
 
     /// Run one command. The result is where to start the image, if this was the
@@ -168,6 +190,7 @@ impl<'a> Executor<'a> {
     ) -> Result<Option<Start>, Error> {
         match command {
             Command::SetComponentIndex(index) => self.set_component_index(*index)?,
+            Command::SetAllComponents => self.selected = Selected::All,
             Command::OverrideParameters(parameters) => self.override_parameters(parameters)?,
             Command::ImageMatch => self.image_match(devices, buffer)?,
             Command::Swap => self.swap(devices, buffer)?,
@@ -180,20 +203,17 @@ impl<'a> Executor<'a> {
         if index as usize >= COMPONENTS {
             return Err(Error::CommandRefused);
         }
-        self.current = Some(index);
+        self.selected = Selected::One(index);
         Ok(())
     }
 
     fn override_parameters(&mut self, new: &Parameters) -> Result<(), Error> {
-        let parameters = &mut self.current()?.parameters;
-        if new.image_digest.is_some() {
-            parameters.image_digest = new.image_digest;
-        }
-        if new.image_size.is_some() {
-            parameters.image_size = new.image_size;
-        }
-        if new.source_component.is_some() {
-            parameters.source_component = new.source_component;
+        if self.selected == Selected::All {
+            for component in &mut self.components {
+                component.parameters.set(new);
+            }
+        } else {
+            self.current()?.parameters.set(new);
         }
         Ok(())
     }
@@ -233,7 +253,7 @@ impl<'a> Executor<'a> {
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
         let source = self.current()?.parameters.source_component;
-        if self.current != Some(PRIMARY) || source != Some(UPGRADE) {
+        if self.selected != Selected::One(PRIMARY) || source != Some(UPGRADE) {
             return Err(Error::CommandRefused);
         }
         let source = &self.components[UPGRADE as usize];
@@ -293,7 +313,7 @@ impl<'a> Executor<'a> {
 
     fn invoke(&mut self) -> Result<Start, Error> {
         // Only the primary slot is ever started.
-        if self.current != Some(PRIMARY) {
+        if self.selected != Selected::One(PRIMARY) {
             return Err(Error::CommandRefused);
         }
         let image = self.matched().ok_or(Error::CommandRefused)?;

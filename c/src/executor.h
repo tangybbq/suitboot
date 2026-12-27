@@ -91,6 +91,14 @@ struct sb_component {
 	bool matches;
 };
 
+/* The components that the commands are for. */
+enum sb_selected {
+	/* None has been set yet. */
+	SB_SELECTED_NOTHING,
+	SB_SELECTED_ONE,
+	SB_SELECTED_ALL,
+};
+
 /*
  * The state that the commands work on.  It refers to the pages of the images,
  * and to the pending swap, which have to outlive it.  It copies the images
@@ -100,8 +108,8 @@ struct sb_executor {
 	/* Where the parts of the image are, whichever component it is in. */
 	struct sb_content content;
 	struct sb_component components[SB_COMPONENTS];
-	/* Whether a component is set, and which.  It always exists. */
-	bool has_current;
+	enum sb_selected selected;
+	/* If one is selected: which.  It always exists. */
 	uint32_t current;
 	/* This is NULL if there is none, or once it was used. */
 	const struct sb_pending_swap *pending;
@@ -138,8 +146,18 @@ bool sb_executor_has_written(const struct sb_executor *executor);
 bool sb_executor_has_swapped(const struct sb_executor *executor);
 
 /*
- * The image of the current component, or NULL if it is not known to match.  It
- * is only valid until the next command.
+ * The image that the commands are about, wherever it is now.  Only one
+ * component has it: before a swap that is the one to install, and after it the
+ * primary slot.  This is NULL if a swap failed.  It is only valid until the
+ * next command.
+ */
+const struct sb_image_view *
+sb_executor_image(const struct sb_executor *executor);
+
+/*
+ * The image of the current component, or NULL if it is not known to match.  If
+ * all of them are selected, none counts.  It is only valid until the next
+ * command.
  */
 const struct sb_image_view *
 sb_executor_matched(const struct sb_executor *executor);

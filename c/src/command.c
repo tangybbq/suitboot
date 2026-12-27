@@ -2,6 +2,23 @@
 
 #include "command.h"
 
+void sb_parameters_set(struct sb_parameters *parameters,
+		       const struct sb_parameters *new)
+{
+	if (new->has_image_digest) {
+		parameters->has_image_digest = true;
+		parameters->image_digest = new->image_digest;
+	}
+	if (new->has_image_size) {
+		parameters->has_image_size = true;
+		parameters->image_size = new->image_size;
+	}
+	if (new->has_source_component) {
+		parameters->has_source_component = true;
+		parameters->source_component = new->source_component;
+	}
+}
+
 void sb_synthesized_init(struct sb_synthesized *synthesized,
 			 enum sb_sequence sequence,
 			 const struct sb_digest *digest, uint32_t size)
