@@ -195,6 +195,86 @@ size_t sim_commands(const struct sb_front_end *front_end,
 	return count;
 }
 
+/* Read the commands of one sequence. */
+static enum sb_error read_sequence(const struct sb_flash *devices,
+				   const struct sb_image_view views[2],
+				   const struct sb_suit_manifest *manifest,
+				   enum sb_sequence sequence,
+				   size_t moves_after,
+				   struct sim_command *commands, size_t room,
+				   size_t *count)
+{
+	struct sb_suit_commands place;
+	sb_suit_commands_init(&place, manifest, sequence);
+	bool found = true;
+	while (found) {
+		const struct sb_image_view *view =
+			&views[*count >= moves_after ? 1 : 0];
+		struct sb_command command;
+		enum sb_error error = sb_suit_commands_next(
+			&place, devices, view, &command, &found);
+		if (error != SB_OK) {
+			return error;
+		}
+		if (found) {
+			if (*count == room) {
+				return SB_ERROR_BUFFER_TOO_SMALL;
+			}
+			commands[(*count)++] = from_command(&command);
+		}
+	}
+	/* It stays at the end. */
+	struct sb_command command;
+	enum sb_error error = sb_suit_commands_next(&place, devices, &views[1],
+						    &command, &found);
+	return found ? SB_ERROR_COMMAND_REFUSED : error;
+}
+
+enum sb_error sim_suit_read(const struct sb_flash *devices,
+			    const struct sb_layout *layout, uint32_t offset,
+			    uint32_t len, size_t moves_after,
+			    struct sim_command *commands, size_t room,
+			    struct sim_suit *result)
+{
+	*result = (struct sim_suit){ 0 };
+	struct sb_pages pages;
+	enum sb_error error =
+		sb_pages_init_from_layout(&pages, devices, layout);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_image_view views[2];
+	sb_image_view_init_requested(&views[0], &pages);
+	sb_image_view_init_primary(&views[1], &pages, SB_READING_STABLE);
+
+	struct sb_range range;
+	error = sb_range_init(&range, offset, len);
+	if (error == SB_OK) {
+		error = sb_suit_envelope_open(&result->envelope, devices,
+					      &views[0], &range);
+	}
+	struct sb_suit_manifest manifest;
+	if (error == SB_OK) {
+		result->has_envelope = true;
+		error = sb_suit_manifest_open(&manifest, devices, &views[0],
+					      &result->envelope.manifest);
+	}
+	if (error == SB_OK) {
+		result->has_manifest = true;
+		result->sequence_number =
+			sb_suit_manifest_sequence_number(&manifest);
+		result->components = sb_suit_manifest_components(&manifest);
+	}
+	for (uint32_t i = 0; i < 3 && error == SB_OK; i++) {
+		error = read_sequence(devices, views, &manifest,
+				      (enum sb_sequence)i, moves_after,
+				      &commands[i * room], room,
+				      &result->counts[i]);
+	}
+	sb_pages_deinit(&pages);
+	return error;
+}
+
 enum sb_error sim_front_end_next(const struct sb_front_end *front_end,
 				 struct sb_commands *commands,
 				 const struct sb_flash *devices,

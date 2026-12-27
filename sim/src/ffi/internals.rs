@@ -5,6 +5,8 @@
 //! The commands and the content of an image are private in the Rust as well, so
 //! there are types for them here.
 
+mod suit;
+
 use std::cell::Cell;
 
 use suitboot::digest::Digest;
@@ -13,6 +15,8 @@ use suitboot::flash::{Error, Flash};
 use super::{CCode, c, result_from_c};
 use crate::config::Slots;
 use crate::trust::Start;
+
+pub use suit::{Suit, SuitEnvelope, SuitRange, read_suit};
 
 /// The component that is the image in the primary slot.
 pub const PRIMARY: u32 = 0;
@@ -550,6 +554,26 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
         image_digest
     );
     add_type!(RawRun, ready, started, has_swapped, matches, start);
+    add_type!(SuitRange, offset, len);
+    add_type!(
+        SuitEnvelope,
+        digest,
+        digest_bytes,
+        protected_header,
+        key_id,
+        signature,
+        hashed,
+        manifest
+    );
+    add_type!(
+        suit::RawSuit,
+        has_envelope,
+        envelope,
+        has_manifest,
+        sequence_number,
+        components,
+        counts
+    );
     #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
     {
         add_type!(mcuboot::RawFrontEnd, digest, content, size);

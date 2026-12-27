@@ -250,6 +250,67 @@ The SUIT algorithm profiles recommend HSS/LMS, and have none for P-384.
 A trusted key is given as its SPKI structure in DER, with an uncompressed
 point. The code computes the key's hash itself.
 
+## The SUIT format
+
+So far this has only the decoder, which finds the parts of an envelope and
+gives the commands of its manifest. Nothing uses it yet, apart from its
+tests. [design.md](design.md) has the decisions about the format, and why
+the decoder is our own.
+
+**Everything that is not listed here is refused.** Nothing is skipped
+because it is not known, as the loader would then not do what the manifest
+says. The decoder also stays small: it never recurses, and a count that is
+too large ends where the data does.
+
+- **Only the deterministic encoding is accepted** (RFC 8949, section
+  4.2.1). Numbers and lengths have their shortest form, no length is
+  indefinite, the keys of a map are in order without duplicates, and
+  nothing is left over at the end. Two readers then cannot disagree on what
+  an envelope says.
+- **The envelope** has tag 107, and exactly the authentication wrapper and
+  the manifest. Severed members and integrated payloads are refused.
+- **The authentication wrapper** has a SHA-256 digest and one `COSE_Sign1`.
+  The protected header says ESP256 and nothing else, and the unprotected
+  header has only the `kid`, with 32 bytes. The payload is null, as it is
+  the digest, and the signature has 64 bytes.
+- **The manifest** has its version, its sequence number and the common
+  part. It can also have set-version, validate, invoke, payload-fetch and
+  install.
+  - The sequence number can have 64 bits.
+  - set-version has to be a list of integers. It is not used yet.
+  - payload-fetch is for what downloads the image, and is never run here.
+    So what is in it does not matter, as long as it is not empty.
+- **The common part** has one or two components and the shared sequence.
+  The components are `[h'00', h'00']` for the primary slot, and then
+  `[h'00', h'01']` for the upgrade slot.
+- **The commands** are the ones [above](#commands), and so are the
+  parameters. The size has at most 32 bits. The reporting policy of a
+  command has to be a valid one, and is then ignored.
+- **The shared sequence can have any of the commands.** The draft does not
+  allow swap or invoke there. The executor checks them wherever they are,
+  so an exception in the decoder would gain nothing.
+
+Each sequence is given after the shared one:
+
+- **A sequence that the manifest does not have gives no commands**, not
+  even the shared ones.
+- **With one component, choosing it comes first**, as the manifest does not
+  have to do that. All of the components are then only that one, so `true`
+  chooses the primary slot and not both.
+- **With two, both sequences have to begin with set-component-index.** The
+  draft requires that, at the end of section 6.2.
+- **An index has to be that of a component in the manifest.** This goes for
+  source-component as well.
+
+**A mistake in a sequence is only found when its commands are read**, and
+the ones before it have been given by then. An error in the validate
+sequence does not stop an install. The signature shows that this is a
+mistake by whoever signed the image, as for one that leaves out a check.
+
+Everything that is wrong with the data gives the same error as a bad
+signature. An error from reading is passed up as it is, and is never taken
+to say something about the data.
+
 ## Checking it
 
 Each sample directory has the same image in both formats:

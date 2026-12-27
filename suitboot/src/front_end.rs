@@ -42,6 +42,9 @@ mod accept_list;
 mod mcuboot;
 #[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
 mod none;
+// This only has a decoder so far, which nothing but its tests uses.
+#[cfg(test)]
+mod suit;
 
 #[cfg(feature = "front-end-test")]
 use accept_list as selected;

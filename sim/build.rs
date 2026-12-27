@@ -150,6 +150,10 @@ fn build_suitboot(psa: &Path) {
         }
     };
     files.push(format!("../c/src/front_end/{front_end}.c").into());
+    // This is not a front end yet, and only its own tests use it.
+    files.extend(
+        ["cbor", "metadata"].map(|name| format!("../c/src/front_end/suit/{name}.c").into()),
+    );
     files.sort();
 
     for call in PSA_SHIMS {

@@ -261,7 +261,7 @@ works, so that the rest can be built for both image formats together.
         and how a body that was moved is refused.
   - [x] Prepare the interface: a command for all components, reading from
         an image that moves, and raw signatures.
-  - [ ] The decoder in Rust and C, with malformed input as tests.
+  - [x] The decoder in Rust and C, with malformed input as tests.
   - [ ] The front end in Rust.
   - [ ] The same in C.
   - [ ] Whole upgrades with signed SUIT images, and power loss.

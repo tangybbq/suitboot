@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "../../c/src/front_end.h"
+#include "../../c/src/front_end/suit/metadata.h"
 #include "suitboot/boot.h"
 
 /* The parameters that a command has. */
@@ -72,6 +73,29 @@ size_t sim_commands(const struct sb_front_end *front_end,
 		    const struct sb_flash *devices,
 		    const struct sb_buffer *buffer, uint32_t sequence,
 		    struct sim_command *commands);
+
+/* What was read of a SUIT envelope before the first error. */
+struct sim_suit {
+	bool has_envelope;
+	struct sb_suit_envelope envelope;
+	bool has_manifest;
+	uint64_t sequence_number;
+	uint32_t components;
+	/* How many commands each sequence has, by its number. */
+	size_t counts[3];
+};
+
+/*
+ * Read the SUIT envelope at this place in the image, and then the commands of
+ * every sequence.  Each of those has `room` commands, one after the other.  The
+ * image is the one that was requested, and then the one in the primary slot,
+ * which is used after `moves_after` commands of each sequence.
+ */
+enum sb_error sim_suit_read(const struct sb_flash *devices,
+			    const struct sb_layout *layout, uint32_t offset,
+			    uint32_t len, size_t moves_after,
+			    struct sim_command *commands, size_t room,
+			    struct sim_suit *result);
 
 /*
  * What c/src/boot.c calls instead of sb_front_end_next(), which this passes the
