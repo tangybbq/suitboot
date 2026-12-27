@@ -27,8 +27,8 @@ This rests on a few rules:
    number of pages must fit the slots, so that no operation can read or
    write outside them. A mistake here could overwrite something else, and
    authenticating the image would not catch it.
-6. **Anti-rollback checks apply on every path**, including a revert. See
-   [Downgrades](#downgrades).
+6. **Anti-rollback checks, if enabled, apply on every path**, including a
+   revert. See [Downgrades](#downgrades).
 
 These assume that the primary slot cannot be changed between the check and
 the code running. If it is in external flash and is executed in place,
@@ -138,6 +138,13 @@ cannot lower**, and every image has a signed security counter.
   primary slot, but only once no upgrade is under way**, and after the
   image was authenticated. That is on the first boot after it was
   confirmed.
+
+**It is a feature that is enabled or not when suitboot is built**: a Cargo
+feature in Rust, with an equivalent in C. Without it, the bootloader
+neither checks the device's counter nor raises it, so any image that
+authenticates can be installed. That suits development, where every build
+can have a new number and still be replaced by an older one. Images have
+the same format either way, and are always authenticated.
 
 While a new image is being tested, the counter still allows the old one, so
 a revert works. After that the old image is refused, whether it comes as an

@@ -258,7 +258,8 @@ works, so that the rest can be built for both image formats together.
 
 - [ ] SUIT manifests, starting with the commands that are there already.
 - [ ] Rollback protection with a counter, as in `docs/security.md`. This
-      includes counters with a limited number of updates, and locking one.
+      is a compile-time feature. It includes counters with a limited number
+      of updates, and locking one.
 - [ ] Encryption, including AES-256, and the ways to transport a key.
 - [ ] Permanent upgrades, cancelling a request, and asking what state an
       upgrade is in.

@@ -54,8 +54,10 @@ This records what has been decided and what has not. Paths starting with
   stop an upgrade. The new image is not tested first, as there is nothing
   to go back to. See [swap.md](swap.md#no-old-image-to-keep).
 - **Rollback protection will use a security counter in trusted storage**,
-  raised only once an image was confirmed. It comes later, and nothing
-  before then may rule it out. See [security.md](security.md#downgrades).
+  raised only once an image was confirmed. It is a compile-time feature, as
+  development devices have to be able to go back to older builds. It comes
+  later, and nothing before then may rule it out. See
+  [security.md](security.md#downgrades).
 - **Encryption waits** until at least one signature algorithm works. It
   does not have to be compatible with MCUboot's. See
   [features.md](features.md#encryption).
