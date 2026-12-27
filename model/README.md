@@ -20,9 +20,9 @@ not. For the second, only the paged encodings of the marks are modeled,
 with each mark overwritten in place. Encodings that were not chosen are
 only checked with `--all`.
 
-It also covers an encrypted upgrade slot, two images that are upgraded
-together, and upgrades that are never reverted. The code has none of these
-yet.
+It also covers a primary slot with nothing to keep, an encrypted upgrade
+slot, two images that are upgraded together, and upgrades that are never
+reverted. The code only has the first of these yet, and only in Rust.
 
 Interrupted flash that stays as it first reads may still change once the
 upgrade has finished. Where that depends on the assumption, the model lets

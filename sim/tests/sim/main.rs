@@ -148,6 +148,7 @@ mod hash_swap;
 mod hash_table;
 mod image;
 mod lifetimes;
+mod old_image;
 mod page_hash;
 mod prepare;
 mod request;

@@ -378,7 +378,7 @@ fn cleaning_up_erases_the_request_first(code: Code) {
                 "table",
             );
             if is_sectored(&config) {
-                let marks = size - 12 * 16;
+                let marks = size - 14 * 16;
                 return vec![(marks - marks % page_size, "marks"), table];
             }
             let (a, b) = ((size - 2 * page_size, "A"), (size - page_size, "B"));

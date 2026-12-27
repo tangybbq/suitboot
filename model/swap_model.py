@@ -9,7 +9,9 @@ can cause a failure, or shows that no number of them can.
 
 A "loss" here is one that interrupts an operation.  Copying a page, erase
 and write together, is one operation.  Losing power between operations
-damages nothing, so it is allowed at any time and is not counted.
+damages nothing, so it is allowed at any time and is not counted.  Where an
+old image is only replaced, that includes a reset after a page of the
+primary slot is erased and before it is written.
 
 Run with no arguments to check everything docs/swap.md claims.  The exit
 status is nonzero if any result differs from what is expected.
@@ -76,6 +78,9 @@ class Config:
     encrypted: bool = False
     # The upgrade is not tested, and cannot be reverted.
     permanent: bool = False
+    # Which page of the old image cannot be read, so that it cannot be started.
+    # "All" means that none of it is known, and that it may be unstable.
+    bad_old: object = None
     # Rules left out, to show that they are needed.
     without: frozenset = field(default_factory=frozenset)
 
@@ -158,8 +163,12 @@ class Boot:
         for a in locs:
             self.set(a, firm(BLANK))
 
-    def replace(self, locs, loc, value):
-        """Erase, then write one cell: a single operation."""
+    def replace(self, locs, loc, value, gap=False):
+        """Erase, then write one cell: a single operation.
+
+        With `gap`, a reset between the two is allowed as well, and is not
+        counted.
+        """
         if self.cfg.no_erase:
             assert locs == [loc]
             if value != BLANK or "write-blank" not in self.cfg.without:
@@ -167,7 +176,7 @@ class Boot:
             return
         self.erase(locs)
         if value != BLANK:          # a blank page is never written
-            self.write(loc, value, continued=True)
+            self.write(loc, value, continued=not gap)
 
     def overwrite(self, loc, value):
         """Write to memory that needs no erase, whatever it holds."""
@@ -362,7 +371,8 @@ def check_swap(cfg, old, new, direction):
 # ----------------------------------------------------------------------
 # The whole upgrade
 
-MARKS = ("requested", "started", "testing", "confirmed", "revert", "finished")
+MARKS = ("requested", "started", "testing", "confirmed", "revert", "finished",
+         "replacing")
 UPGRADES = 2
 
 
@@ -391,13 +401,16 @@ class Upgrade:
             if "finish-both" not in cfg.without:
                 self.both = a[0]
             self.where = {"started": a, "testing": a, "confirmed": a,
+                          "replacing": a,
                           "requested": b, "revert": b, "finished": b}
         elif cfg.encoding == "write-once":
             self.where = {m: [(m, 0)] for m in MARKS}
             self.where["revert"] = self.where["confirmed"]
+            self.where["replacing"] = self.where["started"]
         else:
             a, b = [("mark", 0)], [("mark", 1)]
             self.where = {"requested": a, "started": b, "testing": a,
+                          "replacing": b,
                           "confirmed": b, "revert": b,
                           "finished": [("finished", 0)]}
 
@@ -405,6 +418,12 @@ class Upgrade:
         cells = {self.count: firm(0), self.ended: firm(False)}
         for swap, table in zip(self.swaps, self.tables):
             cells.update(swap.flash("install"))
+            if self.cfg.bad_old in ("first", "last"):
+                bad = 0 if self.cfg.bad_old == "first" else -1
+                cells[swap.P[bad]] = firm(BAD)
+            elif self.cfg.bad_old:
+                cells.update({a: Cell(frozenset({v, BAD, BLANK}), True)
+                              for a, v in zip(swap.P, swap.old)})
             cells[swap.U[-1]] = firm("z")
             cells[table] = firm(BLANK)
         for places in self.where.values():
@@ -482,6 +501,9 @@ class Upgrade:
 
     def bootloader(self, run):
         has = lambda mark: self.has(run, mark)
+        if self.is_in_doubt(run):
+            self.replace_old(run)
+            return
         if self.closed(run):
             if self.cfg.sectored and has("finished") \
                     and run.read(self.first) != "closed":
@@ -493,12 +515,19 @@ class Upgrade:
                     self.mark(run, "finished")
                 run.replace([self.both], self.both, "finished")
             self.end(run)
+            if run.outcome == "requested":
+                # Only replacing the old image ends without a swap.
+                run.outcome = "confirmed"
             if run.outcome == "started":
                 # Power was lost after this was recorded.
                 was_reverted = self.is_old(run) and not self.cfg.permanent
                 run.outcome = "reverted" if was_reverted else "confirmed"
             return
-        if has("revert") or (has("testing") and not has("confirmed")):
+        if has("replacing") or (
+                self.both and any(run.read(a) == "replacing"
+                                  for a in self.where["requested"])):
+            self.replace_old(run)
+        elif has("revert") or (has("testing") and not has("confirmed")):
             if not self.has_tables(run):
                 raise Failure("no table for a revert")
             if run.outcome == "confirmed":
@@ -523,6 +552,9 @@ class Upgrade:
                     run.outcome == "confirmed" and not self.cfg.permanent):
                 self.wrong(f"a {run.outcome} upgrade was started again")
             if not has("started") and self.is_unprepared(run):
+                if not self.is_old(run) or self.cfg.bad_old == "all":
+                    self.replace_old(run)
+                    return
                 self.prepare(run)
             if not self.has_tables(run):
                 raise Failure("no table for an install")
@@ -541,6 +573,60 @@ class Upgrade:
                 run.outcome = "confirmed"
             else:
                 self.mark(run, "testing")
+
+    def is_in_doubt(self, run):
+        """Whether "finished" may be from before an old image was replaced again.
+
+        A unit of it can read as blank in a boot that then copies the image
+        again, and be there in the next.  The second unit is only written
+        once there was a complete copy, so both are enough.
+        """
+        return self.cfg.sectored and self.has(run, "replacing") \
+            and self.has(run, "finished") \
+            and run.read(self.first) != "closed" \
+            and "check-copy" not in self.cfg.without \
+            and any(run.read(a) != "finished" for a in self.where["finished"])
+
+    def replace_old(self, run):
+        """Copy the new image, if there is no old one to go back to.
+
+        It stays whole in the upgrade slot, so this can always start again.
+        The mark shows that it has to, whatever is in the primary slot.  That
+        can look like the new image, or even like the old one, if this
+        happens to repair it.
+        """
+        pages = [(p, u, v, w) for swap in self.swaps
+                 for p, u, v, w in zip(swap.P, swap.U, swap.new,
+                                       swap.new_in_U)]
+        if any(run.read(u) != w for p, u, v, w in pages):
+            raise Failure("no whole image to copy")
+        if self.cfg.sectored:
+            if any(run.read(a) != BLANK for a in self.where["finished"]) \
+                    and (self.is_new(run)
+                         or "check-copy" in self.cfg.without):
+                # The copy was complete before this was written, and was not
+                # started again in a boot that did not see it.
+                self.finish(run)
+                run.outcome = "confirmed"
+                return
+            if "replacing" not in self.cfg.without:
+                self.mark(run, "replacing")
+        elif "replacing" not in self.cfg.without:
+            # It goes on both pages, so that one is always left while the
+            # other is written.  Either may only look complete, so write both
+            # on every boot, starting with one that is not there.
+            pair = [self.where["replacing"][0], self.where["requested"][0]]
+            if run.read(pair[0]) == "replacing":
+                pair.reverse()
+            if "replacing-both" in self.cfg.without:
+                pair = pair[:1] if pair[0] == self.where["replacing"][0] \
+                    else pair[1:]
+            for a in pair:
+                run.replace([a], a, "replacing")
+        for p, u, v, w in pages:
+            run.replace([p], p, v, gap=True)
+        self.finish(run)
+        run.outcome = "confirmed"
 
     def is_unprepared(self, run):
         """Whether to prepare a swap, given that "started" is not there.
@@ -566,13 +652,13 @@ class Upgrade:
                  for swap in self.swaps]
         if "copy-last" in self.cfg.without:
             steps = []
-        copies = [step[0] for step in steps]
         steps += [(table, None, None) for table in self.tables]
         order = [step[0] for step in steps] + self.where["started"]
         for n, (loc, source, contents) in enumerate(steps):
-            later = [a for a in order[n + 1:]
-                     if self.cfg.sectored or a not in copies
-                     or "stale-copies" in self.cfg.without]
+            # Paged flash can have old marks and copies in these places, and
+            # everything is just written again.
+            later = order[n + 1:] if self.cfg.sectored \
+                or "stale-copies" in self.cfg.without else []
             if any(run.read(a) != BLANK for a in later):
                 continue
             if source is None:
@@ -591,6 +677,8 @@ class Upgrade:
                 run.replace([loc], loc, contents)
 
     def start_image(self, run):
+        if self.cfg.bad_old and run.outcome in (None, "reverted"):
+            return      # nothing was asked for, so this is as it was
         if any(run.cells[a].suspect for swap in self.swaps for a in swap.P):
             raise Failure("booted a suspect page")
         old, new = self.is_old(run), self.is_new(run)
@@ -798,6 +886,25 @@ SECTIONS = {
               None),
         Check("grouped, no erase", Config(no_erase=True, permanent=True), 1),
         Check("sectored", Config("sectored", permanent=True), 1),
+    ],
+    "No old image to keep, any wrong result": [
+        *(Check(f"{bad} of it is bad{name}",
+                Config(encoding, bad_old=bad, **options), 1)
+          for bad in ("all", "first", "last")
+          for name, encoding, options in (
+              ("", "grouped", {}),
+              (", no erase", "grouped", {"no_erase": True}),
+              (", sectored", "sectored", {}))),
+        *(Check(f"{bad} of it is bad, assumption",
+                Config(assume=True, bad_old=bad), None)
+          for bad in ("all", "first", "last")),
+        Check('no "replacing"',
+              without("replacing", bad_old="last", assume=True), 2, 1),
+        Check('"replacing" on one page',
+              without("replacing-both", bad_old="last", assume=True), 2, 2),
+        Check('sectored: "finished" counts without a copy',
+              without("check-copy", encoding="sectored", bad_old="last"), 1,
+              1),
     ],
     "Controls: a rule left out, which should fail sooner": [
         Check("encrypted: unchanged pages not left out",

@@ -230,8 +230,13 @@ What is in flash, and the application's part:
 - [ ] **The same in C.** Until then, the tests of whole upgrades only run
       on the Rust. `C_UPGRADES` in `sim/build.rs` turns them on again.
 - [x] **Decide** how the number of pages is found. Each image's metadata
-      says how large it is. If the old one is not accepted, every page that
-      an image can use is kept.
+      says how large it is.
+- [x] **Decide** what happens if the old image is damaged. It is replaced
+      by the new one, without a swap. The Rust does this.
+- [ ] **Look into a control in the model.** "Two images: tables erased
+      before marks" leaves out a rule, and is expected to fail after one
+      loss. Since an old image can be replaced, it takes two. Find out why,
+      and whether it still shows that the rule is needed.
 
 Interfaces:
 

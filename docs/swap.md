@@ -43,7 +43,12 @@ reverting, and cleaning up.
 
 - **What counts as a loss.** A reset between operations damages nothing,
   and does not count. The exception is a reset after a page is erased and
-  before it is written, while other flash is unstable.
+  before it is written, while other flash is unstable. If the image is only
+  [replaced](#no-old-image-to-keep), such a reset does not count for the
+  pages of the primary slot, but it does for the two pages with the marks
+  on paged flash. If the first write of "replacing" was interrupted, either
+  page may be the unstable one, and nothing shows which. A reset after the
+  other is erased can leave no marks at all.
 - **Interrupted flash that keeps reading the same way** is the
   [assumption](#assumption-about-interrupted-flash) below. It is only
   needed until the upgrade finishes, or on cleaning up, until that is done.
@@ -196,9 +201,8 @@ erased. There, everything is written in order, to space that was blank:
   written, and the application can clean up and try again.
 
 **The number of pages** is that of the larger image, and each image's own
-metadata says how large it is. Nothing may say so for the old one, if the
-primary slot is empty or its image is not accepted. Every page that an
-image can use is then kept, which only takes longer.
+metadata says how large it is. If the old one is not accepted, there is no
+swap (see [No old image to keep](#no-old-image-to-keep)).
 
 **Several interruptions can use up the rewrites that the device allows.**
 If power is lost during a write, and there is another reset after it was
@@ -230,6 +234,60 @@ the install continues.
 of the table comes before its entries, and there may be no room in memory
 for them all. A new swap then does not compare the pages with the table,
 which would take a third pass. A resumed swap still does.
+
+## No old image to keep
+
+If the image in the primary slot does not authenticate, there is nothing to
+go back to, and a swap would only save something that can never be started.
+It may not even be possible, as a page of it may be unreadable. The slot
+can also be empty. The bootloader then replaces it instead:
+
+1. authenticate the new image, at the start of the upgrade slot
+2. write "replacing"
+3. copy each page of it to the primary slot, `P[i] = U[i]`
+4. compare the two, and write "finished"
+
+There is no table, no "started" and no test boot. The new image stays whole
+in the upgrade slot, so if power is lost, all of this is done again. That
+goes on until "finished" is there, whatever is in the primary slot.
+
+**"Replacing" is needed because the primary slot can mislead.** After an
+interruption, it can look like the whole new image although its last page
+is unstable. It can even look like the old image, if both have the same
+page where the old one was damaged. A swap would then leave out that page,
+as it does not change, and never make it stable.
+
+- On paged flash, "replacing" is on both pages, so that one is left while
+  the other is written. Both are written again on each boot, before the
+  primary slot is touched, since either may have been interrupted, and an
+  interrupted "finished" may read as valid later. The first to be written
+  is one that is not valid.
+- On sectored flash, "finished" cannot be erased to start again, and the
+  device may not allow it to be completed either. If anything of it is
+  there, the slot was complete at some time. The copy is then left as it
+  is, but only if every page is the same as in the new image. Otherwise it
+  is made again.
+
+**"Finished" is not enough while "replacing" is there**, on sectored flash.
+Its first unit may have been interrupted, and read as blank on the next
+boot, which then starts the copy again and erases a page. If that boot is
+reset, the unit may read as valid, or as something else, on the one after.
+Without comparing the pages, the upgrade would count as over, with no image
+to start. Only both units together are taken as they are, as the second is
+written after the first, once a complete copy was there.
+
+The pages are compared with the new image because it is not enough for the
+primary slot to authenticate. What a copy leaves when it is interrupted can
+read as the old image, if a page that is blank there was just erased.
+
+What was in the primary slot is lost, so the old image has to fail its
+check twice in a row, in case one read was wrong. An error of the device is
+not such a failure.
+
+If a valid table shows that a swap had started, that is resumed first, as
+an old image could still be put back. It is only replaced if the swap
+cannot go on, nothing was written, and the marks do not show that it had
+started.
 
 ## Operation list
 
@@ -360,6 +418,7 @@ The marks are:
 | testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
 | confirmed | application | once it is satisfied | decides against a revert |
 | revert | bootloader | before the first revert step | makes the decision firm |
+| replacing | bootloader | before the first page, if there is [no old image to keep](#no-old-image-to-keep) | shows that the primary slot has to be written again |
 | finished | either | after confirming, or after the last revert step | shows that nothing is left to do |
 
 "Started" is needed to survive a single loss on paged flash. The model
@@ -374,13 +433,18 @@ fails. The check comes before "started" or "revert" is written:
 
 1. "Finished" or "closed" (see [Cleaning up](#cleaning-up)) is present, or
    there are no marks: boot the primary slot. An ending that was
-   interrupted is completed first, as each encoding describes.
-2. "Revert" is present, or "testing" without "confirmed": write "revert",
+   interrupted is completed first, as each encoding describes. While
+   "replacing" is there, "finished" may [not be
+   enough](#no-old-image-to-keep).
+2. "Replacing" is present: copy the new image again, write "finished", and
+   boot.
+3. "Revert" is present, or "testing" without "confirmed": write "revert",
    run or resume the revert, write "finished", and boot.
-3. "Confirmed" is present: write "finished", and boot.
-4. "Started" or "requested" is present: [prepare the
+4. "Confirmed" is present: write "finished", and boot.
+5. "Started" or "requested" is present: [prepare the
    swap](#preparing-the-swap) if it was not, write "started", run or resume
-   the install, write "testing", and boot.
+   the install, write "testing", and boot. If there is [no old image to
+   keep](#no-old-image-to-keep), replace it instead.
 
 If a swap needs a table, and there is no valid one, the state did not come
 from losing power. The primary slot is then booted if it authenticates, and
@@ -473,8 +537,8 @@ trailer.
 
 | Page | Marks |
 |---|---|
-| A | started, testing, confirmed |
-| B | requested, revert, finished |
+| A | started, testing, confirmed, replacing, finished |
+| B | requested, revert, replacing, finished |
 
 Writing a mark replaces the one before it on that page. If that is
 interrupted, both are lost, but what is left on the other page always leads
@@ -489,6 +553,8 @@ to something that is safe to repeat:
   again.
 - **"Finished" is lost after a revert.** This is the same, and the revert
   finds nothing left to do.
+- **"Replacing" is lost.** The other page has it too, or "requested". The
+  copy is made again, from the beginning.
 - **"Confirmed" and "finished" are both lost.** There are no marks, and the
   primary slot is booted, which is the confirmed image.
 
@@ -560,6 +626,11 @@ Marks are written to blank units, without an erase:
   unit of it that is missing.
 - "Confirmed" and "revert" have separate units, and "revert" takes
   precedence.
+- For "replacing", one valid unit is enough to go on. The device may refuse
+  to write the other, and there is no old image to start instead.
+
+There are seven marks in the trailer, so they take 14 units. "Closed" is in
+`U[0]`.
 
 One unit for each mark would survive a single loss, but not two.
 
@@ -643,8 +714,14 @@ one loss without the assumption, and none failed. With it, on paged flash:
 | Two images upgraded together | 1 page each | any number |
 | Permanent upgrade | 1 or 2 pages | any number |
 
-More losses on sectored flash were not tried for these. The copy and the
-table are each a single write in the model, so it does not cover how a
+Replacing an old image that cannot be started also survives any number,
+with images of one or two pages. It was tried with the first page damaged,
+with the last one, and with a primary slot that starts out unstable. There,
+a reset between the erase and the write of a page of the primary slot does
+not count as a loss. On sectored flash, only one loss was tried.
+
+More losses on sectored flash were not tried for any of these. The copy and
+the table are each a single write in the model, so it does not cover how a
 longer one is resumed. That is left to the simulator.
 
 For sectored flash, the last figure is from one-page images. With two
@@ -708,9 +785,10 @@ two and three.
 
 ### Sequencing and recovery
 
-- Whether a request should be refused if the last page of the old image has
-  bad ECC. The old image can then not be started either, so the device is
-  stuck, although the new image is good.
+- Whether to do something about pages that cannot be read past the end of a
+  good old image. The upgrade is then refused, if the new image is larger
+  or they are in the same page as the end of the old one. The old image
+  still starts, but cannot be replaced.
 - When the two images differ in size, can the operations on pages beyond
   the smaller one be dropped?
 - What to do when flash matches no valid point in the sequence. The primary

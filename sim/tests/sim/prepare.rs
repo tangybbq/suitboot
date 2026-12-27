@@ -53,13 +53,13 @@ fn requested(system: &System, seed: u64) -> Machine {
 }
 
 /// Everything that the application does to ask for the new image.
-fn ask(system: &System, machine: &mut Machine) {
+pub fn ask(system: &System, machine: &mut Machine) {
     system.clean_up(machine).unwrap();
     crate::upgrades::download(machine, system.room, &system.new).unwrap();
     system.request(machine).unwrap();
 }
 
-fn boot(system: &System, machine: &mut Machine) {
+pub fn boot(system: &System, machine: &mut Machine) {
     let result = machine.run(None, |machine| system.boot(machine));
     assert_eq!(result, Ok(Ok(())), "{}", system.config);
 }
@@ -288,27 +288,30 @@ enum Problem {
 }
 
 /// The number of pages that the table has, from its header.
-fn table_count(system: &System, machine: &Machine) -> u32 {
+pub fn table_count(system: &System, machine: &Machine) -> u32 {
     let slot = system.config.slots().upgrade();
     let start = system.room.trailer;
-    let found = machine.inspect(slot, start, slot.size() - start).unwrap();
     let device = &system.config.devices()[slot.device()];
-    let table = match device.erased_value() {
-        Some(erased) => found.iter().position(|&byte| byte != erased).unwrap(),
-        None => 0,
-    };
-    u32::from_le_bytes(found[table + 8..][..4].try_into().unwrap())
+    // It may not start in the first unit. The marks after it can be unreadable.
+    let table = (start..slot.size())
+        .step_by(device.write_size() as usize)
+        .find(|&at| {
+            let unit = machine.inspect(slot, at, device.write_size()).unwrap();
+            unit.iter().any(|&byte| Some(byte) != device.erased_value())
+        });
+    let count = machine.inspect(slot, table.unwrap() + 8, 4).unwrap();
+    u32::from_le_bytes(count.try_into().unwrap())
 }
 
-/// The new image is installed whatever is in the primary slot. Nothing there says
-/// how much of it matters, so all of it is kept.
+/// The new image is installed whatever is in the primary slot. If that cannot be
+/// started, it is not kept, and nothing else in the upgrade slot changes. The old
+/// image is the largest there can be. `old_image` has more tests of this.
 fn the_old_image_need_not_be_good(code: Code) {
     let mut configs = tiny();
     configs.extend([Config::tiny_shared(2), Config::tiny_shared_pair(2)]);
     configs.push(Config::shared_in_pieces());
     for config in configs {
         let (old, _) = largest(code, &config);
-        let count = old.len() as u32;
         let system = System::new(code, &config, &old, "Z");
         let slots = config.slots();
         for problem in [Problem::Unknown, Problem::Blank, Problem::Damaged] {
@@ -322,8 +325,8 @@ fn the_old_image_need_not_be_good(code: Code) {
                     machine.corrupt(slots.primary(), 3, 1);
                 }
             }
-            let primary = machine.inspect(slots.primary(), 0, system.room.image);
             ask(&system, &mut machine);
+            let upgrade = machine.inspect(slots.upgrade(), 0, system.room.trailer);
             let images = [system.new.clone()];
             let anchors = match problem {
                 Problem::Unknown => vec![system.new.trust_anchor()],
@@ -339,9 +342,8 @@ fn the_old_image_need_not_be_good(code: Code) {
                 });
                 assert_eq!(result, Ok(Ok(())), "{what}");
             }
-            assert_eq!(table_count(&system, &machine), count, "{what}");
-            let kept = machine.inspect(slots.upgrade(), config.page_size(), system.room.image);
-            assert!(kept == primary, "{what}");
+            let after = machine.inspect(slots.upgrade(), 0, system.room.trailer);
+            assert!(after == upgrade, "{what}");
         }
     }
 }

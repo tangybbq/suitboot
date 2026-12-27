@@ -58,6 +58,8 @@ enum State {
     Erased,
     Written,
     Interrupted(Rc<Interruption>),
+    /// See [`SimFlash::damage`].
+    Damaged,
 }
 
 impl Unit {
@@ -146,6 +148,31 @@ impl SimFlash {
             let blank = bytes.iter().all(|&byte| Some(byte) == erased);
             *unit = if blank { Unit::ERASED } else { Unit::WRITTEN };
         }
+    }
+
+    /// Make the unit at `offset` have bad ECC, as if it had worn out or been
+    /// interrupted long ago.
+    ///
+    /// It is stable, and always fails to read, until it is erased, or written if
+    /// the device needs no erase. As with [`load`](Self::load), this is not an
+    /// operation.
+    ///
+    /// # Panics
+    ///
+    /// If the offset is not aligned to the write size, or not within the device,
+    /// or the device has no ECC.
+    pub fn damage(&mut self, offset: u32) {
+        let write_size = self.params.write_size();
+        let range = self.harness_range("damage", offset, write_size as usize);
+        assert!(self.params.has_ecc(), "the device has no ECC");
+        assert!(
+            offset.is_multiple_of(write_size),
+            "{offset:#x} is not aligned"
+        );
+        self.units[range.start / write_size as usize] = Unit {
+            state: State::Damaged,
+            rewrites: 0,
+        };
     }
 
     /// Look at contents directly, with the result that an unstable read
@@ -260,6 +287,7 @@ impl SimFlash {
                 {
                     "its erase was interrupted, and has to be repeated"
                 }
+                State::Damaged => "it has bad ECC, and has to be erased",
                 // The contents became wrong when it was exhausted before.
                 _ if unit.rewrites == u32::MAX && self.is_expendable(range) => {
                     is_exhausted = true;
@@ -298,8 +326,10 @@ impl SimFlash {
         buf.copy_from_slice(&self.data[range.clone()]);
         let write_size = self.params.write_size() as usize;
         for index in self.units_in(&range) {
-            let Some(interruption) = self.units[index].interruption() else {
-                continue;
+            let interruption = match &self.units[index].state {
+                State::Damaged => return Err(Error::Ecc),
+                State::Interrupted(interruption) => interruption,
+                State::Erased | State::Written => continue,
             };
             let start = index * write_size;
             let mut unit = self.data[start..start + write_size].to_vec();

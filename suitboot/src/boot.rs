@@ -64,22 +64,23 @@ fn upgrade(
     buffer: &mut Buffer<'_>,
 ) -> Result<Reading, Error> {
     let upgrade = Upgrade::open(devices, layout, buffer)?;
-    let Task::Swap(direction) = upgrade.task() else {
-        upgrade.settle(devices, buffer)?;
-        return Ok(Reading::Stable);
+    let after = match upgrade.task() {
+        Task::Settle => {
+            upgrade.settle(devices, buffer)?;
+            return Ok(Reading::Stable);
+        }
+        Task::Swap(Direction::Install) => {
+            install(devices, layout, pages, &upgrade, anchors, buffer)?
+        }
+        Task::Swap(Direction::Revert) => {
+            revert(devices, layout, &upgrade, anchors, buffer)?.then_some(Mark::Finished)
+        }
+        Task::Replace => match open_requested(devices, pages, anchors, buffer)? {
+            Some(front_end) => replace(devices, pages, &upgrade, &front_end, buffer)?,
+            None => None,
+        },
     };
-
-    let (is_done, after) = match direction {
-        Direction::Install => (
-            install(devices, layout, pages, &upgrade, anchors, buffer)?,
-            Mark::Testing,
-        ),
-        Direction::Revert => (
-            revert(devices, layout, &upgrade, anchors, buffer)?,
-            Mark::Finished,
-        ),
-    };
-    if is_done {
+    if let Some(after) = after {
         upgrade.write(devices, after, buffer)?;
         return Ok(Reading::Stable);
     }
@@ -115,7 +116,10 @@ fn finish(
     }
 }
 
-/// Install the new image. The result is as for [`swap`].
+/// Install the new image. The result is the mark to write after it, or `None` if
+/// something is wrong, and nothing has changed.
+///
+/// The old image is kept if it could be started. If not, the new one replaces it.
 fn install(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,
@@ -123,40 +127,98 @@ fn install(
     upgrade: &Upgrade,
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
-) -> Result<bool, Error> {
+) -> Result<Option<Mark>, Error> {
     let table = open_table(devices, layout, buffer)?;
+    let mut is_refused = false;
     if let Some(table) = &table {
         // "Started" may only have been lost, as another mark was to replace it.
         // The pages may then have been swapped, and the table can no longer be
         // made from them.
-        if upgrade.has(Mark::Started) || Swap::has_started(devices, table, buffer)? {
-            let swap = Swap::find(devices, table, Direction::Install, buffer)?;
-            return resume(devices, upgrade, swap, Mark::Started, anchors, buffer);
+        let has_mark = upgrade.has(Mark::Started);
+        if has_mark || Swap::has_started(devices, table, buffer)? {
+            // Without the mark, the table may only be left from before the old image
+            // was damaged, so a refusal can lead to a replace. That loses the old
+            // image, so one wrong read must not be enough for it.
+            for _ in 0..2 {
+                let swap = Swap::find(devices, table, Direction::Install, buffer)?;
+                if resume(devices, upgrade, swap, Mark::Started, anchors, buffer)? {
+                    return Ok(Some(Mark::Testing));
+                }
+                if has_mark {
+                    return Ok(None);
+                }
+            }
+            is_refused = true;
         }
     } else if upgrade.has(Mark::Started) {
         // The table is complete before this is written, so it was not lost to a
         // power loss.
-        return Ok(false);
+        return Ok(None);
     }
 
-    let image = ImageView::requested(pages);
-    let front_end = match FrontEnd::open(devices, &image, anchors, buffer) {
-        Err(error) if is_wrong(error) => return Ok(false),
-        result => result?,
+    let Some(front_end) = open_requested(devices, pages, anchors, buffer)? else {
+        return Ok(None);
     };
-    if front_end.size() > image.size() {
-        return Ok(false);
+    let Some(old_count) = count_of_old(devices, pages, anchors, buffer)? else {
+        return replace(devices, pages, upgrade, &front_end, buffer);
+    };
+    if is_refused {
+        // The table is wrong, but there is an image to start.
+        return Ok(None);
     }
-    // The old image may be damaged, or there may be none. It is only needed for
-    // its size, and nothing smaller is then known to be enough.
-    let old = ImageView::primary(pages, Reading::Unstable);
-    let old_count = match FrontEnd::open(devices, &old, anchors, buffer) {
-        Err(error) if is_wrong(error) => pages.largest_count(),
-        result => pages.count_for(result?.size()),
-    };
     let count = pages.count_for(front_end.size()).max(old_count);
     let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, count));
-    swap(devices, &front_end, image, pending, buffer)
+    let image = ImageView::requested(pages);
+    let is_done = swap(devices, &front_end, image, pending, buffer)?;
+    Ok(is_done.then_some(Mark::Testing))
+}
+
+/// Open the new image where the application put it. The result is `None` if it
+/// cannot be accepted, or does not fit.
+fn open_requested(
+    devices: &[&mut dyn Flash],
+    pages: &Pages,
+    anchors: &[TrustAnchor],
+    buffer: &mut Buffer<'_>,
+) -> Result<Option<FrontEnd>, Error> {
+    let image = ImageView::requested(pages);
+    match FrontEnd::open(devices, &image, anchors, buffer) {
+        Err(error) if is_wrong(error) => Ok(None),
+        result => result.map(|front_end| Some(front_end).filter(|it| it.size() <= image.size())),
+    }
+}
+
+/// How many pages the old image has, or `None` if there is none that could be
+/// started. That one is lost, so one wrong read must not be enough for it.
+fn count_of_old(
+    devices: &mut [&mut dyn Flash],
+    pages: &Pages,
+    anchors: &[TrustAnchor],
+    buffer: &mut Buffer<'_>,
+) -> Result<Option<u32>, Error> {
+    for _ in 0..2 {
+        match check_primary(devices, pages, Reading::Unstable, anchors, buffer) {
+            Err(error) if is_wrong(error) => (),
+            result => return Ok(Some(pages.count_for(result?.0.size()))),
+        }
+    }
+    Ok(None)
+}
+
+/// Copy the new image over what the primary slot has. There is then nothing to go
+/// back to, so it is not tested. The result is as for [`install`].
+fn replace(
+    devices: &mut [&mut dyn Flash],
+    pages: &Pages,
+    upgrade: &Upgrade,
+    front_end: &FrontEnd,
+    buffer: &mut Buffer<'_>,
+) -> Result<Option<Mark>, Error> {
+    let begin = Begin::Replace(pages.count_for(front_end.size()));
+    let pending = PendingSwap::new(upgrade, begin);
+    let image = ImageView::requested(pages);
+    let is_done = swap(devices, front_end, image, pending, buffer)?;
+    Ok(is_done.then_some(Mark::Finished))
 }
 
 /// Put the old image back. The result is as for [`swap`].
@@ -239,6 +301,19 @@ fn find_start(
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
 ) -> Result<Start, Error> {
+    let (front_end, mut executor) = check_primary(devices, pages, reading, anchors, buffer)?;
+    let start = run(devices, &front_end, Sequence::Invoke, &mut executor, buffer)?;
+    start.ok_or(Error::CommandRefused)
+}
+
+/// Authenticate the image in the primary slot. The result can be used to start it.
+fn check_primary<'a>(
+    devices: &mut [&mut dyn Flash],
+    pages: &'a Pages,
+    reading: Reading,
+    anchors: &[TrustAnchor],
+    buffer: &mut Buffer<'_>,
+) -> Result<(FrontEnd, Executor<'a>), Error> {
     let image = ImageView::primary(pages, reading);
     let front_end = FrontEnd::open(devices, &image, anchors, buffer)?;
     let mut executor = Executor::for_primary(front_end.content(), image);
@@ -252,8 +327,7 @@ fn find_start(
     if ended.is_some() {
         return Err(Error::CommandRefused);
     }
-    let start = run(devices, &front_end, Sequence::Invoke, &mut executor, buffer)?;
-    start.ok_or(Error::CommandRefused)
+    Ok((front_end, executor))
 }
 
 /// Run one sequence. The result is where to start the image, if there was a

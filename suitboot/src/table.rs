@@ -405,9 +405,9 @@ mod tests {
     use crate::layout::Slot;
     use crate::test_flash::{SIZE, TestFlash};
 
-    /// The table is at this offset: the marks take 192 bytes, and a table for
+    /// The table is at this offset: the marks take 224 bytes, and a table for
     /// the largest image, of 5 pages, takes 104.
-    const START: usize = SIZE - 192 - 104;
+    const START: usize = SIZE - 224 - 104;
 
     const PAGE: usize = 128;
     const LARGEST: u32 = 5;

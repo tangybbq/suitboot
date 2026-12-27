@@ -247,3 +247,23 @@ fn interrupts_the_last_rewrite_where_nothing_depends_on_it() {
         assert_eq!(flash.exhausted(), 2);
     }
 }
+
+/// Bad ECC is stable, so it is not a violation to read it. An erase repairs it.
+#[test]
+fn damage_lasts_until_an_erase() {
+    let board = board(0);
+    let mut flash = SimFlash::new(sectored().with_ecc(true), &board);
+    flash.write(0, &[1; 16]).unwrap();
+    flash.damage(8);
+    for _ in 0..2 {
+        assert_eq!(flash.read(0, &mut [0; 8]), Ok(()));
+        assert_eq!(flash.read(0, &mut [0; 16]), Err(Error::Ecc));
+        assert_eq!(flash.inspect(8, 8), Err(Error::Ecc));
+        assert_eq!(flash.unstable_ranges(), []);
+        board.restart(None);
+    }
+    flash.erase(0, 64).unwrap();
+    flash.write(8, &[1; 8]).unwrap();
+    assert_eq!(flash.inspect(8, 8).unwrap(), [1; 8]);
+    assert_eq!(board.first_violation(), None);
+}

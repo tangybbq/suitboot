@@ -6,7 +6,8 @@
 //! *unit*, and has a hash that covers everything else in it. If the upgrade
 //! slot is sectored, a unit is 16 bytes rounded up to the write size, and each
 //! mark has two of its own. If not, a unit is a page, and there are two, which
-//! the marks take turns to use. "Finished" is written to both of them.
+//! the marks take turns to use. "Finished" and "replacing" are written to both of
+//! them.
 //!
 //! | Offset | Size | Contents |
 //! |---|---|---|
@@ -58,26 +59,29 @@ pub(crate) enum Mark {
     Revert = 5,
     /// There is nothing left to do.
     Finished = 6,
+    /// The new image is being copied over one that could not be started.
+    Replacing = 7,
     /// The same, written where it outlasts the others while they are erased.
     /// This is only used if the upgrade slot is sectored.
-    Closed = 7,
+    Closed = 8,
 }
 
 impl Mark {
     /// The marks that are in the trailer, in the order of their units there.
-    const IN_TRAILER: [Mark; 6] = [
+    const IN_TRAILER: [Mark; 7] = [
         Mark::Requested,
         Mark::Started,
         Mark::Testing,
         Mark::Confirmed,
         Mark::Revert,
         Mark::Finished,
+        Mark::Replacing,
     ];
 }
 
 /// The marks that were found to be valid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Found(u8);
+pub(crate) struct Found(u16);
 
 impl Found {
     fn add(&mut self, mark: Mark) {
@@ -148,13 +152,14 @@ impl Marks {
 
     /// How many units a mark in the trailer has.
     ///
-    /// On paged flash, only "finished" has one on both pages. An earlier mark may
-    /// still be unstable when the upgrade ends, and can later read as the one that
-    /// it replaced. This leaves nothing of either page that could be.
+    /// On paged flash, "finished" has one on both pages. An earlier mark may still be
+    /// unstable when the upgrade ends, and can later read as the one that it
+    /// replaced. This leaves nothing of either page that could be. "Replacing" does
+    /// too, so that there is always one while the other is written.
     fn copies(&self, mark: Mark) -> u32 {
         if self.sectored {
             SECTORED_COPIES
-        } else if mark == Mark::Finished {
+        } else if matches!(mark, Mark::Finished | Mark::Replacing) {
             2
         } else {
             1
@@ -172,6 +177,7 @@ impl Marks {
             Mark::Requested | Mark::Revert => 1,
             // The first is where it replaces what asked for the swap.
             Mark::Finished => 1 - copy,
+            Mark::Replacing => copy,
         };
         self.start + index * self.unit_size
     }
@@ -279,10 +285,82 @@ impl Marks {
         Ok(())
     }
 
+    /// Write "replacing", before the primary slot changes. This has to be done on
+    /// every boot, even if it is there.
+    ///
+    /// On paged flash, it goes on both pages. Either can be unstable: it may have been
+    /// interrupted, or "finished" may have been. One could later show that there is
+    /// nothing to do, or that nothing was requested, with the copy only partly
+    /// done. One that has this mark is left until the other is written.
+    ///
+    /// On sectored flash, one unit is enough. The device may allow no more writes to
+    /// the first, if that was interrupted twice. No old image can be started then,
+    /// so to give up would leave nothing.
+    pub(crate) fn write_replacing(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        let mark = Mark::Replacing;
+        let units = [self.unit(mark, 0), self.unit(mark, 1)];
+        if !self.sectored {
+            let has_first = self.is_valid(devices, mark, units[0], buffer)?;
+            for copy in [usize::from(has_first), usize::from(!has_first)] {
+                self.replace_page(devices, mark, units[copy], buffer)?;
+            }
+            return Ok(());
+        }
+        let mut count = 0;
+        for offset in units {
+            if !self.is_valid(devices, mark, offset, buffer)? {
+                // What it then reads as shows whether that worked.
+                let result = self.write_unit(devices, mark, offset, buffer);
+                if result == Err(Error::PowerLoss) {
+                    return result;
+                }
+            }
+            count += u32::from(self.is_valid(devices, mark, offset, buffer)?);
+        }
+        if count == 0 {
+            return Err(Error::Device);
+        }
+        Ok(())
+    }
+
+    /// Whether a write of "finished" had started, on sectored flash. On paged flash,
+    /// this is always false, as its place can have another mark.
+    pub(crate) fn has_begun_to_finish(
+        &self,
+        devices: &[&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        Ok(self.sectored && self.has_begun(devices, Mark::Finished, buffer)?)
+    }
+
+    /// Whether "finished" is there, but may be from before the copy that "replacing"
+    /// asks for was made again. This is only possible on sectored flash.
+    ///
+    /// The first unit may have been interrupted, and have read as blank in a boot
+    /// that then made the copy again. The second is only written once the first is
+    /// valid or was repeated, after a complete copy, so both are enough. "Closed" is
+    /// only written after both.
+    pub(crate) fn is_finish_in_doubt(
+        &self,
+        devices: &[&mut dyn Flash],
+        found: &Found,
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        Ok(self.sectored
+            && found.has(Mark::Replacing)
+            && found.has(Mark::Finished)
+            && !found.has(Mark::Closed)
+            && !self.has_every_unit(devices, Mark::Finished, buffer)?)
+    }
+
     /// Write any unit that a mark lacks, before it is relied on. The mark must have
     /// been found.
     ///
-    /// On paged flash, only "finished" can lack one, and which one matters. If it is
+    /// On paged flash, only "finished" can lack one here, and which one matters. If it is
     /// the second, the first may have been interrupted, and only look valid. It is
     /// then written again before the second is, as what that replaces still shows
     /// that the upgrade had got this far. If it is only the first, cleaning up has
@@ -457,13 +535,14 @@ mod tests {
     use crate::layout::Slot;
     use crate::test_flash::{SIZE, TestFlash};
 
-    const ALL: [Mark; 7] = [
+    const ALL: [Mark; 8] = [
         Mark::Requested,
         Mark::Started,
         Mark::Testing,
         Mark::Confirmed,
         Mark::Revert,
         Mark::Finished,
+        Mark::Replacing,
         Mark::Closed,
     ];
 
@@ -529,21 +608,17 @@ mod tests {
     }
 
     /// Each kind of device, with where each mark is and the size of its units.
-    fn setups() -> [(TestFlash, [&'static [usize]; 7], usize); 4] {
+    fn setups() -> [(TestFlash, [&'static [usize]; 8], usize); 4] {
         // Pages A and B are the last two.
         let (a, b): (&[usize], &[usize]) = (&[SIZE - 128], &[SIZE - 64]);
-        let both: &[usize] = &[SIZE - 64, SIZE - 128];
-        let paged = [b, a, a, a, b, both];
-        let paged = |closed| {
-            let [requested, started, testing, confirmed, revert, finished] = paged;
-            [
-                requested, started, testing, confirmed, revert, finished, closed,
-            ]
-        };
+        let finished: &[usize] = &[SIZE - 64, SIZE - 128];
+        let replacing: &[usize] = &[SIZE - 128, SIZE - 64];
+        let paged = [b, a, a, a, b, finished, replacing, &[]];
         [
             (
                 TestFlash::new(128, 8),
                 [
+                    &[SIZE - 224, SIZE - 208],
                     &[SIZE - 192, SIZE - 176],
                     &[SIZE - 160, SIZE - 144],
                     &[SIZE - 128, SIZE - 112],
@@ -557,6 +632,7 @@ mod tests {
             (
                 TestFlash::new(128, 32),
                 [
+                    &[SIZE - 448, SIZE - 416],
                     &[SIZE - 384, SIZE - 352],
                     &[SIZE - 320, SIZE - 288],
                     &[SIZE - 256, SIZE - 224],
@@ -567,8 +643,8 @@ mod tests {
                 ],
                 32,
             ),
-            (TestFlash::new(64, 64), paged(&[]), 64),
-            (TestFlash::new(64, 4).without_erase(), paged(&[]), 64),
+            (TestFlash::new(64, 64), paged, 64),
+            (TestFlash::new(64, 4).without_erase(), paged, 64),
         ]
     }
 
@@ -611,7 +687,7 @@ mod tests {
     fn rejects_what_is_not_a_mark() {
         for (flash, places, unit_size) in setups() {
             let blank = Setup::new(flash.clone()).upgrade.data;
-            for (mark, places) in ALL.into_iter().zip(places).take(6) {
+            for (mark, places) in ALL.into_iter().zip(places).take(7) {
                 let mut setup = Setup::new(flash.clone());
                 setup.write(mark);
                 let mut unit = [0; 64];
@@ -674,7 +750,7 @@ mod tests {
         assert_eq!(setup.upgrade.changes, 2);
         setup.write(Mark::Finished);
         assert_eq!(setup.upgrade.changes, 2);
-        for at in [SIZE - 32, SIZE - 16] {
+        for at in [SIZE - 64, SIZE - 48] {
             let before = setup.upgrade.data;
             let changes = setup.upgrade.changes;
             setup.upgrade.data[at] ^= 1;
@@ -741,8 +817,8 @@ mod tests {
             let start = (setup.primary.clone(), [blank, setup.upgrade.data]);
 
             // What to put in one place: each valid mark, and then garbage.
-            let sectored = !places[6].is_empty();
-            let mut units = [[0x5a; 64]; 8];
+            let sectored = !places[7].is_empty();
+            let mut units = [[0x5a; 64]; 9];
             for (unit, mark) in units.iter_mut().zip(ALL) {
                 let place = if mark == Mark::Closed {
                     0
@@ -761,7 +837,11 @@ mod tests {
             }
 
             // Each digit of the number says what one mark, or one page, has.
-            let count: usize = if sectored { 5usize.pow(6) * 2 } else { 9 * 9 };
+            let count: usize = if sectored {
+                4 * 5usize.pow(6) * 2
+            } else {
+                10 * 10
+            };
             for (number, table) in (0..count).flat_map(|number| [(number, 0), (number, 1)]) {
                 setup.primary = start.0.clone();
                 setup.upgrade.data = start.1[table];
@@ -771,7 +851,7 @@ mod tests {
                 };
                 if sectored {
                     let mut rest = number;
-                    for (mark, places) in places.iter().take(6).enumerate() {
+                    for (mark, places) in places.iter().take(7).enumerate() {
                         match rest % 5 {
                             0 => (),
                             1 => put(places[0], mark),
@@ -780,16 +860,16 @@ mod tests {
                                 put(places[0], mark);
                                 put(places[1], mark);
                             }
-                            _ => put(places[0], 7),
+                            _ => put(places[0], 8),
                         }
                         rest /= 5;
                     }
                     if rest == 1 {
-                        put(0, 6);
+                        put(0, 7);
                     }
                 } else {
-                    for (place, digit) in [(SIZE - 128, number % 9), (SIZE - 64, number / 9)] {
-                        if digit < 8 {
+                    for (place, digit) in [(SIZE - 128, number % 10), (SIZE - 64, number / 10)] {
+                        if digit < 9 {
                             put(place, digit);
                         }
                     }

@@ -12,9 +12,10 @@
 
 /*
  * How many units hold the marks in the sectored encoding: two for each of
- * requested, started, testing, confirmed, revert and finished.
+ * requested, started, testing, confirmed, revert, finished and replacing.
+ * Nothing here writes the last one yet.
  */
-#define MARK_UNITS (UINT32_C(6) * 2)
+#define MARK_UNITS (UINT32_C(7) * 2)
 
 uint32_t sb_table_size(uint32_t count)
 {

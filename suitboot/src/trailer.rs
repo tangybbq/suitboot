@@ -29,8 +29,8 @@ pub(crate) const MARK_SIZE: u32 = 16;
 const MARK_PAGES: u32 = 2;
 
 /// How many units hold the marks in the sectored encoding: two for each of
-/// requested, started, testing, confirmed, revert and finished.
-const MARK_UNITS: u32 = 6 * 2;
+/// requested, started, testing, confirmed, revert, finished and replacing.
+const MARK_UNITS: u32 = 7 * 2;
 
 /// The size of the unit that holds a mark in the sectored encoding.
 pub(crate) fn sectored_unit_size(layout: &Layout) -> u32 {
@@ -379,7 +379,7 @@ mod tests {
             if self.is_paged() {
                 table.next_multiple_of(page_size) + 2 * page_size
             } else {
-                table.next_multiple_of(write_size) + 6 * 2 * 16u64.next_multiple_of(write_size)
+                table.next_multiple_of(write_size) + 7 * 2 * 16u64.next_multiple_of(write_size)
             }
         }
 
@@ -436,7 +436,7 @@ mod tests {
             let mark = if self.is_paged() {
                 2 * page_size
             } else {
-                12 * 16u64.next_multiple_of(u64::from(self.upgrade.write_size))
+                14 * 16u64.next_multiple_of(u64::from(self.upgrade.write_size))
             };
             let end = u64::from(table.offset()) + u64::from(table.size());
             assert_eq!(end + mark, u64::from(self.upgrade.size), "{self:?}");
@@ -478,19 +478,19 @@ mod tests {
             Case::new(page_size, pages, device, device)
         };
         let sector = 128 * KB;
-        // The marks take 12 * 16 bytes, and the table 24 + 16 for one page of
+        // The marks take 14 * 16 bytes, and the table 24 + 16 for one page of
         // image.
         for write_size in [1, 8] {
-            let end = sector - 192 - 40;
+            let end = sector - 224 - 40;
             assert_case(case(sector, (1, 2), write_size), 1, Some(end), end);
         }
-        // Here the marks take 12 * 32, and the table is rounded up to 64.
-        let end = sector - 384 - 64;
+        // Here the marks take 14 * 32, and the table is rounded up to 64.
+        let end = sector - 448 - 64;
         assert_case(case(sector, (1, 2), 32), 1, Some(end), end);
         // The table for two pages takes 24 + 32, which is also rounded to 64.
-        let end = sector - 192 - 56;
+        let end = sector - 224 - 56;
         assert_case(case(sector, (2, 3), 8), 1, Some(end), sector + end);
-        let end = sector - 384 - 64;
+        let end = sector - 448 - 64;
         assert_case(case(sector, (2, 3), 32), 1, Some(end), sector + end);
 
         // The primary slot is the limit. Two pages are not used at all, and
@@ -498,26 +498,26 @@ mod tests {
         assert_case(case(4096, (4, 8), 8), 1, None, 4 * 4096);
         assert_case(case(4096, (4, 6), 8), 1, None, 4 * 4096);
 
-        // The table takes several pages: 24 + 16 * 1000 bytes, and 192 for the
-        // marks, are 3 pages and 3928 bytes.
-        assert_case(case(4096, (1000, 1004), 8), 4, Some(168), 999 * 4096 + 168);
+        // The table takes several pages: 24 + 16 * 1000 bytes, and 224 for the
+        // marks, are 3 pages and 3960 bytes.
+        assert_case(case(4096, (1000, 1004), 8), 4, Some(136), 999 * 4096 + 136);
     }
 
     #[test]
     fn a_trailer_can_start_on_a_page_boundary() {
-        // With write units of 8 bytes, the marks take 192 bytes and the table
-        // for 5 pages 104, which are 37 pages.
+        // With write units of 8 bytes, the marks take 224 bytes and the table
+        // for 5 pages 104, which are 41 pages.
         let case = |pages| Case::new(8, pages, (4, true), (4, true));
-        assert_case(case((5, 43)), 37, None, 5 * 8);
+        assert_case(case((5, 47)), 41, None, 5 * 8);
         // It is the same if the primary slot is not the limit.
-        assert_case(case((9, 43)), 37, None, 5 * 8);
+        assert_case(case((9, 47)), 41, None, 5 * 8);
         // Another page of image needs 16 more bytes of table, and at least 4
         // of image. Until there is room for that, the space is left over.
-        assert_case(case((9, 44)), 38, None, 5 * 8);
-        assert_case(case((9, 45)), 39, None, 5 * 8);
-        assert_case(case((9, 46)), 39, None, 6 * 8);
+        assert_case(case((9, 48)), 42, None, 5 * 8);
+        assert_case(case((9, 49)), 43, None, 5 * 8);
+        assert_case(case((9, 50)), 43, None, 6 * 8);
         // It is not part of the trailer if the primary slot is the limit.
-        assert_case(case((5, 45)), 37, None, 5 * 8);
+        assert_case(case((5, 49)), 41, None, 5 * 8);
     }
 
     #[test]
@@ -554,8 +554,8 @@ mod tests {
         let no_erase = (8, false);
         for primary in [sectored, paged, no_erase] {
             let case = |upgrade| Case::new(4 * KB, (6, 6), primary, upgrade);
-            // 192 for the marks, and 24 + 16 * 5 for the table.
-            let end = 4 * KB - 296;
+            // 224 for the marks, and 24 + 16 * 5 for the table.
+            let end = 4 * KB - 328;
             assert_case(case(sectored), 1, Some(end), 4 * 4 * KB + end);
             assert_case(case(paged), 3, None, 2 * 4 * KB);
             assert_case(case(no_erase), 3, None, 2 * 4 * KB);
@@ -573,11 +573,11 @@ mod tests {
         too_small(4 * KB, 4, (4 * KB, true));
         // The marks do not fit.
         too_small(4 * KB, 2, (2 * KB, true));
-        // The swap needs 16 bytes here, the marks 192, the table 40, and the
-        // image at least 8, which is 16 pages.
-        too_small(16, 15, (8, true));
+        // The swap needs 16 bytes here, the marks 224, the table 40, and the
+        // image at least 8, which is 18 pages.
+        too_small(16, 17, (8, true));
         let device = (8, true);
-        assert_case(Case::new(16, (4, 16), device, device), 15, Some(8), 8);
+        assert_case(Case::new(16, (4, 18), device, device), 17, Some(8), 8);
         // A mark does not fit in a page, however many there are.
         too_small(8, 1000, (8, true));
         too_small(8, 1000, (1, false));

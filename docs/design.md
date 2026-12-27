@@ -50,6 +50,10 @@ This records what has been decided and what has not. Paths starting with
   It may not have the key for an encrypted slot, or be able to read a
   secure image. The C does not do this yet. See
   [swap.md](swap.md#preparing-the-swap).
+- **An old image that does not authenticate is replaced, not swapped.** It
+  could never be started again, and a page that cannot be read must not
+  stop an upgrade. The new image is not tested first, as there is nothing
+  to go back to. See [swap.md](swap.md#no-old-image-to-keep).
 - **Rollback protection will use a security counter in trusted storage**,
   raised only once an image was confirmed. It comes later, and nothing
   before then may rule it out. See [security.md](security.md#downgrades).

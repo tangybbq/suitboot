@@ -110,6 +110,13 @@ impl Machine {
         flash.load(start, &unit);
     }
 
+    /// Give the unit at `offset` in a slot bad ECC. The device has to have ECC.
+    pub fn damage(&mut self, slot: Slot, offset: u32) {
+        let flash = self.devices[slot.device()].flash_mut();
+        let offset = offset - offset % flash.write_size();
+        flash.damage(slot.offset() + offset);
+    }
+
     /// Part of a slot, as the current boot sees it. This fails if it has bad
     /// ECC.
     pub fn inspect(&self, slot: Slot, offset: u32, len: u32) -> Result<Vec<u8>, Error> {

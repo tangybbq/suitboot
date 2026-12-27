@@ -11,7 +11,7 @@ use crate::table::Table;
 
 /// Where a swap copies a page of an image from, and where to. The page must be
 /// less than the number of pages in the table.
-fn places(pages: &Pages, direction: Direction, image: Image, page: u32) -> (Page, Page) {
+pub(crate) fn places(pages: &Pages, direction: Direction, image: Image, page: u32) -> (Page, Page) {
     let (primary, upgrade) = (pages.primary(page), pages.upgrade(image, page));
     let (source, dest) = if image == direction.target() {
         (upgrade, primary)

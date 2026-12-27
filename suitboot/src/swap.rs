@@ -174,7 +174,7 @@ fn contents_unstable(
 }
 
 /// The hash of a page, or `None` if it cannot be read. It may be unstable.
-fn hash_unstable(
+pub(crate) fn hash_unstable(
     devices: &[&mut dyn Flash],
     pages: &Pages,
     page: &Page,

@@ -16,6 +16,8 @@ pub(crate) enum Task {
     Settle,
     /// Start or resume a swap in this direction.
     Swap(Direction),
+    /// Go on with copying the new image, whatever else is there.
+    Replace,
 }
 
 /// An upgrade, as the marks showed it when this was opened. They are enough to
@@ -24,6 +26,9 @@ pub(crate) enum Task {
 pub(crate) struct Upgrade {
     marks: Marks,
     found: Found,
+    /// Whether "finished" is there, but only a copy that is complete can show that it
+    /// counts. See [`Marks::is_finish_in_doubt`].
+    is_in_doubt: bool,
 }
 
 impl Upgrade {
@@ -35,7 +40,12 @@ impl Upgrade {
     ) -> Result<Self, Error> {
         let marks = Marks::new(layout)?;
         let found = marks.find(devices, buffer)?;
-        Ok(Upgrade { marks, found })
+        let is_in_doubt = marks.is_finish_in_doubt(devices, &found, buffer)?;
+        Ok(Upgrade {
+            marks,
+            found,
+            is_in_doubt,
+        })
     }
 
     /// Whether it had a mark.
@@ -43,7 +53,8 @@ impl Upgrade {
         self.found.has(mark)
     }
 
-    /// Whether nothing is left to do.
+    /// Whether nothing is left to do. The application can rely on this, as it only
+    /// runs once the bootloader has made sure of the image.
     pub(crate) fn is_over(&self) -> bool {
         self.has(Mark::Finished) || self.has(Mark::Closed)
     }
@@ -55,8 +66,14 @@ impl Upgrade {
 
     /// Decide what to do, from the marks. `docs/swap.md` has the reasons.
     pub(crate) fn task(&self) -> Task {
+        if self.is_in_doubt {
+            return Task::Replace;
+        }
         if self.is_over() {
             return Task::Settle;
+        }
+        if self.has(Mark::Replacing) {
+            return Task::Replace;
         }
         if self.has(Mark::Revert) || (self.has(Mark::Testing) && !self.has(Mark::Confirmed)) {
             return Task::Swap(Direction::Revert);
@@ -120,6 +137,28 @@ impl Upgrade {
         buffer: &mut Buffer<'_>,
     ) -> Result<bool, Error> {
         self.marks.has_begun(devices, mark, buffer)
+    }
+
+    /// Write "replacing". See [`Marks::write_replacing`].
+    pub(crate) fn write_replacing(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<(), Error> {
+        self.marks.write_replacing(devices, buffer)
+    }
+
+    /// Whether an earlier boot may have copied the whole of the new image, and only
+    /// have to record that. On sectored flash, "finished" cannot be erased, and the
+    /// device may refuse to complete it. The copy must not be made again on every
+    /// boot then. On paged flash it is just made again.
+    pub(crate) fn has_begun_to_finish(
+        &self,
+        devices: &[&mut dyn Flash],
+        buffer: &mut Buffer<'_>,
+    ) -> Result<bool, Error> {
+        // Without "replacing", it could be from a request that was refused.
+        Ok(self.has(Mark::Replacing) && self.marks.has_begun_to_finish(devices, buffer)?)
     }
 
     /// Write "closed" if it is needed. See [`Marks::close`].

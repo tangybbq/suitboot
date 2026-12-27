@@ -80,7 +80,7 @@ impl Config {
     /// Sectored flash with tiny pages, so that it is cheap to explore. The
     /// trailer does not get any smaller, so it needs many of them.
     pub fn tiny_sectored() -> Self {
-        Self::single("tiny sectored", 32, 8, 4, 13)
+        Self::single("tiny sectored", 32, 8, 4, 14)
     }
 
     /// Paged flash with tiny pages, so that it is cheap to explore.
@@ -93,7 +93,7 @@ impl Config {
     /// image is limited, as it shares a page of the upgrade slot with the
     /// trailer.
     pub fn tiny_shared(count: u32) -> Self {
-        Self::single("tiny shared", 32, 8, count, count + 8)
+        Self::single("tiny shared", 32, 8, count, count + 9)
     }
 
     /// The same, but the primary slot has a larger write size, and a different
@@ -102,7 +102,7 @@ impl Config {
         Self::pair(
             "tiny shared, two devices",
             params(count * 32, 32, 16).with_erased_value(0),
-            params((count + 8) * 32, 32, 8),
+            params((count + 9) * 32, 32, 8),
         )
     }
 
@@ -135,7 +135,7 @@ impl Config {
             }
         }
         // The slots need not agree on the erased value either.
-        for (name, page_size, pages) in [("tiny ", 32, 12), ("", 4 * KB, 6)] {
+        for (name, page_size, pages) in [("tiny ", 32, 13), ("", 4 * KB, 6)] {
             let params = |value| params(pages * page_size, page_size, 8).with_erased_value(value);
             all.push(Self::pair(
                 &format!("{name}two devices, erased 0x00 and 0xff"),
@@ -148,7 +148,7 @@ impl Config {
 
     fn arrangements() -> Vec<Self> {
         let mut list = vec![Self::tiny_sectored(), Self::tiny_paged()];
-        for (name, page_size, pages) in [("tiny ", 32, 12), ("", 4 * KB, 6)] {
+        for (name, page_size, pages) in [("tiny ", 32, 13), ("", 4 * KB, 6)] {
             let size = pages * page_size;
             let erased = params(size, page_size, 8);
             let no_erase =
@@ -225,6 +225,14 @@ impl Config {
         self
     }
 
+    /// The same, but every device has ECC.
+    pub fn with_ecc(mut self) -> Self {
+        for params in &mut self.devices {
+            *params = params.clone().with_ecc(true);
+        }
+        self
+    }
+
     /// The parameters of each device.
     pub fn devices(&self) -> &[Params] {
         &self.devices
@@ -274,8 +282,8 @@ impl Config {
         if device.erased_value().is_none() || device.write_size() == page_size {
             return 0..0;
         }
-        // There are two units for each of the six marks, at the very end.
-        let marks = 12 * 16u32.next_multiple_of(device.write_size());
+        // There are two units for each of the seven marks, at the very end.
+        let marks = 14 * 16u32.next_multiple_of(device.write_size());
         let start = trailer - trailer % page_size;
         slot.offset() + start..slot.offset() + slot.size() - marks
     }

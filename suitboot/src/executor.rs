@@ -17,6 +17,7 @@ use crate::layout::Layout;
 use crate::marks::Mark;
 use crate::pages::Reading;
 use crate::prepare::Preparation;
+use crate::replace;
 use crate::swap::{Direction, Swap};
 use crate::upgrade::Upgrade;
 
@@ -51,6 +52,9 @@ pub(crate) enum Begin<'a> {
     /// Make the table, from two images that have not changed. The larger one has
     /// this many pages.
     Prepare(&'a Layout, u32),
+    /// Only copy the new image, which has this many pages. There is no old one to
+    /// keep.
+    Replace(u32),
     /// Go on from what the table shows, with this mark to record before the next
     /// page changes.
     Resume(Swap<'a>, Mark),
@@ -255,6 +259,12 @@ impl<'a> Executor<'a> {
                 self.has_written = can_be_replaced || !matches!(result, Err(Error::PageMismatch));
                 let table = result?;
                 Swap::find(devices, &table, Direction::Install, buffer)?.run(devices, buffer)?;
+            }
+            Begin::Replace(count) => {
+                let pages = image.pages();
+                replace::check(devices, pages, count, buffer)?;
+                self.forget_matches();
+                replace::run(devices, pages, upgrade, count, buffer)?;
             }
             Begin::Resume(swap, mark) => {
                 check_pages(devices, swap.table(), &swap.progress(), buffer)?;

@@ -158,10 +158,9 @@ signature, and the bootloader has to write new metadata for it.
 MCUboot can install the first image from the upgrade slot. Nobody has made
 a request then, as there is no application.
 
-**Proposed:** the bootloader makes the request itself, and marks it as
-permanent. This uses the application's operations, so it needs no new
-recovery. It is only allowed if nothing in the primary slot authenticates.
-The number of pages then comes from the new image alone.
+**Proposed:** the bootloader makes the request itself, if nothing in the
+primary slot authenticates. The new image is then copied, without a swap or
+a test boot. See [swap.md](swap.md#no-old-image-to-keep).
 
 ### What the platform provides
 

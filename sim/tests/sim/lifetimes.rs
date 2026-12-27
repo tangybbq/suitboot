@@ -628,7 +628,8 @@ fn after_the_test(
 }
 
 /// Check that a power loss never leaves marks that need a table without a valid
-/// one. The bootloader gives up such an upgrade, which would hide it.
+/// one, or makes a good old image look bad. The bootloader gives up the upgrade, or
+/// replaces the image, which would hide it.
 fn check_marks(machine: &mut Machine, room: Room) {
     const REQUESTED: u8 = 1;
     const STARTED: u8 = 2;
@@ -636,7 +637,8 @@ fn check_marks(machine: &mut Machine, room: Room) {
     const CONFIRMED: u8 = 4;
     const REVERT: u8 = 5;
     const FINISHED: u8 = 6;
-    const CLOSED: u8 = 7;
+    const REPLACING: u8 = 7;
+    const CLOSED: u8 = 8;
     let config = machine.config().clone();
     let slot = config.slots().upgrade();
     let page_size = config.page_size();
@@ -644,14 +646,14 @@ fn check_marks(machine: &mut Machine, room: Room) {
     let sectored = is_sectored(&config);
     // Where each mark can be, in units from the end of the slot.
     let (unit, places) = if sectored {
-        let places = (REQUESTED..=FINISHED).flat_map(|mark| {
-            let after = 2 * u32::from(FINISHED - mark);
+        let places = (REQUESTED..=REPLACING).flat_map(|mark| {
+            let after = 2 * u32::from(REPLACING - mark);
             [(mark, after + 2), (mark, after + 1)]
         });
         (16u32.next_multiple_of(write_size), places.collect())
     } else {
-        let a = [STARTED, TESTING, CONFIRMED, FINISHED].map(|mark| (mark, 2));
-        let b = [REQUESTED, REVERT, FINISHED].map(|mark| (mark, 1));
+        let a = [STARTED, TESTING, CONFIRMED, FINISHED, REPLACING].map(|mark| (mark, 2));
+        let b = [REQUESTED, REVERT, FINISHED, REPLACING].map(|mark| (mark, 1));
         (page_size, [&a[..], &b].concat())
     };
     let is_valid = |mark, offset| {
@@ -669,6 +671,8 @@ fn check_marks(machine: &mut Machine, room: Room) {
         .map(|(mark, _)| mark)
         .collect();
     let has = |mark| found.contains(&mark);
+    // The old image is always good here, so it is never just replaced.
+    assert!(!has(REPLACING), "marks {found:?}");
     if has(FINISHED) || (sectored && is_valid(CLOSED, 0)) || (has(CONFIRMED) && !has(REVERT)) {
         return;
     }

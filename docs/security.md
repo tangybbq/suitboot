@@ -77,7 +77,9 @@ it was interrupted, there may be no sign that the swap had started.
 
 What happens next is the first of these that applies:
 
-1. **The image that the marks ask for passes.** Swap, or continue to.
+1. **The image that the marks ask for passes.** Swap, or continue to. If
+   the image in the primary slot does not authenticate, replace it (see
+   [swap.md](swap.md#no-old-image-to-keep)).
 2. **The primary slot authenticates as it is.** Leave its pages alone, and
    start it. If something was found to be wrong with the request, write
    "finished", so that the application can clean up. This is what happens
