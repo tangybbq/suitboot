@@ -14,7 +14,8 @@
  * step, even if everything looks complete.  Something that was interrupted can
  * read correctly now and not later, and cleaning up is what makes it stable.
  *
- * None of these authenticates an image.
+ * None of these authenticates an image, or reads the one in the primary slot.
+ * An application may not be able to.
  *
  * psa_crypto_init() has to have succeeded before any of them (see
  * suitboot/hash.h).
@@ -25,8 +26,6 @@
 
 #ifndef SUITBOOT_APPLICATION_H
 #define SUITBOOT_APPLICATION_H
-
-#include <stdint.h>
 
 #include "suitboot/buffer.h"
 #include "suitboot/error.h"
@@ -57,17 +56,13 @@ enum sb_error sb_clean_up(struct sb_flash *devices,
 /*
  * Ask for the image in the upgrade slot to be installed at the next boot.
  *
- * The running image is in the primary slot, and the new one is at the start
- * of the upgrade slot.  `count` is the number of pages in the larger one.
+ * The new image is at the start of the upgrade slot.  The bootloader finds out
+ * from the image itself how large it is, and refuses it if it does not fit.
  *
- * If `count` is every page before the trailer, the last of them can only be
- * used up to sb_trailer_image_end().  The rest of it has to be erased, even if
- * the new image is shorter and does not reach that page.  This fails with
- * SB_ERROR_NOT_ERASED if it is not.
- *
- * This first copies the last page of the old image to the page after those of
- * the new one, where the swap would put it.  It fails with
- * SB_ERROR_PAGE_MISMATCH if that page reads differently while it is copied.
+ * If the largest image shares a page with the trailer, the last page that a new
+ * image can use is only usable up to sb_trailer_image_end().  The rest of it
+ * has to be erased, even if the new image is shorter and does not reach that
+ * page.  This fails with SB_ERROR_NOT_ERASED if it is not.
  *
  * sb_clean_up() has to have completed since the last upgrade, or since an
  * earlier request that did not succeed, and the new image has to have been
@@ -76,11 +71,10 @@ enum sb_error sb_clean_up(struct sb_flash *devices,
  * point before this succeeds, start again from sb_clean_up().
  *
  * If an upgrade is already under way, this fails with
- * SB_ERROR_UPGRADE_IN_PROGRESS.  It changes nothing in either case, or if it
- * fails with SB_ERROR_PAGE_COUNT.
+ * SB_ERROR_UPGRADE_IN_PROGRESS.  It changes nothing in either case.
  */
 enum sb_error sb_request(struct sb_flash *devices,
-			 const struct sb_layout *layout, uint32_t count,
+			 const struct sb_layout *layout,
 			 struct sb_buffer *buffer);
 
 /*

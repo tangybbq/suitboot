@@ -93,6 +93,16 @@ uint32_t sb_pages_largest_count(const struct sb_pages *pages)
 	return pages->largest_count;
 }
 
+uint32_t sb_pages_count_for(const struct sb_pages *pages, uint32_t size)
+{
+	/* Written so that it cannot overflow. */
+	uint32_t count = size / pages->page_size;
+	if (size % pages->page_size != 0 || count == 0) {
+		count++;
+	}
+	return count < pages->largest_count ? count : pages->largest_count;
+}
+
 uint32_t sb_pages_page_size(const struct sb_pages *pages)
 {
 	return pages->page_size;

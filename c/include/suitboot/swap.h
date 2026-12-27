@@ -26,8 +26,8 @@ enum sb_direction {
  * Start a swap, or resume one in the same direction that was interrupted.
  * The devices are those that the table was opened with.
  *
- * An install relies on the copy of the last page of the old image that
- * sb_request() makes.
+ * An install relies on a copy of the last page of the old image, which has to
+ * be made before the table is written.  sb_boot() does that.
  *
  * If a swap had already completed, this only repeats the last copy, which may
  * have been interrupted.  It must not be called again once something else

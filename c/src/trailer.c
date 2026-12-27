@@ -13,7 +13,6 @@
 /*
  * How many units hold the marks in the sectored encoding: two for each of
  * requested, started, testing, confirmed, revert, finished and replacing.
- * Nothing here writes the last one yet.
  */
 #define MARK_UNITS (UINT32_C(7) * 2)
 

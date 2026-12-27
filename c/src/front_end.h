@@ -57,6 +57,8 @@ struct sb_content {
 struct sb_front_end {
 	struct sb_digest digest;
 	struct sb_content content;
+	/* How much of a slot the image takes. */
+	uint32_t size;
 };
 
 /*
@@ -80,6 +82,12 @@ void sb_front_end_deinit(struct sb_front_end *front_end);
 
 /* Where the parts of the image are. */
 struct sb_content sb_front_end_content(const struct sb_front_end *front_end);
+
+/*
+ * How much of a slot the image takes, with all of its metadata.  A swap moves
+ * this much.
+ */
+uint32_t sb_front_end_size(const struct sb_front_end *front_end);
 
 /*
  * The place in a sequence.  All of the front ends so far have metadata without

@@ -17,10 +17,7 @@ only for tests. `PLAN.md` has the order of the work.
 - `docs/power-loss.md`: what recovery may assume about flash after a reset.
   Read before working on swap, boot state or the simulator.
 - `docs/swap.md`: the working design for the swap, its recovery and its
-  state marks. Read together with `docs/power-loss.md`. The C is behind
-  here: the design and the Rust have the bootloader make the first copy and
-  the hash table, and the C has the application do it. Tests of whole
-  upgrades skip the C until `C_UPGRADES` in `sim/build.rs` is set.
+  state marks. Read together with `docs/power-loss.md`.
 - `docs/security.md`: what must hold if the upgrade slot is tampered with.
   Read before working on anything that reads it, or that starts an image.
 - `docs/commands.md`: the loader runs SUIT commands for both image formats.

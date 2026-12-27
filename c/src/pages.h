@@ -101,6 +101,12 @@ void sb_pages_deinit(struct sb_pages *pages);
 /* How many pages the largest image has. */
 uint32_t sb_pages_largest_count(const struct sb_pages *pages);
 
+/*
+ * How many pages an image of `size` bytes takes.  Even an empty one counts as
+ * one, and none has more than the largest.
+ */
+uint32_t sb_pages_count_for(const struct sb_pages *pages, uint32_t size);
+
 /* The size in bytes of a page. */
 uint32_t sb_pages_page_size(const struct sb_pages *pages);
 

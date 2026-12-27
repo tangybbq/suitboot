@@ -211,7 +211,7 @@ before SUIT adds more code.
 
 What is in flash, and the application's part:
 
-- [ ] **Refuse reserved bytes that are not zero**, in the table and the
+- [x] **Refuse reserved bytes that are not zero**, in the table and the
       marks, in both languages. An older bootloader then never ignores
       something new.
 - [ ] **Decide** how to request a permanent upgrade. A flag in "requested",
@@ -227,12 +227,12 @@ What is in flash, and the application's part:
       `docs/swap.md`. This removes the ID of the marks, and changes the
       order of cleaning up. Marks and tables with reserved bytes that are
       not zero are refused.
-- [ ] **The same in C.** Until then, the tests of whole upgrades only run
-      on the Rust. `C_UPGRADES` in `sim/build.rs` turns them on again.
+- [x] **The same in C.** The tests of whole upgrades run on both, and
+      require the same calls to the flash from each.
 - [x] **Decide** how the number of pages is found. Each image's metadata
       says how large it is.
 - [x] **Decide** what happens if the old image is damaged. It is replaced
-      by the new one, without a swap. The Rust does this.
+      by the new one, without a swap.
 - [ ] **Look into a control in the model.** "Two images: tables erased
       before marks" leaves out a rule, and is expected to fail after one
       loss. Since an old image can be replaced, it takes two. Find out why,

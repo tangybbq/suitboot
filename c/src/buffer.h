@@ -14,6 +14,13 @@ uint8_t *sb_buffer_data(const struct sb_buffer *buffer);
 size_t sb_buffer_len(const struct sb_buffer *buffer);
 
 /*
+ * The size of the pieces to use for something that a later boot may have to go
+ * on with.  It is a multiple of both write sizes, no more than sb_buffer_len(),
+ * and does not depend on what the caller gave.
+ */
+size_t sb_buffer_piece_size(const struct sb_buffer *buffer);
+
+/*
  * All of it, for metadata that has to be read in one piece.  This is at least
  * sb_front_end_longest_read() bytes, even if a page is not.
  */

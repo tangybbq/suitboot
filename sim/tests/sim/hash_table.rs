@@ -285,6 +285,14 @@ fn a_bad_header_is_rejected_with_a_valid_hash(code: Code) {
         header[at] = value;
         bad.push(header);
     }
+    // What is reserved, in any bit.
+    for at in (2..8).chain(12..16) {
+        for bit in 0..8 {
+            let mut header = header(1);
+            header[at] = 1 << bit;
+            bad.push(header);
+        }
+    }
     for header in bad {
         for entries in 0..=2 {
             forge(&mut machine, start, &header, entries);

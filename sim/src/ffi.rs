@@ -36,8 +36,6 @@ mod c {
     use std::ffi::{c_uint, c_void};
     use std::ptr;
 
-    use suitboot::hash::PageHash;
-
     /// `enum sb_error`. This is not a Rust enum, as C could return a value
     /// that is not in it.
     pub type sb_error = c_uint;
@@ -171,6 +169,7 @@ mod c {
         pub data: *mut u8,
         pub len: usize,
         pub used: usize,
+        pub piece: usize,
     }
 
     impl Default for sb_buffer {
@@ -179,6 +178,7 @@ mod c {
                 data: ptr::null_mut(),
                 len: 0,
                 used: 0,
+                piece: 0,
             }
         }
     }
@@ -199,7 +199,6 @@ mod c {
     pub struct sb_table {
         pub pages: sb_pages,
         pub offset: u32,
-        pub id: PageHash,
         pub count: u32,
     }
 
@@ -314,7 +313,6 @@ mod c {
         pub fn sb_request(
             devices: *mut sb_flash,
             layout: *const sb_layout,
-            count: u32,
             buffer: *mut sb_buffer,
         ) -> sb_error;
         pub fn sb_confirm(
@@ -862,23 +860,15 @@ impl Implementation for CCode {
         result.map(|()| start)
     }
 
-    /// This still needs the number of pages, so give it the most that there can
-    /// be.
     fn request(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
-        let page_size = devices[slots.upgrade().device()].erase_size();
-        let trailer = self.trailers(devices, slots)?.upgrade;
-        // The last page may share the trailer, and one page is for the copy.
-        let shared = u32::from(trailer.image_end.is_some());
-        let count = (slots.upgrade().size() / page_size + shared - trailer.pages - 1)
-            .min(slots.primary().size() / page_size);
         // SAFETY: as for `write_table`.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
-            c::sb_request(array, layout, count, buffer)
+            c::sb_request(array, layout, buffer)
         })?;
         result_from_c(value)
     }
@@ -1076,7 +1066,7 @@ mod tests {
         list.push(("SB_PAGE_HASH_SIZE".into(), PAGE_HASH_SIZE));
         list.push(("SB_HASH_FUNCTION".into(), HASH_FUNCTION.into()));
         add_type!(c::sb_hasher);
-        add_type!(c::sb_buffer, data, len, used);
+        add_type!(c::sb_buffer, data, len, used, piece);
         add_type!(c::sb_start, device, offset);
         internals::add_types(&mut list);
         #[cfg(any(feature = "front-end-test", feature = "front-end-mcuboot"))]
@@ -1097,7 +1087,7 @@ mod tests {
             last_len,
             fill
         );
-        add_type!(c::sb_table, pages, offset, id, count);
+        add_type!(c::sb_table, pages, offset, count);
         add_type!(c::sb_direction);
         for direction in [Direction::Install, Direction::Revert] {
             let value = direction_to_c(direction) as usize;

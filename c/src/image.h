@@ -5,7 +5,6 @@
 #ifndef SB_SRC_IMAGE_H
 #define SB_SRC_IMAGE_H
 
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,6 +15,19 @@
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
 #include "suitboot/table.h"
+
+/* Where the pages of one image are. */
+enum sb_image_place {
+	/* All in the primary slot, in order. */
+	SB_IMAGE_PLACE_PRIMARY,
+	/*
+	 * All at the start of the upgrade slot, in order, where they were
+	 * written.
+	 */
+	SB_IMAGE_PLACE_UPGRADE,
+	/* Wherever a swap has got to with them. */
+	SB_IMAGE_PLACE_SWAPPED,
+};
 
 /*
  * An image to read, whose pages may be in either slot.
@@ -30,11 +42,7 @@ struct sb_image_view {
 	const struct sb_pages *pages;
 	/* How many pages it can have. */
 	uint32_t count;
-	/*
-	 * Whether its pages are wherever a swap has got to with them.  If not,
-	 * they are all in the primary slot, in order.
-	 */
-	bool is_swapped;
+	enum sb_image_place place;
 	/* For the primary slot: how to read it. */
 	enum sb_reading reading;
 	/* For a swap: which of its images this is, and how far it got. */
@@ -49,6 +57,17 @@ struct sb_image_view {
 void sb_image_view_init_primary(struct sb_image_view *view,
 				const struct sb_pages *pages,
 				enum sb_reading reading);
+
+/*
+ * The new image, before a swap has started.  Its size has the same limit, as it
+ * is to be moved to the primary slot.
+ *
+ * All of it was written before the upgrade was requested.  But the swap may
+ * have started, if the mark that showed it was lost.  The end of the image can
+ * then be unstable, if it reads as it did.
+ */
+void sb_image_view_init_requested(struct sb_image_view *view,
+				  const struct sb_pages *pages);
 
 /*
  * One of the images of a swap.  It ends with the last page that the table has.
@@ -86,8 +105,8 @@ enum sb_error sb_image_view_hash(const struct sb_image_view *view,
  *
  * Those are the pages that the rest of the swap copies from, and those that a
  * later revert would.  Before an install, that includes the copy of the last
- * page of the old image that the application made.  The one in the primary slot
- * is about to be replaced, and nothing depends on it.  It cannot be checked
+ * page of the old image that was made first.  The one in the primary slot is
+ * about to be replaced, and nothing depends on it.  It cannot be checked
  * either, as an install that was interrupted there may have left no mark of its
  * own.  The first page of the new image is the same for a revert.
  *

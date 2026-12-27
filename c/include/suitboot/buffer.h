@@ -21,6 +21,8 @@ struct sb_buffer {
 	size_t len;
 	/* How much of it pages are copied through. */
 	size_t used;
+	/* How much of the smallest buffer they would be copied through. */
+	size_t piece;
 };
 
 /*

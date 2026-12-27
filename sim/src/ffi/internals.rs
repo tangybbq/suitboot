@@ -258,6 +258,7 @@ mod mcuboot {
     pub(super) struct RawFrontEnd {
         pub(super) digest: c::sb_digest,
         pub(super) content: Content,
+        pub(super) size: u32,
     }
 
     unsafe extern "C" {
@@ -453,6 +454,6 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
     add_type!(RawRun, ready, started, has_swapped, start);
     #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
     {
-        add_type!(mcuboot::RawFrontEnd, digest, content);
+        add_type!(mcuboot::RawFrontEnd, digest, content, size);
     }
 }

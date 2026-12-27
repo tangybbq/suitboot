@@ -195,6 +195,28 @@ impl Machines {
         (table..table + 16).contains(&offset)
     }
 
+    /// Whether the swap was requested, but "started" was not written, and the space
+    /// for the first copy and the table cannot be erased. The bootloader takes
+    /// whatever is there for something that it wrote itself, and may write it again.
+    /// What it then writes comes from both images, so none of them may change.
+    fn is_preparing(&self) -> bool {
+        let config = self.rust.config();
+        let slot = config.slots().upgrade();
+        let space = config.preparation_space(self.trailer);
+        if space.is_empty() {
+            return false;
+        }
+        // The marks come after it, with two units for each.
+        let marks = space.end - slot.offset();
+        let two = (slot.size() - marks) / 7;
+        let blank = config.upgrade_blank_value();
+        let has_begun = |mark: u32| {
+            let found = self.rust.inspect(slot, marks + (mark - 1) * two, two);
+            found.map_or(true, |found| found.iter().any(|&byte| byte != blank))
+        };
+        has_begun(1) && !has_begun(2)
+    }
+
     /// Change one bit in part of a slot of both.
     fn damage(&mut self, rng: &mut Rng, slot: Slot, len: u32) {
         let offset = rng.below(len as usize) as u32;
@@ -320,6 +342,7 @@ c_upgrade_in_parts! {
     both_upgrade_in_the_same_way,
     both_report_the_same_errors,
     crypto_failures_change_nothing,
+    crypto_failures_do_not_end_a_replace,
     crypto_failures_stop_the_application,
 }
 
@@ -467,6 +490,10 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         Image::new(config, seed, &pages).truncated(room.image)
     };
     let mut machines = Machines::new(config, seed, unstable);
+    // Two interruptions of the same write there can use up what the device allows.
+    // The request is then given up, as `docs/swap.md` says.
+    let space = config.preparation_space(room.trailer);
+    machines.each(|machine| machine.set_expendable(space.clone()));
     // The last one is what the upgrade slot has, and those before it may be in
     // the primary slot.
     let mut images = vec![image(&mut rng)];
@@ -483,7 +510,9 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
             // allowed if it was interrupted.
             let upgrade = (slots.upgrade(), room.trailer + 24);
             let (slot, len) = [(slots.primary(), room.image), upgrade][rng.below(2)];
-            machines.damage(&mut rng, slot, len);
+            if !machines.is_preparing() {
+                machines.damage(&mut rng, slot, len);
+            }
         }
         let action = Action::choose(next, &mut rng, machines.is_stable());
         let points = points[rng.below(2)];
@@ -516,7 +545,20 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
             totals.changed += 1;
         }
         if (result, action) == (Ok(()), Action::CleanUp) {
-            let image = image(&mut rng);
+            // The front end for tests only knows an image by its digest. If one is the
+            // start of another, which of them is there depends on the list.
+            let is_ambiguous = |image: &Image| {
+                images.iter().any(|other| {
+                    let (a, b) = (image.data(), other.data());
+                    a.starts_with(b) || b.starts_with(a)
+                })
+            };
+            let new = (0..100)
+                .map(|_| image(&mut rng))
+                .find(|new| !is_ambiguous(new));
+            let Some(image) = new else {
+                return;
+            };
             machines.each(|machine| {
                 let result = machine.run(None, |machine| download(machine, room, &image));
                 assert_eq!(result, Ok(Ok(())), "{config}, seed {seed}");
@@ -707,6 +749,61 @@ fn crypto_failures_change_nothing(index: usize) {
     }
     println!("{failed} boots failed, {partial} in a swap, and {started} started something");
     assert!(failed > partial && partial > 0 && started > 0);
+}
+
+/// The same while an old image that is damaged is replaced. Nothing is written
+/// after the failure, and the next boot still installs the new image.
+fn crypto_failures_do_not_end_a_replace(index: usize) {
+    let mut failures = 0;
+    for config in part(step_configs(), index) {
+        let room = Room::new(&RustCode, &config);
+        let images = step_images(&config);
+        let accepted = images.each_ref().map(Image::trust_anchor);
+        let slots = config.slots();
+        let boot = |machine: &mut Machine| {
+            Boot::new(&CCode, machine, None, None, |code, devices| {
+                let buffer = &mut vec![0; room.buffer as usize];
+                Action::Nothing.boot(code, devices, slots, &accepted, buffer)
+            })
+        };
+        let before = || {
+            // This is after the request.
+            let mut machine = run_steps(&config, &STEPS[..2], None).0.c;
+            machine.corrupt(slots.primary(), 0, 1);
+            machine
+        };
+        let has_new = |machine: &Machine| machine.check_image(slots.primary(), 0, &images[1]);
+        let changes = |calls: &Calls| -> Calls {
+            let is_change = |(call, _): &&(Call, _)| call.is_change();
+            calls.iter().filter(is_change).cloned().collect()
+        };
+        let mut machine = before();
+        let complete = boot(&mut machine);
+        assert_eq!(complete.outcome.unwrap().result, Ok(()));
+        has_new(&machine).unwrap();
+        for kind in CryptoFailure::ALL {
+            for number in 0.. {
+                let what = format!("{config}, {kind:?}, call {number}");
+                let mut machine = before();
+                let failed = with_crypto_failure(number, kind, || boot(&mut machine));
+                let Some(failed) = failed else {
+                    break;
+                };
+                failures += 1;
+                if failed.outcome.unwrap().start.is_some() {
+                    has_new(&machine).expect(&what);
+                }
+                // `ffi` checks that there is no change after the failure.
+                let all = changes(&complete.calls);
+                assert!(all.starts_with(&changes(&failed.calls)), "{what}");
+                let again = boot(&mut machine).outcome.unwrap();
+                assert_eq!(again.result, Ok(()), "{what}");
+                has_new(&machine).expect(&what);
+            }
+        }
+    }
+    println!("{failures} boots failed");
+    assert!(failures > 0);
 }
 
 /// The same for what the application does. It has nothing else to try, so it

@@ -48,8 +48,7 @@ This records what has been decided and what has not. Paths starting with
 - **The bootloader prepares the swap**: it makes the first copy and writes
   the hash table. The application only writes the new image and the marks.
   It may not have the key for an encrypted slot, or be able to read a
-  secure image. The C does not do this yet. See
-  [swap.md](swap.md#preparing-the-swap).
+  secure image. See [swap.md](swap.md#preparing-the-swap).
 - **An old image that does not authenticate is replaced, not swapped.** It
   could never be started again, and a page that cannot be read must not
   stop an upgrade. The new image is not tested first, as there is nothing
@@ -95,8 +94,7 @@ This records what has been decided and what has not. Paths starting with
   MCUboot's trailer is unchanged does not apply here.
 - **Marks have no upgrade ID**, and mean the same in every upgrade. They
   are erased before each new one. An ID that came from the table would need
-  the application to read it. The C still has one. See
-  [swap.md](swap.md#no-upgrade-id).
+  the application to read it. See [swap.md](swap.md#no-upgrade-id).
 - **The primary slot has no trailer**, on any kind of memory.
 - **The page hash is chosen at compile time**, starting with SHA-256, which
   is needed for images anyway.
@@ -111,7 +109,8 @@ This records what has been decided and what has not. Paths starting with
 - **A failure of PSA says nothing about an image or about flash**, so
   nothing is written because of it. It has its own error, which the Rust
   never returns. The image in the primary slot is still checked in full,
-  and started if that works.
+  and started if that works. Other errors from writing "replacing" are
+  ignored, and what is there is read instead. This one is returned.
 - **C and Rust differ on purpose in how they handle a signature.** The C
   keeps a key as the raw point, and gives it to PSA only while a signature
   is checked. It decodes the DER itself, as PSA takes a raw signature, and

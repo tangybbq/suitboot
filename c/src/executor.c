@@ -2,6 +2,9 @@
 
 #include "executor.h"
 
+#include "prepare.h"
+#include "replace.h"
+
 void sb_start_init(struct sb_start *start, size_t device, uint32_t offset)
 {
 	start->device = device;
@@ -18,18 +21,38 @@ uint32_t sb_start_offset(const struct sb_start *start)
 	return start->offset;
 }
 
-void sb_pending_swap_init(struct sb_pending_swap *pending,
-			  const struct sb_upgrade *upgrade,
-			  struct sb_swap *swap, enum sb_mark mark)
+void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
+				  const struct sb_upgrade *upgrade,
+				  const struct sb_layout *layout,
+				  uint32_t count)
 {
 	pending->upgrade = upgrade;
-	pending->swap = swap;
-	pending->mark = mark;
+	pending->begin = SB_BEGIN_PREPARE;
+	pending->prepare.layout = layout;
+	pending->prepare.count = count;
+}
+
+void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
+				  const struct sb_upgrade *upgrade,
+				  uint32_t count)
+{
+	pending->upgrade = upgrade;
+	pending->begin = SB_BEGIN_REPLACE;
+	pending->replace.count = count;
+}
+
+void sb_pending_swap_init_resume(struct sb_pending_swap *pending,
+				 const struct sb_upgrade *upgrade,
+				 struct sb_swap *swap, enum sb_mark mark)
+{
+	pending->upgrade = upgrade;
+	pending->begin = SB_BEGIN_RESUME;
+	pending->resume.swap = swap;
+	pending->resume.mark = mark;
 }
 
 void sb_pending_swap_deinit(struct sb_pending_swap *pending)
 {
-	pending->swap = NULL;
 	pending->upgrade = NULL;
 }
 
@@ -197,9 +220,123 @@ static enum sb_error image_match(struct sb_executor *executor,
 	return SB_OK;
 }
 
+/*
+ * Note that flash is about to change, so nothing that was found out about
+ * either image still counts.
+ */
+static void forget_matches(struct sb_executor *executor)
+{
+	executor->has_written = true;
+	for (uint32_t i = 0; i < SB_COMPONENTS; i++) {
+		executor->components[i].has_image = false;
+		executor->components[i].matches = false;
+	}
+}
+
+/* Make the table, and then swap. */
+static enum sb_error swap_prepared(struct sb_executor *executor,
+				   struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   const struct sb_pending_swap *pending,
+				   struct sb_buffer *buffer)
+{
+	const struct sb_layout *layout = pending->prepare.layout;
+	struct sb_preparation left;
+	enum sb_error error = sb_preparation_find(
+		&left, devices, layout, pages, pending->upgrade,
+		pending->prepare.count, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	forget_matches(executor);
+	/*
+	 * The table is made from the pages as they are, so there is no need to
+	 * compare them with it.
+	 */
+	struct sb_table table;
+	bool can_be_replaced = sb_preparation_can_be_replaced(&left);
+	error = sb_preparation_run(&left, devices, layout, pending->upgrade,
+				   buffer, &table);
+	sb_preparation_deinit(&left);
+	/*
+	 * Neither image has changed yet.  If what was written is wrong, or
+	 * cannot be, and there is no erase, then another boot could do no
+	 * better.  The request has to end, or it would be under way for ever,
+	 * and the application could not clean up.
+	 */
+	executor->has_written =
+		can_be_replaced || error != SB_ERROR_PAGE_MISMATCH;
+	if (error != SB_OK) {
+		return error;
+	}
+	error = sb_swap(devices, &table, SB_DIRECTION_INSTALL, buffer);
+	sb_table_deinit(&table);
+	return error;
+}
+
+/* Only copy the new image. */
+static enum sb_error swap_replacing(struct sb_executor *executor,
+				    struct sb_flash *devices,
+				    const struct sb_pages *pages,
+				    const struct sb_pending_swap *pending,
+				    const struct sb_buffer *buffer)
+{
+	uint32_t count = pending->replace.count;
+	enum sb_error error = sb_replace_check(devices, pages, count, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	forget_matches(executor);
+	return sb_replace_run(devices, pages, pending->upgrade, count, buffer);
+}
+
+/* Go on with a swap that has a table. */
+static enum sb_error swap_resumed(struct sb_executor *executor,
+				  struct sb_flash *devices,
+				  const struct sb_pending_swap *pending,
+				  const struct sb_buffer *buffer)
+{
+	struct sb_swap *found = pending->resume.swap;
+	struct sb_progress progress = sb_swap_progress(found);
+	enum sb_error error = sb_check_pages(devices, sb_swap_table(found),
+					     &progress, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	forget_matches(executor);
+	error = sb_upgrade_write(pending->upgrade, devices,
+				 pending->resume.mark, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	return sb_swap_run(found, devices, buffer);
+}
+
+/*
+ * Begin a swap in the way that it says.  Before anything is written, each of
+ * these finds whatever could stop the swap later.
+ */
+static enum sb_error run_pending(struct sb_executor *executor,
+				 struct sb_flash *devices,
+				 const struct sb_pages *pages,
+				 const struct sb_pending_swap *pending,
+				 struct sb_buffer *buffer)
+{
+	switch (pending->begin) {
+	case SB_BEGIN_PREPARE:
+		return swap_prepared(executor, devices, pages, pending, buffer);
+	case SB_BEGIN_REPLACE:
+		return swap_replacing(executor, devices, pages, pending,
+				      buffer);
+	case SB_BEGIN_RESUME:
+		return swap_resumed(executor, devices, pending, buffer);
+	}
+	/* This is not a way that there is. */
+	return SB_ERROR_COMMAND_REFUSED;
+}
+
 static enum sb_error swap(struct sb_executor *executor,
-			  struct sb_flash *devices,
-			  const struct sb_buffer *buffer)
+			  struct sb_flash *devices, struct sb_buffer *buffer)
 {
 	struct sb_component *primary =
 		&executor->components[SB_COMPONENT_PRIMARY];
@@ -219,24 +356,8 @@ static enum sb_error swap(struct sb_executor *executor,
 		return SB_ERROR_COMMAND_REFUSED;
 	}
 	const struct sb_pages *pages = sb_image_view_pages(&source->image);
-	struct sb_progress progress = sb_swap_progress(pending->swap);
-	enum sb_error error = sb_check_pages(
-		devices, sb_swap_table(pending->swap), &progress, buffer);
-	if (error != SB_OK) {
-		return error;
-	}
-
-	/* From here on, nothing that was found out about either counts. */
-	executor->has_written = true;
-	for (uint32_t i = 0; i < SB_COMPONENTS; i++) {
-		executor->components[i].has_image = false;
-		executor->components[i].matches = false;
-	}
-	error = sb_upgrade_write(pending->upgrade, devices, pending->mark,
-				 buffer);
-	if (error == SB_OK) {
-		error = sb_swap_run(pending->swap, devices, buffer);
-	}
+	enum sb_error error =
+		run_pending(executor, devices, pages, pending, buffer);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -281,7 +402,7 @@ static enum sb_error invoke(const struct sb_executor *executor,
 enum sb_error sb_executor_execute(struct sb_executor *executor,
 				  struct sb_flash *devices,
 				  const struct sb_command *command,
-				  const struct sb_buffer *buffer,
+				  struct sb_buffer *buffer,
 				  struct sb_start *start, bool *started)
 {
 	*started = false;

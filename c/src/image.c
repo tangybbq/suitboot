@@ -12,8 +12,18 @@ void sb_image_view_init_primary(struct sb_image_view *view,
 	*view = (struct sb_image_view){
 		.pages = pages,
 		.count = sb_pages_largest_count(pages),
-		.is_swapped = false,
+		.place = SB_IMAGE_PLACE_PRIMARY,
 		.reading = reading,
+	};
+}
+
+void sb_image_view_init_requested(struct sb_image_view *view,
+				  const struct sb_pages *pages)
+{
+	*view = (struct sb_image_view){
+		.pages = pages,
+		.count = sb_pages_largest_count(pages),
+		.place = SB_IMAGE_PLACE_UPGRADE,
 	};
 }
 
@@ -25,7 +35,7 @@ void sb_image_view_init_swapped(struct sb_image_view *view,
 	*view = (struct sb_image_view){
 		.pages = pages,
 		.count = sb_progress_count(progress),
-		.is_swapped = true,
+		.place = SB_IMAGE_PLACE_SWAPPED,
 		.image = image,
 		.progress = *progress,
 	};
@@ -60,12 +70,20 @@ static enum sb_error check_range(const struct sb_image_view *view,
 static struct sb_page find_page(const struct sb_image_view *view,
 				uint32_t index, enum sb_reading *reading)
 {
-	if (view->is_swapped) {
+	if (view->place == SB_IMAGE_PLACE_SWAPPED) {
 		return sb_progress_place(&view->progress, view->pages,
 					 view->image, index, reading);
 	}
+	struct sb_page primary = sb_pages_primary(view->pages, index);
+	if (view->place == SB_IMAGE_PLACE_UPGRADE) {
+		struct sb_page page =
+			sb_pages_upgrade(view->pages, SB_IMAGE_NEW, index);
+		sb_page_limit_to(&page, &primary);
+		*reading = SB_READING_UNSTABLE;
+		return page;
+	}
 	*reading = view->reading;
-	return sb_pages_primary(view->pages, index);
+	return primary;
 }
 
 enum sb_error sb_image_view_read(const struct sb_image_view *view,

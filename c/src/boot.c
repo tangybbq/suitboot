@@ -31,14 +31,22 @@ static bool is_wrong(enum sb_error error)
 }
 
 /*
+ * What a task did.  If it did something, this has the mark to write after it.
+ * If not, something is wrong, and nothing has changed.
+ */
+struct outcome {
+	bool is_done;
+	enum sb_mark after;
+};
+
+/*
  * Run one sequence.  If there was a command to start the image, this sets
  * `started` to true, and `start` to where that is.
  */
 static enum sb_error run(struct sb_flash *devices,
 			 const struct sb_front_end *front_end,
 			 enum sb_sequence sequence,
-			 struct sb_executor *executor,
-			 const struct sb_buffer *buffer,
+			 struct sb_executor *executor, struct sb_buffer *buffer,
 			 struct sb_start *start, bool *started)
 {
 	*started = false;
@@ -59,33 +67,41 @@ static enum sb_error run(struct sb_flash *devices,
 	return error;
 }
 
-/* Authenticate an image that was accepted, and find where to start it. */
-static enum sb_error validate_and_invoke(struct sb_flash *devices,
-					 const struct sb_front_end *front_end,
-					 struct sb_executor *executor,
-					 const struct sb_buffer *buffer,
-					 struct sb_start *start)
+/*
+ * Authenticate the image in the primary slot.  The executor can then be used to
+ * start it.  Success has to be paired with sb_executor_deinit() and
+ * sb_front_end_deinit().
+ */
+static enum sb_error check_primary(struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   enum sb_reading reading,
+				   const struct anchors *anchors,
+				   struct sb_buffer *buffer,
+				   struct sb_front_end *front_end,
+				   struct sb_executor *executor)
 {
-	struct sb_start found;
+	struct sb_image_view image;
+	sb_image_view_init_primary(&image, pages, reading);
+	enum sb_error error =
+		sb_front_end_open(front_end, devices, &image, anchors->list,
+				  anchors->count, buffer);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_content content = sb_front_end_content(front_end);
+	sb_executor_init_for_primary(executor, &content, &image);
+	struct sb_start start;
 	bool started;
-	enum sb_error error = run(devices, front_end, SB_SEQUENCE_VALIDATE,
-				  executor, buffer, &found, &started);
+	error = run(devices, front_end, SB_SEQUENCE_VALIDATE, executor, buffer,
+		    &start, &started);
+	if (error == SB_OK && started) {
+		error = SB_ERROR_COMMAND_REFUSED;
+	}
 	if (error != SB_OK) {
-		return error;
+		sb_executor_deinit(executor);
+		sb_front_end_deinit(front_end);
 	}
-	if (started) {
-		return SB_ERROR_COMMAND_REFUSED;
-	}
-	error = run(devices, front_end, SB_SEQUENCE_INVOKE, executor, buffer,
-		    &found, &started);
-	if (error != SB_OK) {
-		return error;
-	}
-	if (!started) {
-		return SB_ERROR_COMMAND_REFUSED;
-	}
-	*start = found;
-	return SB_OK;
+	return error;
 }
 
 /* Authenticate the image in the primary slot, and find where to start it. */
@@ -93,34 +109,36 @@ static enum sb_error find_start(struct sb_flash *devices,
 				const struct sb_pages *pages,
 				enum sb_reading reading,
 				const struct anchors *anchors,
-				const struct sb_buffer *buffer,
+				struct sb_buffer *buffer,
 				struct sb_start *start)
 {
-	struct sb_image_view image;
-	sb_image_view_init_primary(&image, pages, reading);
 	struct sb_front_end front_end;
-	enum sb_error error =
-		sb_front_end_open(&front_end, devices, &image, anchors->list,
-				  anchors->count, buffer);
+	struct sb_executor executor;
+	enum sb_error error = check_primary(devices, pages, reading, anchors,
+					    buffer, &front_end, &executor);
 	if (error != SB_OK) {
 		return error;
 	}
-	struct sb_content content = sb_front_end_content(&front_end);
-	struct sb_executor executor;
-	sb_executor_init_for_primary(&executor, &content, &image);
-	error = validate_and_invoke(devices, &front_end, &executor, buffer,
-				    start);
+	struct sb_start found;
+	bool started;
+	error = run(devices, &front_end, SB_SEQUENCE_INVOKE, &executor, buffer,
+		    &found, &started);
+	if (error == SB_OK && !started) {
+		error = SB_ERROR_COMMAND_REFUSED;
+	}
+	if (error == SB_OK) {
+		*start = found;
+	}
 	sb_executor_deinit(&executor);
 	sb_front_end_deinit(&front_end);
 	return error;
 }
 
-/* Run the install sequence.  See install(). */
+/* Run the install sequence.  See swap(). */
 static enum sb_error run_install(struct sb_flash *devices,
 				 const struct sb_front_end *front_end,
 				 struct sb_executor *executor,
-				 const struct sb_buffer *buffer,
-				 bool *installed)
+				 struct sb_buffer *buffer, bool *is_done)
 {
 	struct sb_start start;
 	bool started;
@@ -132,27 +150,49 @@ static enum sb_error run_install(struct sb_flash *devices,
 		error = SB_ERROR_COMMAND_REFUSED;
 	}
 	if (error == SB_OK) {
-		*installed = true;
+		*is_done = true;
 		return SB_OK;
 	}
 	return is_wrong(error) && !sb_executor_has_written(executor) ? SB_OK :
 								       error;
 }
 
-/* Do a swap that was found, if its image is authentic.  See install(). */
-static enum sb_error install_found(struct sb_flash *devices,
-				   const struct sb_upgrade *upgrade,
-				   struct sb_swap *swap, enum sb_image target,
-				   enum sb_mark mark,
-				   const struct anchors *anchors,
-				   const struct sb_buffer *buffer,
-				   bool *installed)
+/*
+ * Swap, if the image that this puts in the primary slot is authentic, and so is
+ * everything else that the swap needs.  If something is wrong, `is_done` is
+ * false, and nothing has changed.
+ *
+ * If this fails, the primary slot may have parts of both images.
+ */
+static enum sb_error swap(struct sb_flash *devices,
+			  const struct sb_front_end *front_end,
+			  const struct sb_image_view *image,
+			  const struct sb_pending_swap *pending,
+			  struct sb_buffer *buffer, bool *is_done)
 {
-	struct sb_progress progress = sb_swap_progress(swap);
+	*is_done = false;
+	struct sb_content content = sb_front_end_content(front_end);
+	struct sb_executor executor;
+	sb_executor_init_for_install(&executor, &content, image, pending);
+	enum sb_error error =
+		run_install(devices, front_end, &executor, buffer, is_done);
+	sb_executor_deinit(&executor);
+	return error;
+}
+
+/*
+ * Do a swap that has a table.  `mark` is what to record before the next page
+ * changes.  The result is as for swap().
+ */
+static enum sb_error resume_found(struct sb_flash *devices,
+				  const struct sb_upgrade *upgrade,
+				  struct sb_swap *found, enum sb_mark mark,
+				  const struct anchors *anchors,
+				  struct sb_buffer *buffer, bool *is_done)
+{
+	*is_done = false;
 	struct sb_image_view image;
-	sb_image_view_init_swapped(&image,
-				   sb_table_pages(sb_upgrade_table(upgrade)),
-				   target, &progress);
+	sb_swap_image(found, &image);
 	struct sb_front_end front_end;
 	enum sb_error error =
 		sb_front_end_open(&front_end, devices, &image, anchors->list,
@@ -160,44 +200,362 @@ static enum sb_error install_found(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return is_wrong(error) ? SB_OK : error;
 	}
-	struct sb_content content = sb_front_end_content(&front_end);
 	struct sb_pending_swap pending;
-	sb_pending_swap_init(&pending, upgrade, swap, mark);
-	struct sb_executor executor;
-	sb_executor_init_for_install(&executor, &content, &image, &pending);
-	error = run_install(devices, &front_end, &executor, buffer, installed);
-	sb_executor_deinit(&executor);
+	sb_pending_swap_init_resume(&pending, upgrade, found, mark);
+	error = swap(devices, &front_end, &image, &pending, buffer, is_done);
 	sb_pending_swap_deinit(&pending);
 	sb_front_end_deinit(&front_end);
 	return error;
 }
 
-/*
- * Swap in one direction, if the image that this puts in the primary slot is
- * authentic and every page is what the table says.  If not, `installed` is
- * false, and nothing has changed.  `mark` is what to record before the first
- * page changes.
- *
- * If this fails, the primary slot may have parts of both images.
- */
-static enum sb_error install(struct sb_flash *devices,
-			     const struct sb_upgrade *upgrade,
-			     enum sb_direction direction, enum sb_mark mark,
-			     const struct anchors *anchors,
-			     const struct sb_buffer *buffer, bool *installed)
+/* The same, given the table and the direction. */
+static enum sb_error resume(struct sb_flash *devices,
+			    const struct sb_upgrade *upgrade,
+			    const struct sb_table *table,
+			    enum sb_direction direction, enum sb_mark mark,
+			    const struct anchors *anchors,
+			    struct sb_buffer *buffer, bool *is_done)
 {
-	*installed = false;
-	struct sb_swap swap;
-	enum sb_error error = sb_swap_find(&swap, devices,
-					   sb_upgrade_table(upgrade), direction,
-					   buffer);
+	struct sb_swap found;
+	enum sb_error error =
+		sb_swap_find(&found, devices, table, direction, buffer);
 	if (error != SB_OK) {
 		return error;
 	}
-	error = install_found(devices, upgrade, &swap,
-			      sb_direction_target(direction), mark, anchors,
-			      buffer, installed);
-	sb_swap_deinit(&swap);
+	error = resume_found(devices, upgrade, &found, mark, anchors, buffer,
+			     is_done);
+	sb_swap_deinit(&found);
+	return error;
+}
+
+/*
+ * Open the table, if there is one that is valid.  If `found` is true, it has to
+ * be paired with sb_table_deinit().
+ */
+static enum sb_error open_table(struct sb_table *table,
+				const struct sb_flash *devices,
+				const struct sb_layout *layout,
+				struct sb_buffer *buffer, bool *found)
+{
+	enum sb_error error = sb_table_open(table, devices, layout, buffer);
+	*found = error == SB_OK;
+	return error == SB_ERROR_INVALID_TABLE ? SB_OK : error;
+}
+
+/*
+ * Open the new image where the application put it.  If it cannot be accepted,
+ * or does not fit, `accepted` is false.  If it is true, this has to be paired
+ * with sb_front_end_deinit().
+ */
+static enum sb_error open_requested(struct sb_front_end *front_end,
+				    const struct sb_flash *devices,
+				    const struct sb_image_view *image,
+				    const struct anchors *anchors,
+				    const struct sb_buffer *buffer,
+				    bool *accepted)
+{
+	*accepted = false;
+	enum sb_error error =
+		sb_front_end_open(front_end, devices, image, anchors->list,
+				  anchors->count, buffer);
+	if (error != SB_OK) {
+		return is_wrong(error) ? SB_OK : error;
+	}
+	if (sb_front_end_size(front_end) > sb_image_view_size(image)) {
+		sb_front_end_deinit(front_end);
+		return SB_OK;
+	}
+	*accepted = true;
+	return SB_OK;
+}
+
+/*
+ * Find how many pages the old image has.  If there is none that could be
+ * started, `found` is false.  That one is lost, so one wrong read must not be
+ * enough for it.
+ */
+static enum sb_error count_of_old(struct sb_flash *devices,
+				  const struct sb_pages *pages,
+				  const struct anchors *anchors,
+				  struct sb_buffer *buffer, uint32_t *count,
+				  bool *found)
+{
+	*found = false;
+	for (unsigned int i = 0; i < 2; i++) {
+		struct sb_front_end front_end;
+		struct sb_executor executor;
+		enum sb_error error =
+			check_primary(devices, pages, SB_READING_UNSTABLE,
+				      anchors, buffer, &front_end, &executor);
+		if (error == SB_OK) {
+			*count = sb_pages_count_for(
+				pages, sb_front_end_size(&front_end));
+			*found = true;
+			sb_executor_deinit(&executor);
+			sb_front_end_deinit(&front_end);
+			return SB_OK;
+		}
+		if (!is_wrong(error)) {
+			return error;
+		}
+	}
+	return SB_OK;
+}
+
+/*
+ * Copy the new image over what the primary slot has.  There is then nothing to
+ * go back to, so it is not tested.
+ */
+static enum sb_error replace(struct sb_flash *devices,
+			     const struct sb_pages *pages,
+			     const struct sb_upgrade *upgrade,
+			     const struct sb_front_end *front_end,
+			     const struct sb_image_view *image,
+			     struct sb_buffer *buffer, struct outcome *outcome)
+{
+	uint32_t count =
+		sb_pages_count_for(pages, sb_front_end_size(front_end));
+	struct sb_pending_swap pending;
+	sb_pending_swap_init_replace(&pending, upgrade, count);
+	outcome->after = SB_MARK_FINISHED;
+	enum sb_error error = swap(devices, front_end, image, &pending, buffer,
+				   &outcome->is_done);
+	sb_pending_swap_deinit(&pending);
+	return error;
+}
+
+/* Make the table, and swap.  The old image has `old_count` pages. */
+static enum sb_error prepare(struct sb_flash *devices,
+			     const struct sb_layout *layout,
+			     const struct sb_pages *pages,
+			     const struct sb_upgrade *upgrade,
+			     const struct sb_front_end *front_end,
+			     const struct sb_image_view *image,
+			     uint32_t old_count, struct sb_buffer *buffer,
+			     struct outcome *outcome)
+{
+	uint32_t new_count =
+		sb_pages_count_for(pages, sb_front_end_size(front_end));
+	struct sb_pending_swap pending;
+	sb_pending_swap_init_prepare(&pending, upgrade, layout,
+				     new_count > old_count ? new_count :
+							     old_count);
+	outcome->after = SB_MARK_TESTING;
+	enum sb_error error = swap(devices, front_end, image, &pending, buffer,
+				   &outcome->is_done);
+	sb_pending_swap_deinit(&pending);
+	return error;
+}
+
+/* What became of an install that a table may show. */
+enum resumed {
+	/* Nothing shows that it had started. */
+	RESUMED_NOTHING,
+	/* It is complete. */
+	RESUMED_ALL,
+	/* It had started, and something is wrong with it. */
+	RESUMED_WRONG,
+	/* The same, but only the table says that it had started. */
+	RESUMED_DOUBTFUL,
+};
+
+/* Resume an install that has this table, if it had started. */
+static enum sb_error resume_table(struct sb_flash *devices,
+				  const struct sb_upgrade *upgrade,
+				  const struct sb_table *table,
+				  const struct anchors *anchors,
+				  struct sb_buffer *buffer,
+				  enum resumed *resumed)
+{
+	/*
+	 * "Started" may only have been lost, as another mark was to replace it.
+	 * The pages may then have been swapped, and the table can no longer be
+	 * made from them.
+	 */
+	bool has_mark = sb_upgrade_has(upgrade, SB_MARK_STARTED);
+	bool has_started = has_mark;
+	if (!has_mark) {
+		enum sb_error error = sb_swap_has_started(devices, table,
+							  buffer, &has_started);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	if (!has_started) {
+		*resumed = RESUMED_NOTHING;
+		return SB_OK;
+	}
+	/*
+	 * Without the mark, the table may only be left from before the old
+	 * image was damaged, so a refusal can lead to a replace.  That loses
+	 * the old image, so one wrong read must not be enough for it.
+	 */
+	unsigned int tries = has_mark ? 1 : 2;
+	for (unsigned int i = 0; i < tries; i++) {
+		bool is_done;
+		enum sb_error error = resume(devices, upgrade, table,
+					     SB_DIRECTION_INSTALL,
+					     SB_MARK_STARTED, anchors, buffer,
+					     &is_done);
+		if (error != SB_OK) {
+			return error;
+		}
+		if (is_done) {
+			*resumed = RESUMED_ALL;
+			return SB_OK;
+		}
+	}
+	*resumed = has_mark ? RESUMED_WRONG : RESUMED_DOUBTFUL;
+	return SB_OK;
+}
+
+/* Resume an install, if there is a table and it had started. */
+static enum sb_error resume_install(struct sb_flash *devices,
+				    const struct sb_layout *layout,
+				    const struct sb_upgrade *upgrade,
+				    const struct anchors *anchors,
+				    struct sb_buffer *buffer,
+				    enum resumed *resumed)
+{
+	struct sb_table table;
+	bool has_table;
+	enum sb_error error =
+		open_table(&table, devices, layout, buffer, &has_table);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (!has_table) {
+		/*
+		 * The table is complete before "started" is written, so it was
+		 * not lost to a power loss.
+		 */
+		*resumed = sb_upgrade_has(upgrade, SB_MARK_STARTED) ?
+				   RESUMED_WRONG :
+				   RESUMED_NOTHING;
+		return SB_OK;
+	}
+	error = resume_table(devices, upgrade, &table, anchors, buffer,
+			     resumed);
+	sb_table_deinit(&table);
+	return error;
+}
+
+/*
+ * Install an image that was accepted, from the start.  `can_swap` is false if
+ * the table was found to be wrong.
+ */
+static enum sb_error install_accepted(struct sb_flash *devices,
+				      const struct sb_layout *layout,
+				      const struct sb_pages *pages,
+				      const struct sb_upgrade *upgrade,
+				      const struct sb_front_end *front_end,
+				      const struct sb_image_view *image,
+				      const struct anchors *anchors,
+				      bool can_swap, struct sb_buffer *buffer,
+				      struct outcome *outcome)
+{
+	uint32_t old_count;
+	bool has_old;
+	enum sb_error error = count_of_old(devices, pages, anchors, buffer,
+					   &old_count, &has_old);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (!has_old) {
+		return replace(devices, pages, upgrade, front_end, image,
+			       buffer, outcome);
+	}
+	if (!can_swap) {
+		/* The table is wrong, but there is an image to start. */
+		return SB_OK;
+	}
+	return prepare(devices, layout, pages, upgrade, front_end, image,
+		       old_count, buffer, outcome);
+}
+
+/*
+ * Install the new image.  The old image is kept if it could be started.  If
+ * not, the new one replaces it.
+ */
+static enum sb_error install(struct sb_flash *devices,
+			     const struct sb_layout *layout,
+			     const struct sb_pages *pages,
+			     const struct sb_upgrade *upgrade,
+			     const struct anchors *anchors,
+			     struct sb_buffer *buffer, struct outcome *outcome)
+{
+	enum resumed resumed = RESUMED_WRONG;
+	enum sb_error error = resume_install(devices, layout, upgrade, anchors,
+					     buffer, &resumed);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (resumed == RESUMED_ALL) {
+		outcome->is_done = true;
+		outcome->after = SB_MARK_TESTING;
+		return SB_OK;
+	}
+	if (resumed == RESUMED_WRONG) {
+		return SB_OK;
+	}
+
+	struct sb_image_view image;
+	sb_image_view_init_requested(&image, pages);
+	struct sb_front_end front_end;
+	bool accepted;
+	error = open_requested(&front_end, devices, &image, anchors, buffer,
+			       &accepted);
+	if (error != SB_OK || !accepted) {
+		return error;
+	}
+	error = install_accepted(devices, layout, pages, upgrade, &front_end,
+				 &image, anchors, resumed == RESUMED_NOTHING,
+				 buffer, outcome);
+	sb_front_end_deinit(&front_end);
+	return error;
+}
+
+/* Put the old image back. */
+static enum sb_error revert(struct sb_flash *devices,
+			    const struct sb_layout *layout,
+			    const struct sb_upgrade *upgrade,
+			    const struct anchors *anchors,
+			    struct sb_buffer *buffer, struct outcome *outcome)
+{
+	struct sb_table table;
+	bool has_table;
+	enum sb_error error =
+		open_table(&table, devices, layout, buffer, &has_table);
+	if (error != SB_OK || !has_table) {
+		return error;
+	}
+	outcome->after = SB_MARK_FINISHED;
+	error = resume(devices, upgrade, &table, SB_DIRECTION_REVERT,
+		       SB_MARK_REVERT, anchors, buffer, &outcome->is_done);
+	sb_table_deinit(&table);
+	return error;
+}
+
+/* Go on with replacing an old image that could not be started. */
+static enum sb_error resume_replace(struct sb_flash *devices,
+				    const struct sb_pages *pages,
+				    const struct sb_upgrade *upgrade,
+				    const struct anchors *anchors,
+				    struct sb_buffer *buffer,
+				    struct outcome *outcome)
+{
+	struct sb_image_view image;
+	sb_image_view_init_requested(&image, pages);
+	struct sb_front_end front_end;
+	bool accepted;
+	enum sb_error error = open_requested(&front_end, devices, &image,
+					     anchors, buffer, &accepted);
+	if (error != SB_OK || !accepted) {
+		return error;
+	}
+	error = replace(devices, pages, upgrade, &front_end, &image, buffer,
+			outcome);
+	sb_front_end_deinit(&front_end);
 	return error;
 }
 
@@ -214,32 +572,40 @@ static enum sb_error finish(struct sb_flash *devices,
 	return error == SB_ERROR_POWER_LOSS ? error : SB_OK;
 }
 
-/* Do everything that changes flash, given what to do.  See upgrade(). */
+/* Do everything that changes flash, given the marks.  See upgrade(). */
 static enum sb_error run_upgrade(struct sb_flash *devices,
+				 const struct sb_layout *layout,
 				 const struct sb_upgrade *upgrade,
 				 const struct sb_pages *pages,
 				 const struct anchors *anchors,
-				 const struct sb_buffer *buffer,
+				 struct sb_buffer *buffer,
 				 enum sb_reading *reading)
 {
+	struct outcome outcome = { .is_done = false };
 	enum sb_direction direction;
-	if (sb_upgrade_task(upgrade, &direction) != SB_TASK_SWAP) {
-		*reading = SB_READING_STABLE;
+	enum sb_error error = SB_OK;
+	*reading = SB_READING_STABLE;
+	switch (sb_upgrade_task(upgrade, &direction)) {
+	case SB_TASK_SETTLE:
 		return sb_upgrade_settle(upgrade, devices, buffer);
+	case SB_TASK_SWAP:
+		error = direction == SB_DIRECTION_INSTALL ?
+				install(devices, layout, pages, upgrade,
+					anchors, buffer, &outcome) :
+				revert(devices, layout, upgrade, anchors,
+				       buffer, &outcome);
+		break;
+	case SB_TASK_REPLACE:
+		error = resume_replace(devices, pages, upgrade, anchors, buffer,
+				       &outcome);
+		break;
 	}
-
-	bool is_install = direction == SB_DIRECTION_INSTALL;
-	enum sb_mark before = is_install ? SB_MARK_STARTED : SB_MARK_REVERT;
-	enum sb_mark after = is_install ? SB_MARK_TESTING : SB_MARK_FINISHED;
-	bool installed;
-	enum sb_error error = install(devices, upgrade, direction, before,
-				      anchors, buffer, &installed);
 	if (error != SB_OK) {
 		return error;
 	}
-	if (installed) {
-		*reading = SB_READING_STABLE;
-		return sb_upgrade_write(upgrade, devices, after, buffer);
+	if (outcome.is_done) {
+		return sb_upgrade_write(upgrade, devices, outcome.after,
+					buffer);
 	}
 
 	/*
@@ -270,14 +636,11 @@ static enum sb_error upgrade(struct sb_flash *devices,
 {
 	struct sb_upgrade found;
 	enum sb_error error = sb_upgrade_open(&found, devices, layout, buffer);
-	if (error == SB_ERROR_INVALID_TABLE) {
-		*reading = SB_READING_STABLE;
-		return SB_OK;
-	}
 	if (error != SB_OK) {
 		return error;
 	}
-	error = run_upgrade(devices, &found, pages, anchors, buffer, reading);
+	error = run_upgrade(devices, layout, &found, pages, anchors, buffer,
+			    reading);
 	sb_upgrade_deinit(&found);
 	return error;
 }

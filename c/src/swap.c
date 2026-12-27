@@ -2,7 +2,6 @@
 
 #include "suitboot/swap.h"
 
-#include "blank.h"
 #include "buffer.h"
 #include "operations.h"
 #include "pages.h"
@@ -75,16 +74,12 @@ static enum sb_error copy_data(struct sb_flash *devices,
 	return SB_OK;
 }
 
-/*
- * Copy what a page was found to hold to another, which was erased.  This fails
- * with SB_ERROR_PAGE_MISMATCH if it now reads differently.
- */
-static enum sb_error copy_contents(struct sb_flash *devices,
-				   const struct sb_pages *pages,
-				   const struct sb_page *source,
-				   const struct sb_page *dest,
-				   const struct sb_contents *contents,
-				   const struct sb_buffer *buffer)
+enum sb_error sb_swap_copy_contents(struct sb_flash *devices,
+				    const struct sb_pages *pages,
+				    const struct sb_page *source,
+				    const struct sb_page *dest,
+				    const struct sb_contents *contents,
+				    const struct sb_buffer *buffer)
 {
 	if (sb_contents_is_blank_on(contents,
 				    &devices[sb_page_device(dest)])) {
@@ -108,31 +103,23 @@ static enum sb_error copy_contents(struct sb_flash *devices,
 	return error;
 }
 
-enum sb_error sb_save_last_page(struct sb_flash *devices,
-				const struct sb_pages *pages, uint32_t count,
-				const struct sb_buffer *buffer)
+enum sb_error sb_swap_hash_unstable(const struct sb_flash *devices,
+				    const struct sb_pages *pages,
+				    const struct sb_page *page,
+				    const struct sb_buffer *buffer,
+				    uint8_t hash[SB_PAGE_HASH_SIZE],
+				    bool *readable)
 {
-	struct sb_page source;
-	struct sb_page dest;
-	sb_operations_first_copy(pages, count, &source, &dest);
 	struct sb_contents contents;
-	enum sb_error error = sb_pages_contents(
-		pages, devices, &source, SB_READING_STABLE,
-		sb_buffer_data(buffer), sb_buffer_len(buffer), &contents);
-	if (error != SB_OK) {
-		return error;
+	enum sb_error error = contents_unstable(devices, pages, page, buffer,
+						&contents, readable);
+	if (error == SB_OK && *readable) {
+		const uint8_t *found = sb_contents_hash(&contents);
+		for (size_t i = 0; i < SB_PAGE_HASH_SIZE; i++) {
+			hash[i] = found[i];
+		}
 	}
-	struct sb_flash *flash = &devices[sb_page_device(&dest)];
-	uint32_t offset = sb_page_offset(&dest);
-	error = sb_pages_is_shared(pages, &dest) ?
-			sb_blank_check(flash, offset, sb_page_len(&dest),
-				       buffer) :
-			sb_flash_erase(flash, offset,
-				       sb_pages_page_size(pages));
-	if (error != SB_OK) {
-		return error;
-	}
-	return copy_contents(devices, pages, &source, &dest, &contents, buffer);
+	return error;
 }
 
 /* Whether a page that was read has this hash. */
@@ -172,8 +159,9 @@ static enum sb_error copy(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return error;
 	}
-	return copy_contents(devices, pages, sb_operation_source(operation),
-			     dest, &contents, buffer);
+	return sb_swap_copy_contents(devices, pages,
+				     sb_operation_source(operation), dest,
+				     &contents, buffer);
 }
 
 /*
@@ -234,6 +222,37 @@ void sb_swap_deinit(struct sb_swap *swap)
 	swap->table = NULL;
 }
 
+enum sb_error sb_swap_has_started(const struct sb_flash *devices,
+				  const struct sb_table *table,
+				  const struct sb_buffer *buffer, bool *started)
+{
+	struct sb_operations operations;
+	sb_operations_init(&operations, table, SB_DIRECTION_INSTALL);
+	struct sb_operation first;
+	bool has_first;
+	enum sb_error error =
+		sb_operations_next(&operations, devices, &first, &has_first);
+	sb_operations_deinit(&operations);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (!has_first) {
+		/* Nothing is to change, so it makes no difference. */
+		*started = false;
+		return SB_OK;
+	}
+	struct sb_contents found;
+	bool readable;
+	error = contents_unstable(devices, sb_table_pages(table),
+				  sb_operation_dest(&first), buffer, &found,
+				  &readable);
+	if (error != SB_OK) {
+		return error;
+	}
+	*started = !holds(&found, readable, sb_operation_before(&first));
+	return SB_OK;
+}
+
 struct sb_progress sb_swap_progress(const struct sb_swap *swap)
 {
 	const struct sb_operation *first = NULL;
@@ -245,6 +264,14 @@ struct sb_progress sb_swap_progress(const struct sb_swap *swap)
 	struct sb_progress progress;
 	sb_progress_init(&progress, swap->table, swap->direction, first);
 	return progress;
+}
+
+void sb_swap_image(const struct sb_swap *swap, struct sb_image_view *image)
+{
+	struct sb_progress progress = sb_swap_progress(swap);
+	sb_image_view_init_swapped(image, sb_table_pages(swap->table),
+				   sb_direction_target(swap->direction),
+				   &progress);
 }
 
 const struct sb_table *sb_swap_table(const struct sb_swap *swap)

@@ -100,7 +100,7 @@ void sb_trust_anchor_deinit(struct sb_trust_anchor *);
 #endif
 enum sb_error sb_clean_up(struct sb_flash *, const struct sb_layout *,
 			  struct sb_buffer *);
-enum sb_error sb_request(struct sb_flash *, const struct sb_layout *, uint32_t,
+enum sb_error sb_request(struct sb_flash *, const struct sb_layout *,
 			 struct sb_buffer *);
 enum sb_error sb_confirm(struct sb_flash *, const struct sb_layout *,
 			 struct sb_buffer *);
@@ -284,6 +284,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_buffer, data),
 		FIELD(struct sb_buffer, len),
 		FIELD(struct sb_buffer, used),
+		FIELD(struct sb_buffer, piece),
 		TYPE(struct sb_start),
 		FIELD(struct sb_start, device),
 		FIELD(struct sb_start, offset),
@@ -327,6 +328,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_front_end),
 		FIELD(struct sb_front_end, digest),
 		FIELD(struct sb_front_end, content),
+		FIELD(struct sb_front_end, size),
 		TYPE(struct sb_digest),
 		FIELD(struct sb_digest, function),
 		FIELD(struct sb_digest, sha256),
@@ -347,7 +349,6 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_table),
 		FIELD(struct sb_table, pages),
 		FIELD(struct sb_table, offset),
-		FIELD(struct sb_table, id),
 		FIELD(struct sb_table, count),
 		TYPE(enum sb_direction),
 		SB_DIRECTION_INSTALL,

@@ -43,7 +43,7 @@ size_t sb_start_device(const struct sb_start *start);
 uint32_t sb_start_offset(const struct sb_start *start);
 
 /*
- * Install, resume, finish or revert an upgrade, as the table and the marks in
+ * Install, resume, finish or revert an upgrade, as the marks and the table in
  * the upgrade slot say, and then find where to start the image in the primary
  * slot.  docs/swap.md describes the first decision, and docs/security.md what
  * is done if an image is not accepted.  The devices are those that the layout
@@ -53,10 +53,11 @@ uint32_t sb_start_offset(const struct sb_start *start);
  * The image to start is always authenticated by one of the `count` anchors,
  * after the last write.  The caller must not start anything else.
  *
- * Before any page changes, the image that the primary slot will end up with is
- * authenticated, and every page is compared with the table.  If either is
- * wrong, no page changes, and the image in the primary slot is started if it
- * can be.
+ * Before any page of an image changes, the one that the primary slot will end
+ * up with is authenticated.  The table is then made from the pages of both
+ * images, or if it was there already, they are compared with it.  If anything
+ * is wrong, neither image changes, and the one in the primary slot is started
+ * if it can be.
  *
  * An image that is being tested is reverted by the next call, unless
  * sb_confirm() comes first.

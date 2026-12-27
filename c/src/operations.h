@@ -38,13 +38,22 @@ const uint8_t *sb_operation_contents(const struct sb_operation *operation);
 const uint8_t *sb_operation_before(const struct sb_operation *operation);
 
 /*
+ * Find where a swap copies a page of an image from, and where to.  The page
+ * must be less than the number of pages in the table.
+ */
+void sb_operations_places(const struct sb_pages *pages,
+			  enum sb_direction direction, enum sb_image image,
+			  uint32_t page, struct sb_page *source,
+			  struct sb_page *dest);
+
+/*
  * Find the copy that an install would start with, as its source and
  * destination.  It moves the last page of the old image to the end of the
  * upgrade slot.
  *
- * That can be next to the table, where the bootloader could not erase it.  So
- * the application makes this copy before it writes the table, for images of
- * `count` pages.  This must be from 1 to the number that the largest has.
+ * That can be next to the table, where it cannot be erased.  So this copy is
+ * made before the table is written, for images of `count` pages.  This must be
+ * from 1 to the number that the largest has.
  */
 void sb_operations_first_copy(const struct sb_pages *pages, uint32_t count,
 			      struct sb_page *source, struct sb_page *dest);

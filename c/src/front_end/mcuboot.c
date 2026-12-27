@@ -472,6 +472,8 @@ enum sb_error sb_front_end_open(struct sb_front_end *front_end,
 		.size = content_end,
 		.start = header.size,
 	};
+	/* The end of the last TLV. */
+	front_end->size = unprotected.end;
 	return SB_OK;
 }
 
@@ -483,6 +485,11 @@ void sb_front_end_deinit(struct sb_front_end *front_end)
 struct sb_content sb_front_end_content(const struct sb_front_end *front_end)
 {
 	return front_end->content;
+}
+
+uint32_t sb_front_end_size(const struct sb_front_end *front_end)
+{
+	return front_end->size;
 }
 
 void sb_front_end_commands(const struct sb_front_end *front_end,

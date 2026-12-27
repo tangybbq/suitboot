@@ -31,12 +31,21 @@ static uint32_t unit_size(const struct sb_layout *layout)
 	return unit;
 }
 
-uint32_t sb_buffer_minimum_size(const struct sb_layout *layout)
+/*
+ * How much is copied at once with the smallest buffer, if nothing else has to
+ * fit in it.
+ */
+static uint32_t shortest_size(const struct sb_layout *layout)
 {
 	uint32_t unit = unit_size(layout);
 	uint32_t page_size = sb_layout_page_size(layout);
 	uint32_t shortest = page_size < SHORTEST ? page_size : SHORTEST;
-	uint32_t copying = unit > shortest ? unit : shortest;
+	return unit > shortest ? unit : shortest;
+}
+
+uint32_t sb_buffer_minimum_size(const struct sb_layout *layout)
+{
+	uint32_t copying = shortest_size(layout);
 	uint32_t longest_read = sb_front_end_longest_read();
 	return copying > longest_read ? copying : longest_read;
 }
@@ -49,9 +58,12 @@ enum sb_error sb_buffer_init(struct sb_buffer *buffer,
 		return SB_ERROR_BUFFER_TOO_SMALL;
 	}
 	size_t most = sb_piece_size(len, sb_layout_page_size(layout));
+	uint32_t unit = unit_size(layout);
+	uint32_t shortest = shortest_size(layout);
 	buffer->data = data;
 	buffer->len = len;
-	buffer->used = most - most % unit_size(layout);
+	buffer->used = most - most % unit;
+	buffer->piece = shortest - shortest % unit;
 	return SB_OK;
 }
 
@@ -60,6 +72,7 @@ void sb_buffer_deinit(struct sb_buffer *buffer)
 	buffer->data = NULL;
 	buffer->len = 0;
 	buffer->used = 0;
+	buffer->piece = 0;
 }
 
 uint8_t *sb_buffer_data(const struct sb_buffer *buffer)
@@ -70,6 +83,11 @@ uint8_t *sb_buffer_data(const struct sb_buffer *buffer)
 size_t sb_buffer_len(const struct sb_buffer *buffer)
 {
 	return buffer->used;
+}
+
+size_t sb_buffer_piece_size(const struct sb_buffer *buffer)
+{
+	return buffer->piece;
 }
 
 uint8_t *sb_buffer_whole(const struct sb_buffer *buffer)

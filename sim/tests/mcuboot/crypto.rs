@@ -8,7 +8,7 @@
 //! fails.
 
 use sim::internals::AnchorInC;
-use sim::{CCode, CryptoFailure, Machine, with_crypto_failure};
+use sim::{CCode, Config, CryptoFailure, Machine, with_crypto_failure};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
@@ -45,14 +45,23 @@ fn a_failure_does_not_give_a_trust_anchor() {
     assert!(kinds[0] >= 3 * 3);
 }
 
+/// A machine with only this image. Memory that needs no erase can start with
+/// anything in it. If that looks like the start of a mark, PSA is also needed to
+/// see that it is not one, so this cleans up.
+fn loaded(setup: &Setup, config: &Config, image: &[u8]) -> Machine {
+    let mut machine = Machine::new(config, 1, Unstable::Varying);
+    setup.system.clean_up(&mut machine).unwrap();
+    setup.system.load(&mut machine, image);
+    machine
+}
+
 /// If a call fails while the only image is checked, it is not started, and that
 /// is not taken as something being wrong with it.
 #[test]
 fn an_image_is_not_started_if_its_check_failed() {
     for config in configs() {
         let setup = Setup::new(&CCode, &config);
-        let mut machine = Machine::new(&config, 1, Unstable::Varying);
-        setup.system.load(&mut machine, &setup.old);
+        let mut machine = loaded(&setup, &config, &setup.old);
         for kind in CryptoFailure::ALL {
             let mut calls = 0;
             while let Some(result) = with_crypto_failure(calls, kind, || setup.boot(&mut machine)) {
@@ -93,11 +102,7 @@ fn a_failure_does_not_end_the_request(index: usize) {
     };
     // The new image is checked at the end in the same way as without an
     // upgrade. By then, it counts as tested.
-    let last_check = count_calls(&setup, || {
-        let mut machine = Machine::new(config, 1, Unstable::Varying);
-        setup.system.load(&mut machine, &setup.new);
-        machine
-    });
+    let last_check = count_calls(&setup, || loaded(&setup, config, &setup.new));
     let total = count_calls(&setup, requested);
     assert!(total > 2 * last_check);
     for kind in CryptoFailure::ALL {

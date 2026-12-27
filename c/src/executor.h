@@ -22,26 +22,60 @@
 #include "suitboot/buffer.h"
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
+#include "suitboot/layout.h"
 #include "swap.h"
 #include "upgrade.h"
 
 /* Say where to start an image.  This is only for what sb_boot() gives. */
 void sb_start_init(struct sb_start *start, size_t device, uint32_t offset);
 
+/* How to begin a swap. */
+enum sb_begin {
+	/* Make the table, from two images that have not changed. */
+	SB_BEGIN_PREPARE,
+	/* Only copy the new image.  There is no old one to keep. */
+	SB_BEGIN_REPLACE,
+	/* Go on from what the table shows. */
+	SB_BEGIN_RESUME,
+};
+
 /*
  * A swap that a command can do, and what goes with it.  It refers to the
- * upgrade and the swap, which have to outlive it.
+ * upgrade, and to the layout or the swap that it was given, which have to
+ * outlive it.
  */
 struct sb_pending_swap {
 	const struct sb_upgrade *upgrade;
-	struct sb_swap *swap;
-	/* What to record before the first page changes. */
-	enum sb_mark mark;
+	enum sb_begin begin;
+	union {
+		struct {
+			const struct sb_layout *layout;
+			/* How many pages the larger image has. */
+			uint32_t count;
+		} prepare;
+		struct {
+			/* How many pages the new image has. */
+			uint32_t count;
+		} replace;
+		struct {
+			struct sb_swap *swap;
+			/* What to record before the next page changes. */
+			enum sb_mark mark;
+		} resume;
+	};
 };
 
-void sb_pending_swap_init(struct sb_pending_swap *pending,
-			  const struct sb_upgrade *upgrade,
-			  struct sb_swap *swap, enum sb_mark mark);
+/* For each way to begin.  Each is paired with sb_pending_swap_deinit(). */
+void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
+				  const struct sb_upgrade *upgrade,
+				  const struct sb_layout *layout,
+				  uint32_t count);
+void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
+				  const struct sb_upgrade *upgrade,
+				  uint32_t count);
+void sb_pending_swap_init_resume(struct sb_pending_swap *pending,
+				 const struct sb_upgrade *upgrade,
+				 struct sb_swap *swap, enum sb_mark mark);
 void sb_pending_swap_deinit(struct sb_pending_swap *pending);
 
 /* What is known about one component.  This is part of `struct sb_executor`. */
@@ -58,8 +92,9 @@ struct sb_component {
 };
 
 /*
- * The state that the commands work on.  It refers to the images and the pending
- * swap, which have to outlive it.
+ * The state that the commands work on.  It refers to the pages of the images,
+ * and to the pending swap, which have to outlive it.  It copies the images
+ * themselves.
  */
 struct sb_executor {
 	/* Where the parts of the image are, whichever component it is in. */
@@ -70,6 +105,10 @@ struct sb_executor {
 	uint32_t current;
 	/* This is NULL if there is none, or once it was used. */
 	const struct sb_pending_swap *pending;
+	/*
+	 * Whether anything in flash may have changed that another boot could go
+	 * on from.
+	 */
 	bool has_written;
 	bool has_swapped;
 };
@@ -89,7 +128,10 @@ void sb_executor_init_for_install(struct sb_executor *executor,
 				  const struct sb_pending_swap *pending);
 void sb_executor_deinit(struct sb_executor *executor);
 
-/* Whether anything in flash may have changed. */
+/*
+ * Whether anything in flash may have changed that another boot could go on
+ * from.
+ */
 bool sb_executor_has_written(const struct sb_executor *executor);
 
 /* Whether the image was installed. */
@@ -112,7 +154,7 @@ sb_executor_matched(const struct sb_executor *executor);
 enum sb_error sb_executor_execute(struct sb_executor *executor,
 				  struct sb_flash *devices,
 				  const struct sb_command *command,
-				  const struct sb_buffer *buffer,
+				  struct sb_buffer *buffer,
 				  struct sb_start *start, bool *started);
 
 #endif

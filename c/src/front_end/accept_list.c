@@ -36,6 +36,10 @@ static enum sb_error matches(const struct sb_trust_anchor *anchor,
 		error = sb_digest_hasher_finish(&hasher, &digest);
 	}
 	sb_digest_hasher_deinit(&hasher);
+	if (error == SB_ERROR_NOT_AUTHENTICATED) {
+		/* Another on the list may be shorter, and not need that part. */
+		return SB_OK;
+	}
 	if (error != SB_OK) {
 		return error;
 	}
@@ -69,6 +73,7 @@ enum sb_error sb_front_end_open(struct sb_front_end *front_end,
 				.size = anchors[i].size,
 				.start = anchors[i].start,
 			};
+			front_end->size = anchors[i].size;
 			return SB_OK;
 		}
 	}
@@ -83,6 +88,11 @@ void sb_front_end_deinit(struct sb_front_end *front_end)
 struct sb_content sb_front_end_content(const struct sb_front_end *front_end)
 {
 	return front_end->content;
+}
+
+uint32_t sb_front_end_size(const struct sb_front_end *front_end)
+{
+	return front_end->size;
 }
 
 void sb_front_end_commands(const struct sb_front_end *front_end,

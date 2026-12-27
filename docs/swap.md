@@ -6,10 +6,8 @@ at the start of its slot. It is not final. The details depend on the exact
 requirements of the exchange algorithm, which are still being worked out.
 [Open questions](#open-questions) are at the end.
 
-**The C does not do all of this yet.** There, the application still makes
-the first copy and writes the table, and the ID of the marks is the hash of
-the table. The Rust follows this document, except that encryption, several
-images and permanent upgrades are only in the model.
+The Rust and the C both follow this document, except that encryption,
+several images and permanent upgrades are only in the model.
 
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).

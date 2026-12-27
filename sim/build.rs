@@ -10,13 +10,10 @@ use minijinja::value::Kwargs;
 use minijinja::{AutoEscape, Environment, Value, context};
 use minijinja_contrib::pycompat::unknown_method_callback;
 
-/// Whether the C can do whole upgrades in the same way as the Rust. It cannot
-/// yet: in the C, the application still makes the first copy and the table.
-///
-/// **To run the tests of whole upgrades on the C again, change only this.** They
-/// are ignored until then, but always compiled. The other tests always run on
-/// both.
-const C_UPGRADES: bool = false;
+/// Whether the C can do whole upgrades in the same way as the Rust. If this is
+/// false, the tests of whole upgrades are ignored for the C, but always compiled.
+/// The other tests always run on both.
+const C_UPGRADES: bool = true;
 
 /// The submodule. Nothing here may change it.
 const PSA: &str = "../third_party/tf-psa-crypto";

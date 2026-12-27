@@ -42,6 +42,12 @@ struct sb_content sb_front_end_content(const struct sb_front_end *front_end)
 	return (struct sb_content){ .offset = 0, .size = 0, .start = 0 };
 }
 
+uint32_t sb_front_end_size(const struct sb_front_end *front_end)
+{
+	(void)front_end;
+	return 0;
+}
+
 void sb_front_end_commands(const struct sb_front_end *front_end,
 			   enum sb_sequence sequence,
 			   struct sb_commands *commands)

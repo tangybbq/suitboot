@@ -29,14 +29,10 @@ enum sb_image sb_direction_target(enum sb_direction direction)
 	return direction == SB_DIRECTION_INSTALL ? SB_IMAGE_NEW : SB_IMAGE_OLD;
 }
 
-/*
- * Find where a swap copies a page of an image from, and where to.  The page
- * must be less than the number of pages in the table.
- */
-static void find_places(const struct sb_pages *pages,
-			enum sb_direction direction, enum sb_image image,
-			uint32_t page, struct sb_page *source,
-			struct sb_page *dest)
+void sb_operations_places(const struct sb_pages *pages,
+			  enum sb_direction direction, enum sb_image image,
+			  uint32_t page, struct sb_page *source,
+			  struct sb_page *dest)
 {
 	struct sb_page primary = sb_pages_primary(pages, page);
 	struct sb_page upgrade = sb_pages_upgrade(pages, image, page);
@@ -66,8 +62,8 @@ static uint32_t position_of(uint32_t count, enum sb_direction direction,
 void sb_operations_first_copy(const struct sb_pages *pages, uint32_t count,
 			      struct sb_page *source, struct sb_page *dest)
 {
-	find_places(pages, SB_DIRECTION_INSTALL, SB_IMAGE_OLD, count - 1,
-		    source, dest);
+	sb_operations_places(pages, SB_DIRECTION_INSTALL, SB_IMAGE_OLD,
+			     count - 1, source, dest);
 }
 
 void sb_progress_init(struct sb_progress *progress,
@@ -94,7 +90,8 @@ struct sb_page sb_progress_place(const struct sb_progress *progress,
 {
 	struct sb_page source;
 	struct sb_page dest;
-	find_places(pages, progress->direction, image, page, &source, &dest);
+	sb_operations_places(pages, progress->direction, image, page, &source,
+			     &dest);
 	uint32_t position = position_of(progress->count, progress->direction,
 					image, page);
 	if (position < progress->position) {
@@ -114,9 +111,9 @@ void sb_operations_init(struct sb_operations *operations,
 	operations->table = table;
 	operations->direction = direction;
 	/*
-	 * The first copy is always left out.  For an install, the application
-	 * has made it.  For a revert, the page is still where it would be
-	 * copied to.
+	 * The first copy is always left out.  For an install, it was made
+	 * before the table was written.  For a revert, the page is still where
+	 * it would be copied to.
 	 */
 	operations->next = 1;
 }
@@ -143,9 +140,9 @@ static enum sb_error install(const struct sb_table *table,
 		return error;
 	}
 	operation->position = position;
-	find_places(sb_table_pages(table), SB_DIRECTION_INSTALL,
-		    first ? SB_IMAGE_OLD : SB_IMAGE_NEW, page,
-		    &operation->source, &operation->dest);
+	sb_operations_places(sb_table_pages(table), SB_DIRECTION_INSTALL,
+			     first ? SB_IMAGE_OLD : SB_IMAGE_NEW, page,
+			     &operation->source, &operation->dest);
 	if (first) {
 		/* The last page never gets here, as its copy is left out. */
 		return sb_table_new_hash(table, devices, page + 1,
@@ -167,9 +164,9 @@ static enum sb_error revert(const struct sb_table *table,
 		return error;
 	}
 	operation->position = position;
-	find_places(sb_table_pages(table), SB_DIRECTION_REVERT,
-		    first ? SB_IMAGE_NEW : SB_IMAGE_OLD, page,
-		    &operation->source, &operation->dest);
+	sb_operations_places(sb_table_pages(table), SB_DIRECTION_REVERT,
+			     first ? SB_IMAGE_NEW : SB_IMAGE_OLD, page,
+			     &operation->source, &operation->dest);
 	if (first) {
 		/* The first page never gets here, as its copy is left out. */
 		return sb_table_old_hash(table, devices, page - 1,

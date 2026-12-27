@@ -63,7 +63,7 @@ static struct sim_command from_command(const struct sb_command *from)
 
 static enum sb_error run_all(struct sb_executor *executor,
 			     struct sb_flash *devices,
-			     const struct sb_buffer *buffer,
+			     struct sb_buffer *buffer,
 			     const struct sim_command *commands, size_t count,
 			     struct sim_run *result)
 {
@@ -93,30 +93,34 @@ enum sb_error sim_run_commands(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return error;
 	}
-	const struct sb_table *table = sb_upgrade_table(&upgrade);
-	const struct sb_pages *pages = sb_table_pages(table);
+	struct sb_table table;
+	error = sb_table_open(&table, devices, layout, buffer);
+	if (error != SB_OK) {
+		sb_upgrade_deinit(&upgrade);
+		return error;
+	}
 	struct sb_image_view image;
 	struct sb_executor executor;
 	if (!is_install) {
-		sb_image_view_init_primary(&image, pages, SB_READING_STABLE);
+		sb_image_view_init_primary(&image, sb_table_pages(&table),
+					   SB_READING_STABLE);
 		sb_executor_init_for_primary(&executor, content, &image);
 		error = run_all(&executor, devices, buffer, commands, count,
 				result);
 		sb_executor_deinit(&executor);
+		sb_table_deinit(&table);
 		sb_upgrade_deinit(&upgrade);
 		return error;
 	}
 
 	struct sb_swap swap;
-	error = sb_swap_find(&swap, devices, table, SB_DIRECTION_INSTALL,
+	error = sb_swap_find(&swap, devices, &table, SB_DIRECTION_INSTALL,
 			     buffer);
 	if (error == SB_OK) {
-		struct sb_progress progress = sb_swap_progress(&swap);
-		sb_image_view_init_swapped(&image, pages, SB_IMAGE_NEW,
-					   &progress);
+		sb_swap_image(&swap, &image);
 		struct sb_pending_swap pending;
-		sb_pending_swap_init(&pending, &upgrade, &swap,
-				     SB_MARK_STARTED);
+		sb_pending_swap_init_resume(&pending, &upgrade, &swap,
+					    SB_MARK_STARTED);
 		sb_executor_init_for_install(&executor, content, &image,
 					     &pending);
 		error = run_all(&executor, devices, buffer, commands, count,
@@ -125,6 +129,7 @@ enum sb_error sim_run_commands(struct sb_flash *devices,
 		sb_pending_swap_deinit(&pending);
 		sb_swap_deinit(&swap);
 	}
+	sb_table_deinit(&table);
 	sb_upgrade_deinit(&upgrade);
 	return error;
 }

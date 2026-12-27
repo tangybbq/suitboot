@@ -5,6 +5,7 @@
 use sim::{Config, Image, Machine, Scenario, Search, Stats};
 use simflash::Unstable;
 use suitboot::flash::Error;
+use suitboot::hash::Hasher;
 
 use crate::hash_swap::{Code, Room, WrongRead};
 use crate::hash_table::is_sectored;
@@ -16,6 +17,7 @@ upgrade_on_both! {
     a_page_that_is_not_blank_is_not_written,
     a_wrong_read_is_not_requested,
     a_request_can_follow_cleaning_up_directly,
+    a_request_that_uses_reserved_space_is_not_followed,
     cleaning_up_erases_the_request_first,
 }
 
@@ -120,6 +122,47 @@ impl System {
             },
         )
         .with_unstable_trailer(self.room.trailer)
+    }
+}
+
+/// Whatever is reserved in a mark has to be zero, even if its hash matches.
+fn a_request_that_uses_reserved_space_is_not_followed(code: Code) {
+    for config in tiny() {
+        let system = System::new(code, &config, "a", "b");
+        let slot = config.slots().upgrade();
+        let write_size = config.devices()[slot.device()].write_size();
+        // The two units of the first mark, or the page that it is on.
+        let (offset, unit, copies) = if is_sectored(&config) {
+            let unit = 16u32.next_multiple_of(write_size);
+            (slot.size() - 14 * unit, unit, 2)
+        } else {
+            (slot.size() - config.page_size(), config.page_size(), 1)
+        };
+        for at in (1..8).chain(16..unit as usize) {
+            for value in [0, 1, 0x80] {
+                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+                system.load(&mut machine);
+                system.clean_up(&mut machine).unwrap();
+                download(&mut machine, system.room, &system.new).unwrap();
+                system.request(&mut machine).unwrap();
+                let mut mark = machine.inspect(slot, offset, unit).unwrap();
+                assert_eq!(mark[0], 1, "{config}");
+                mark[at] = value;
+                let mut hasher = Hasher::new();
+                hasher.update(&mark[..8]);
+                hasher.update(&mark[16..]);
+                mark[8..16].copy_from_slice(&hasher.finish());
+                for copy in 0..copies {
+                    machine.load_bytes(slot, offset + copy * unit, &mark);
+                }
+                system.boot(&mut machine).unwrap();
+                let expected = if value == 0 { &system.new } else { &system.old };
+                assert!(
+                    system.has(&machine, expected),
+                    "{value:#x} at {at}: {config}"
+                );
+            }
+        }
     }
 }
 

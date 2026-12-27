@@ -2,38 +2,22 @@
 
 #include "upgrade.h"
 
-#include "table.h"
-
-/* Open the table, and find its marks, once it is known where they are. */
-static enum sb_error open_table(struct sb_upgrade *upgrade,
-				const struct sb_flash *devices,
-				const struct sb_layout *layout,
-				struct sb_buffer *buffer)
-{
-	enum sb_error error =
-		sb_table_open(&upgrade->table, devices, layout, buffer);
-	if (error != SB_OK) {
-		return error;
-	}
-	error = sb_marks_find(&upgrade->marks, devices,
-			      sb_table_id(&upgrade->table), buffer,
-			      &upgrade->found);
-	if (error != SB_OK) {
-		sb_table_deinit(&upgrade->table);
-	}
-	return error;
-}
-
 enum sb_error sb_upgrade_open(struct sb_upgrade *upgrade,
 			      const struct sb_flash *devices,
 			      const struct sb_layout *layout,
-			      struct sb_buffer *buffer)
+			      const struct sb_buffer *buffer)
 {
 	enum sb_error error = sb_marks_init(&upgrade->marks, layout);
 	if (error != SB_OK) {
 		return error;
 	}
-	error = open_table(upgrade, devices, layout, buffer);
+	error = sb_marks_find(&upgrade->marks, devices, buffer,
+			      &upgrade->found);
+	if (error == SB_OK) {
+		error = sb_marks_is_finish_in_doubt(&upgrade->marks, devices,
+						    &upgrade->found, buffer,
+						    &upgrade->is_in_doubt);
+	}
 	if (error != SB_OK) {
 		sb_marks_deinit(&upgrade->marks);
 	}
@@ -42,13 +26,7 @@ enum sb_error sb_upgrade_open(struct sb_upgrade *upgrade,
 
 void sb_upgrade_deinit(struct sb_upgrade *upgrade)
 {
-	sb_table_deinit(&upgrade->table);
 	sb_marks_deinit(&upgrade->marks);
-}
-
-const struct sb_table *sb_upgrade_table(const struct sb_upgrade *upgrade)
-{
-	return &upgrade->table;
 }
 
 bool sb_upgrade_has(const struct sb_upgrade *upgrade, enum sb_mark mark)
@@ -72,8 +50,14 @@ enum sb_task sb_upgrade_task(const struct sb_upgrade *upgrade,
 			     enum sb_direction *direction)
 {
 	bool confirmed = sb_upgrade_has(upgrade, SB_MARK_CONFIRMED);
+	if (upgrade->is_in_doubt) {
+		return SB_TASK_REPLACE;
+	}
 	if (sb_upgrade_is_over(upgrade)) {
 		return SB_TASK_SETTLE;
+	}
+	if (sb_upgrade_has(upgrade, SB_MARK_REPLACING)) {
+		return SB_TASK_REPLACE;
 	}
 	if (sb_upgrade_has(upgrade, SB_MARK_REVERT) ||
 	    (sb_upgrade_has(upgrade, SB_MARK_TESTING) && !confirmed)) {
@@ -88,7 +72,7 @@ enum sb_task sb_upgrade_task(const struct sb_upgrade *upgrade,
 		*direction = SB_DIRECTION_INSTALL;
 		return SB_TASK_SWAP;
 	}
-	/* The request was not completed. */
+	/* Nothing was requested, or not completely. */
 	return SB_TASK_SETTLE;
 }
 
@@ -97,8 +81,7 @@ static enum sb_error complete(const struct sb_upgrade *upgrade,
 			      struct sb_flash *devices, enum sb_mark mark,
 			      const struct sb_buffer *buffer)
 {
-	return sb_marks_complete(&upgrade->marks, devices,
-				 sb_table_id(&upgrade->table), mark, buffer);
+	return sb_marks_complete(&upgrade->marks, devices, mark, buffer);
 }
 
 enum sb_error sb_upgrade_settle(const struct sb_upgrade *upgrade,
@@ -128,14 +111,57 @@ enum sb_error sb_upgrade_write(const struct sb_upgrade *upgrade,
 			       struct sb_flash *devices, enum sb_mark mark,
 			       const struct sb_buffer *buffer)
 {
-	return sb_marks_write(&upgrade->marks, devices,
-			      sb_table_id(&upgrade->table), mark, buffer);
+	return sb_marks_write(&upgrade->marks, devices, mark, buffer);
+}
+
+enum sb_error sb_upgrade_has_begun(const struct sb_upgrade *upgrade,
+				   const struct sb_flash *devices,
+				   enum sb_mark mark,
+				   const struct sb_buffer *buffer, bool *begun)
+{
+	return sb_marks_has_begun(&upgrade->marks, devices, mark, buffer,
+				  begun);
+}
+
+enum sb_error sb_upgrade_write_replacing(const struct sb_upgrade *upgrade,
+					 struct sb_flash *devices,
+					 const struct sb_buffer *buffer)
+{
+	return sb_marks_write_replacing(&upgrade->marks, devices, buffer);
+}
+
+enum sb_error sb_upgrade_has_begun_to_finish(const struct sb_upgrade *upgrade,
+					     const struct sb_flash *devices,
+					     const struct sb_buffer *buffer,
+					     bool *begun)
+{
+	/* Without "replacing", it could be from a request that was refused. */
+	if (!sb_upgrade_has(upgrade, SB_MARK_REPLACING)) {
+		*begun = false;
+		return SB_OK;
+	}
+	return sb_marks_has_begun_to_finish(&upgrade->marks, devices, buffer,
+					    begun);
 }
 
 enum sb_error sb_upgrade_close(const struct sb_upgrade *upgrade,
 			       struct sb_flash *devices,
 			       const struct sb_buffer *buffer)
 {
-	return sb_marks_close(&upgrade->marks, devices,
-			      sb_table_id(&upgrade->table), buffer);
+	return sb_marks_close(&upgrade->marks, devices, buffer);
+}
+
+enum sb_error sb_upgrade_erase_all(const struct sb_upgrade *upgrade,
+				   struct sb_flash *devices,
+				   const struct sb_buffer *buffer)
+{
+	return sb_marks_erase_all(&upgrade->marks, devices,
+				  sb_upgrade_is_over(upgrade), buffer);
+}
+
+enum sb_error sb_upgrade_check_erased(const struct sb_upgrade *upgrade,
+				      const struct sb_flash *devices,
+				      const struct sb_buffer *buffer)
+{
+	return sb_marks_check_erased(&upgrade->marks, devices, buffer);
 }
