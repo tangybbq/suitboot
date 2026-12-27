@@ -39,6 +39,15 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://claude.ai/install.sh -o /tmp/c
     && bash /tmp/claude-install.sh \
     && rm /tmp/claude-install.sh
 
+# Only elan itself is in the image. What it installs goes to `ELAN_HOME`, which
+# is a volume, so it stays apart: the volume would hide a newer elan.
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://elan.lean-lang.org/elan-init.sh -o /tmp/elan-init.sh \
+    && ELAN_HOME=/usr/local/elan sh /tmp/elan-init.sh -y --no-modify-path \
+        --default-toolchain none \
+    && rm /tmp/elan-init.sh
+ENV ELAN_HOME=/root/.elan \
+    PATH=/usr/local/elan/bin:$PATH
+
 # Keep everything that Claude Code saves in one place, which is a volume.
 ENV CLAUDE_CONFIG_DIR=/root/.claude
 

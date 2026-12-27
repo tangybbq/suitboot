@@ -33,6 +33,8 @@ args=(
     # Builds for Linux stay apart from those of the host.
     --volume suitboot-target:/work/suitboot/target
     --volume suitboot-cargo:/usr/local/cargo/registry
+    # The versions of Lean that elan installs, and which is the default.
+    --volume suitboot-elan:/root/.elan
     --volume suitboot-claude:/root/.claude
 )
 if [ -t 0 ] && [ -t 1 ]; then
