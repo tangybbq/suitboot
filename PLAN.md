@@ -302,3 +302,22 @@ So far there is only a library, tested in a simulator.
 - [ ] Serial recovery and USB DFU, outside the core.
 - [ ] A tool on the host that prepares an upgrade slot, if it is needed.
 - [ ] Other operating systems that MCUboot supports, if they are wanted.
+
+## 10. Proofs
+
+The model of the design is also in Lean, in `model/lean`. The aim is to
+replace more and more of its search with proofs, which can cover images of
+any size. This does not depend on the other steps. The order is a proposal.
+
+- [x] The model in Lean, with the same results as the Python.
+- [x] If the search finds no failure, then no state that can be reached
+      fails. This is for any system, but still depends on running the
+      search.
+- [ ] What each operation on flash does, as lemmas. Every later proof needs
+      these.
+- [ ] A rule for invariants, to use in place of the search.
+- [ ] The swap alone survives one loss, for any number of pages. With the
+      assumption in `docs/swap.md`, it survives any number of losses.
+- [ ] The marks and the boot decision.
+- [ ] **Decide** when to remove the Python. Until then, a change to the
+      design has to be made in both.

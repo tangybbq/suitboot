@@ -27,7 +27,8 @@ only for tests. `PLAN.md` has the order of the work.
   has to allow for.
 - `model/`: an exhaustive model of that design. Run
   `python3 model/swap_model.py` after changing the design of the swap or
-  its marks, and keep the two in step.
+  its marks, and keep the two in step. `model/lean/` has the same model in
+  Lean, which is much faster. Change both.
 - `docs/suit/`: the SUIT part of the design. `README.md` indexes it,
   `design-embedded-suit.md` proposes a slot layout, and `samples/` has a
   worked manifest per MCUboot feature. Read before working on metadata. The

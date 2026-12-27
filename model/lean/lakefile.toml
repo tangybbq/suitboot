@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name = "swap-model"
+defaultTargets = ["swap-model"]
+moreLeancArgs = ["-O3"]
+
+[[lean_lib]]
+name = "SwapModel"
+
+[[lean_exe]]
+name = "swap-model"
+root = "Main"

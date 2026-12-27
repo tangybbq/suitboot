@@ -173,8 +173,11 @@ is. See [security.md](security.md).
 
 ### Formal verification
 
-Whether to formally verify the swap and recovery, perhaps in Lean, rather
-than relying only on testing. See [power-loss.md](power-loss.md).
+How much of the swap and recovery to verify formally, rather than relying
+only on testing. The model of the design is in Lean as well, as a start,
+and [PLAN.md](../PLAN.md) has a proposed order for the proofs. How to show
+that the code follows the model is also open. See
+[power-loss.md](power-loss.md).
 
 ### Other MCUboot features
 

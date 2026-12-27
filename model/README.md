@@ -22,7 +22,7 @@ only checked with `--all`.
 
 It also covers a primary slot with nothing to keep, an encrypted upgrade
 slot, two images that are upgraded together, and upgrades that are never
-reverted. The code only has the first of these yet, and only in Rust.
+reverted. The code only has the first of these yet.
 
 Interrupted flash that stays as it first reads may still change once the
 upgrade has finished. Where that depends on the assumption, the model lets
@@ -44,3 +44,33 @@ cover:
 
 With the assumption, a power loss while erasing a sector with many marks in
 it tries only some combinations of which ones become unreadable.
+
+## In Lean
+
+`lean/` has the same model in Lean 4. It is meant to become the basis for
+proofs, so that the results do not depend on the size of the images. So far
+it mostly does the same search. `swap_model.py` is still the reference, so
+keep the two in step. It needs the version of Lean in
+`lean/lean-toolchain`, which `elan` installs, and no other packages.
+
+```
+cd lean
+lake build
+.lake/build/bin/swap-model              # the same checks, much faster
+.lake/build/bin/swap-model -v -o two    # the same options as the Python
+.lake/build/bin/swap-model -c out.jsonl # also write each result as JSON
+```
+
+- `Explore.lean`: the search, which knows nothing about flash
+- `Sound.lean`: a proof that if the search finds no failure, then no state
+  that can be reached fails
+- `Flash.lean`: what flash may read as, and the operations on it
+- `Swap.lean`: the swap of one pair of slots, with a proof that it never
+  writes `U[0]` or `U[k]`
+- `Upgrade.lean`: the bootloader, the application and the marks
+- `Checks.lean`: the checks, with the same titles and expected results as
+  in the Python
+
+`lake build` checks the proofs. The one about the search starts from what
+the search returned, which comes from running it. So it depends on the Lean
+compiler, and only covers the images that were tried.
