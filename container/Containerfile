@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# What it takes to build and test suitboot, and to run Claude Code on it.
+# Nothing of the project is copied in: `run.sh` mounts it.
+
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        gcc-arm-none-eabi \
+        git \
+        jq \
+        less \
+        libnewlib-arm-none-eabi \
+        procps \
+        python3 \
+        ripgrep \
+        rsync \
+        vim-tiny \
+    && rm -rf /var/lib/apt/lists/*
+
+# The version that is in use on the host, so that lints and formatting agree.
+ARG RUST_VERSION=1.100.1
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/root/.local/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+        --default-toolchain "$RUST_VERSION" \
+        --component clippy --component rustfmt \
+        --target thumbv7em-none-eabi \
+    && rm /tmp/rustup-init.sh
+
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
+    && bash /tmp/claude-install.sh \
+    && rm /tmp/claude-install.sh
+
+# Keep everything that Claude Code saves in one place, which is a volume.
+ENV CLAUDE_CONFIG_DIR=/root/.claude
+
+# The mounted files can seem to have another owner, which Git would refuse.
+RUN git config --system --add safe.directory '*'
+
+WORKDIR /work/suitboot
+CMD ["bash"]
