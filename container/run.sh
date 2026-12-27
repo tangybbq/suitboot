@@ -8,8 +8,9 @@
 #
 # Run `container/build.sh` first, to make the image.
 #
-# It can only change this repository and its own volumes. It has no credentials
-# to push with. It can still delete everything here, so keep another clone.
+# It can only change this repository, `../suitsign` if that is there, and its own
+# volumes. It has no credentials to push with. It can still delete everything in
+# both, so keep another clone of each.
 #
 # CPUS and MEMORY change the limits. The memory of the Podman machine is a limit
 # as well: see `podman machine set --memory`.
@@ -43,11 +44,21 @@ if [ -t 0 ] && [ -t 1 ]; then
 fi
 
 # Git on the host runs what these say, so the container must not change them.
-for path in config hooks; do
-    if [ -e "$repo/.git/$path" ]; then
-        args+=(--volume "$repo/.git/$path:/work/suitboot/.git/$path:ro")
-    fi
-done
+protect_git() {
+    local path
+    for path in config hooks; do
+        if [ -e "$1/.git/$path" ]; then
+            args+=(--volume "$1/.git/$path:$2/.git/$path:ro")
+        fi
+    done
+}
+protect_git "$repo" /work/suitboot
+
+suitsign=$(dirname "$repo")/suitsign
+if [ -d "$suitsign" ]; then
+    args+=(--volume "$suitsign:/work/suitsign")
+    protect_git "$suitsign" /work/suitsign
+fi
 
 # These are only for reading, and only if they are there.
 mcuboot=$(dirname "$repo")/mcuboot
