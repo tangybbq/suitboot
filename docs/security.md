@@ -128,8 +128,25 @@ from a downgrade. **The marks cannot do that**, since they can be forged:
 an old image with a "testing" mark looks just like a revert.
 
 This is decided, but comes after the first version, which has no rollback
-protection. **The device keeps a counter in storage that the application
-cannot lower**, and every image has a signed security counter.
+protection. Every image has a signed security counter, and **one of three
+levels is chosen when suitboot is built**, by Cargo features in Rust, with
+an equivalent in C:
+
+| Level | What it does |
+|---|---|
+| None | Any image that authenticates can be installed. |
+| Comparison | A new image has to have a higher counter than the current one. |
+| Device counter | No image can have a lower counter than the device. |
+
+Many devices have no storage for a counter, and the comparison is for them.
+It is weaker, as described below. Having none suits development, where
+every build can have a new number and still be replaced by an older one.
+Images have the same format at every level, and are always authenticated.
+
+### With a device counter
+
+**The device keeps a counter in storage that the application cannot
+lower.**
 
 - **No image is started, or swapped in, if its counter is lower than that
   of the device.** The check is the same for an install, a revert and an
@@ -138,13 +155,6 @@ cannot lower**, and every image has a signed security counter.
   primary slot, but only once no upgrade is under way**, and after the
   image was authenticated. That is on the first boot after it was
   confirmed.
-
-**It is a feature that is enabled or not when suitboot is built**: a Cargo
-feature in Rust, with an equivalent in C. Without it, the bootloader
-neither checks the device's counter nor raises it, so any image that
-authenticates can be installed. That suits development, where every build
-can have a new number and still be replaced by an older one. Images have
-the same format either way, and are always authenticated.
 
 While a new image is being tested, the counter still allows the old one, so
 a revert works. After that the old image is refused, whether it comes as an
@@ -157,12 +167,32 @@ Some limits remain:
   Whoever signs them has to raise the counter when it matters.
 - Forged marks could make the counter rise while an image is still being
   tested. It would then not be possible to revert, but nothing old can run.
-- An image without a counter has to be treated as having the lowest one.
 
 The platform provides the counter, and has to make raising it safe against
-a power loss. **Without such storage, comparing versions only prevents
-mistakes.** A new image could be required to be newer than the one in the
-primary slot, but a revert has to be exempt, and it can be forged.
+a power loss.
+
+### Comparing with the current image
+
+**Before a swap starts, the new image has to have a higher counter than the
+one in the primary slot.** An equal one is refused too. Both images are
+authenticated first, so that neither number can be forged.
+
+- A revert is exempt, as it goes back to a lower number by design.
+- A swap that is resumed is not compared again, as the primary slot may no
+  longer have the whole of the old image.
+- If the image in the primary slot does not authenticate, there is nothing
+  to compare with, and any new image that authenticates can replace it.
+
+**This prevents mistakes, and refuses an old image that is offered as an
+ordinary upgrade. It does not stop someone who can write the marks**, as
+they can make an old image look like a revert, or like a swap that was
+interrupted. Where nothing can be reverted, as with overwrite only, the
+first of these is not possible.
+
+### In both
+
+An image without a counter is treated as having the lowest one. With the
+comparison, it can then never be installed over one that authenticates.
 
 In the MCUboot format the counter is a protected TLV, which is only
 authenticated by image-match. In SUIT it is the manifest's sequence number,

@@ -53,11 +53,13 @@ This records what has been decided and what has not. Paths starting with
   could never be started again, and a page that cannot be read must not
   stop an upgrade. The new image is not tested first, as there is nothing
   to go back to. See [swap.md](swap.md#no-old-image-to-keep).
-- **Rollback protection will use a security counter in trusted storage**,
-  raised only once an image was confirmed. It is a compile-time feature, as
-  development devices have to be able to go back to older builds. It comes
-  later, and nothing before then may rule it out. See
-  [security.md](security.md#downgrades).
+- **Rollback protection has three levels, chosen at compile time.** The
+  strongest uses a security counter in trusted storage, raised only once an
+  image was confirmed. Many devices have no such storage, so a weaker one
+  only requires a new image to have a higher counter than the current one.
+  There can also be none, as development devices have to be able to go back
+  to older builds. It comes later, and nothing before then may rule it out.
+  See [security.md](security.md#downgrades).
 - **Encryption waits** until at least one signature algorithm works. It
   does not have to be compatible with MCUboot's. See
   [features.md](features.md#encryption).

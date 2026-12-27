@@ -257,9 +257,10 @@ The order here is not decided. One option is to start on SUIT once P-256
 works, so that the rest can be built for both image formats together.
 
 - [ ] SUIT manifests, starting with the commands that are there already.
-- [ ] Rollback protection with a counter, as in `docs/security.md`. This
-      is a compile-time feature. It includes counters with a limited number
-      of updates, and locking one.
+- [ ] Rollback protection, as in `docs/security.md`. The level is chosen at
+      compile time: none, a comparison with the current image, or a device
+      counter. The last includes counters with a limited number of updates,
+      and locking one.
 - [ ] Encryption, including AES-256, and the ways to transport a key.
 - [ ] Permanent upgrades, cancelling a request, and asking what state an
       upgrade is in.

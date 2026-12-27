@@ -277,7 +277,8 @@ interface has no way to say that.
 
 | Feature | State | Notes |
 |---|---|---|
-| Rollback protection with a counter | Planned | Decided, as a compile-time feature. See [security.md](security.md#downgrades). |
+| Rollback protection with a device counter | Planned | Decided, as a compile-time choice. See [security.md](security.md#downgrades). |
+| Requiring a higher counter than the current image | Planned | Decided, for devices that cannot store a counter. It is weaker, as a revert can be forged. |
 | A counter with a limited number of updates | Planned | Refuse an image before the swap if the counter could not be raised for it. |
 | Locking the counter before the image starts | Planned | From what the platform provides. |
 | Downgrade prevention by version | Planned | It only prevents mistakes, unless nothing can be reverted. With or without the build number. |
