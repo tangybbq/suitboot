@@ -19,9 +19,12 @@ def maxUpgrades : Nat := 2
 /-- What the application does once it is started. -/
 inductive Choice where
   | nothing | request | confirm | cleanUp
+  /-- Write past its own end in the primary slot, and reset or confirm. -/
+  | overrun | overrunConfirm
   deriving DecidableEq, Repr
 
-def Choice.all : List Choice := [nothing, request, confirm, cleanUp]
+def Choice.all : List Choice :=
+  [nothing, request, confirm, cleanUp, overrun, overrunConfirm]
 
 structure Upgrade where
   setup : Setup
@@ -284,12 +287,20 @@ def bootClosed : BootM Unit := do
     else setOutcome .confirmed
   | _ => return
 
+/-- Authenticate the old image, before anything is written. Only what the swap
+does not move is checked here. It is read from where it is copied from. -/
+def canRestore : BootM Bool :=
+  allHold <| u.plans.flatMap fun p => p.repairs.map fun copy =>
+    if u.cfg.follows .checkSource then (copy.source, copy.contents)
+    else (copy.dest, copy.after)
+
 def bootRevert : BootM Unit := do
   unless ← u.hasTables do throw .noTableToRevert
   match ← getOutcome with
   | .confirmed => u.wrong .confirmedReverted
   | .requested => u.wrong .revertedUntried
   | _ => pure ()
+  unless ← u.canRestore do throw .refusedToRevert
   u.mark .revert
   for p in u.plans do p.run .revert
   u.finish
@@ -363,8 +374,10 @@ def startImage : BootM Unit := do
   -- Both can only seem to be there if one is the start of the other. A real
   -- image says how long it is, so take the one that should be.
   let isNew := new && !(old && (outcome = .none || outcome = .reverted))
-  for (loc, _) in if isNew then newImage else oldImage do
-    if (← cellAt loc).suspect then throw .bootedSuspect
+  for (loc, c) in if isNew then newImage else oldImage do
+    let cell ← cellAt loc
+    if cell.suspect || !(cell.values ∪ cell.later).toList.all (·.shows c) then
+      throw .bootedSuspect
   if old && new then return
   if outcome = .reverted && new then u.wrong .revertedCameBack
   if (outcome = .requested || outcome = .confirmed) && old then
@@ -442,6 +455,68 @@ def request : BootM Unit := do
   u.mark .requested
   setOutcome .requested
 
+/-- What the application may leave in the rest of the new image's last page. That
+can match what the old image had there, or not. The new image's part of it is
+not touched. -/
+def lastLeftovers (kind : Overrun) (p : Plan) : List (Loc × List Cell) :=
+  let last := p.swap.images.news - 1
+  let c := p.swap.images.new last
+  if c.rest.isSome then []
+  else
+    let values := [.page c.first .erased, .page c.first .full,
+      .page c.first .blank]
+    let any : ValueSet := values.foldl (fun set v => set ∪ {v}) {}
+    [(.P p.swap.pair last, match kind with
+      | .changed => [firm (.page c.first .erased)]
+      | .any => values.map firm ++
+        if u.cfg.assume then values.map fun v => { values := {v}, later := any }
+        else [{ values := any }])]
+
+/-- What it may leave in each page after its last one. -/
+def pageLeftovers (kind : Overrun) (loc : Loc) :
+    BootM (Loc × List Cell) := do
+  let here : ValueSet := {← see loc}
+  let either := here ∪ {.bad}
+  return (loc, match kind with
+    | .changed => [firm .other]
+    | .any => [
+      { values := {.bad}, suspect := true },
+      firm .other,
+      firm u.cfg.erased,
+      if u.cfg.assume then { values := here, suspect := true, later := either }
+      else { values := either, suspect := true }])
+
+/-- Every way to choose one cell for each page, or to leave it alone. -/
+def leaveEach : List (Loc × List Cell) → BootM (List (List (Nat × Cell)))
+  | [] => return [[]]
+  | (loc, cells) :: rest => do
+    let i := (← read).index loc
+    let others ← leaveEach rest
+    return ((← cellAt loc) :: cells).flatMap fun c =>
+      others.map ((i, c) :: ·)
+
+/-- The new image writes past its end, in its test boot. If it does not go on to
+confirm, there is a reset, and each page can have been left alone, or be any of
+what is possible. That is not a loss, as nothing says how the application writes
+there. -/
+def writePastEnd (andConfirm : Bool) : BootM Unit := do
+  let some kind := u.cfg.overrun | return
+  if (← u.isClosed) || !(← u.has .testing) then return
+  let mut possible := []
+  for p in u.plans do
+    possible := possible ++ u.lastLeftovers kind p
+      ++ (← p.swap.exposed.mapM fun (loc, _) => u.pageLeftovers kind loc)
+  if andConfirm then
+    for (loc, cells) in possible do
+      match cells with
+      | c :: _ => leave loc c
+      | [] => pure ()
+    u.mark .confirmed
+    setOutcome .confirmed
+    u.finish
+  else
+    for cells in ← leaveEach possible do mayLeave cells
+
 def application : Choice → BootM Unit
   | .nothing => return
   | .request => u.request
@@ -451,6 +526,8 @@ def application : Choice → BootM Unit
       setOutcome .confirmed
       u.finish
   | .cleanUp => do if ← u.isClosed then u.cleanUp
+  | .overrun => u.writePastEnd false
+  | .overrunConfirm => u.writePastEnd true
 
 /-! ## One boot -/
 

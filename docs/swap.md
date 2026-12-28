@@ -122,13 +122,22 @@ A revert only has to restore what the swap overwrote. Of the pages that
 were copied in advance, that is the source of one at most: `P[n_new-1]`, or
 `U[n_old]` if the new image is longer. The other sources are past the end
 of the image that is now in that slot, so nothing has written over them.
-They still hold what the revert would put there, unless something other
-than the bootloader wrote to them (see [Open
-questions](#sequencing-and-recovery)).
+They hold what the revert would put there, unless the new image wrote to
+them in its test boot. So if the old image is longer, a revert ends by
+copying the rest of it again:
+
+```
+for i in n_new .. n_old-1:
+    P[i] = U[i+1]    (old page i)
+```
+
+This is not one of the copies of the swap, and has [rules of its
+own](#repairing-the-end-of-a-longer-old-image).
 
 These properties matter below:
 
-- Within one install or one revert, each page is written at most once.
+- Within one install or one revert, each page is written at most once,
+  unless it is interrupted.
 - Each copy overwrites the source of the one before it. The first one
   overwrites a page that is already in the other slot as well. In an
   install, that is the source of a copy that was made in advance, and in a
@@ -136,7 +145,8 @@ These properties matter below:
   any moment, only one page of the data that is being moved exists twice.
 - **Both images have every page that the swap writes**, each in its own
   place. So it is always known what was there before, and how much of it
-  there was. Recovery depends on this.
+  there was. Recovery depends on this. The repair does not count as part of
+  the swap here.
 - Neither direction writes `U[0]`, or a page of the upgrade slot from
   `U[n_new]` on.
 
@@ -393,11 +403,11 @@ its old contents, so it is written again like any other.
 
 On some parts with ECC, reading erased flash is an error, and there is
 another way to ask whether it is erased. Others hide this, and return the
-erased value. The proposal, which is [still open](design.md#erased-flash),
-is that a device says whether erased flash can be read, and has a check for
-whether a range looks erased. The check works on every device that has an
-erased value. It shows nothing about whether the flash is stable, just as
-reading the erased value does not.
+erased value. So a device says whether erased flash can be read, and has a
+check for whether a range looks erased (see
+[design.md](design.md#decided)). The check works on every device that has
+an erased value. It shows nothing about whether the flash is stable, just
+as reading the erased value does not.
 
 A swap has no need of it, as it only reads what was written. These are the
 other places that can meet erased flash:
@@ -478,6 +488,13 @@ Each destination is read only as far as its old contents went. The swap
 only writes pages that both images have, so that is always known, and was
 readable.
 
+The rest of the new image's last page is an exception, if the old image
+goes further in that page. The new image may have written there in its test
+boot. That is only read if "testing" was lost, to see whether the install
+had started. An error, or anything else than the old contents, shows that
+it had. If it looks like the old contents, that is no different from a page
+that was copied and still looks the same, as below.
+
 **A page that looks correct proves nothing.** An earlier design looked for
 the first destination that did not match its new contents, and decided from
 that one whether to redo the operation before it. That is wrong if an image
@@ -512,6 +529,94 @@ had started. The pages before it are then not where they should be. The
 bootloader compares every page of both images with the table before it
 resumes, and refuses to go on. See
 [security.md](security.md#limiting-the-damage).
+
+## Repairing the end of a longer old image
+
+If the old image has more pages than the new one, an install leaves
+`P[n_new..n_old-1]` as they are. In its test boot, the new image may write
+there. It should not, but nothing stops it, and it may use what follows it
+as storage. A revert then needs those pages back. `U[n_new+1..n_old]` have
+a copy of each, made in advance, that neither direction writes over.
+
+The rules are:
+
+1. **Copy all of them, on every boot that starts or resumes a revert**,
+   whatever they hold. Nothing reads them first, so it does not matter if
+   that would be an error.
+2. **Do it after the copies of the swap, and before "finished".** Once
+   "finished" is there, nothing is repaired any more.
+3. **It is not evidence of anything.** The repair is not in the operation
+   list, and recovery does not look at its destinations.
+4. **Check the copy, and not the page.** Until the revert is complete,
+   these pages of the old image are taken from the upgrade slot, when it is
+   authenticated and when each page is compared with the table. This comes
+   before "revert" is written, so if a new revert is refused, nothing has
+   been overwritten. A revert that is resumed checks again.
+
+**Only copying the pages that differ is not safe.** A page can look right
+and be unstable, for two reasons:
+
+- The new image began to erase or write it, and was interrupted. The page
+  is then left alone, and the old image is started from it. This takes no
+  loss in the bootloader at all.
+- The repair itself was interrupted. The next boot sees a page that
+  matches, and leaves it. That fails after one loss, even if all that the
+  new image left behind was stable.
+
+There is nothing to tell these pages from good ones. A later page that was
+repaired is not evidence either, as it may just not have been damaged. So
+there is no shorter way to resume, and the repair always starts again.
+
+**The cost** is one more erase and write for each of those pages in a
+revert, and again on each boot that resumes it. That is what the swap does
+to every other page that differs, so a revert costs no more than if the new
+image were as long as the old one. It takes longer if the old image is much
+longer. Anything that the new image stored there is lost. An upgrade that
+is confirmed pays nothing. On sectored flash, each of these pages has
+sectors of its own, so erasing them does not touch anything else.
+
+**A loss in the repair** leaves at most the page that it was writing
+unstable, and the sources are untouched. The next boot repeats the last
+copy of the swap, and then the whole repair. So the repair always starts
+again from sources that nothing has put at risk. If the old copies in the
+upgrade slot cannot be used, the revert is refused even if the pages in the
+primary slot look right, as there is no way to know that they are stable.
+
+**An install does not need this.** Before it starts, the bootloader makes
+every copy past the end of the old image, whatever is there, and writes
+"started" after that. No application runs from then until "testing", when
+all of the new image is in place.
+
+**A confirmed image is left alone.** The old one is not needed any more,
+and what is past the end of the new one may be its data. The next upgrade
+reads none of it, but may write over it.
+
+The rest:
+
+- With several images, the pages of each pair are repaired after the swap
+  of that pair. All of the old images are checked before any of this.
+- If the upgrade slot is encrypted, the copy is decrypted with the old
+  image's key, like any other page of it.
+- If erased flash cannot be read, a blank page has to be written here too.
+- The new image can also write to the rest of its own last page. The swap
+  replaces that page in a revert, and reads only the new image's part.
+
+**What this does not cover** is an application that writes to the upgrade
+slot in its test boot, or to pages of its own image. Damage there can stop
+the revert, or lose an image. It cannot make something run that is not
+authenticated:
+
+- If a page of the old image or the table is destroyed, the revert is
+  refused. The new image is started if it still authenticates, although it
+  was never confirmed. The request is then over.
+- If "testing" is destroyed, nothing asks for a revert, and the new image
+  stays. A mark can also be forged.
+- If a page of the old image looks right but is unstable, the check can
+  pass, and the page can go bad after the primary slot was overwritten. A
+  device may then be left unable to boot.
+
+An application has to leave the upgrade slot alone until the upgrade has
+finished, other than to confirm.
 
 ## Why A, B, A is acceptable here
 
@@ -894,6 +999,35 @@ destination as a sign of anything:
 
 Making them in advance needs no such exception, so that was chosen.
 
+**The repair** was checked with a new image that writes past its end in the
+test boot. Each page of the old image there is left alone, or reads as
+something else, as erased or as bad, or still looks right but is unstable.
+The rest of the new image's last page can also match what the old image had
+there, or not, or be unstable. The swap alone, with all the patterns up to
+three pages, gives the same results as above. Whole upgrades were tried
+with a few patterns, and none failed:
+
+| Encoding | Images | Without | With |
+|---|---|---|---|
+| Paged, grouped | 1 to 3 pages | at least 1 | any number (some sizes) |
+| No erase, grouped | 1 to 3 pages | at least 1 | not tried |
+| Sectored, 2 units per mark | 1 to 3 pages | at least 1 | at least 2 (old 2 pages, new 1) |
+
+One loss is also survived if erased flash cannot be read, with an encrypted
+upgrade slot, and with two pairs of images. With the assumption, paged
+flash was tried with one and two pages in either order, two in both, and
+three in the old image and one in the new one.
+
+Each rule of the repair was left out in turn, without the assumption:
+
+| Rule left out | Fails after |
+|---|---|
+| Repair at all | no loss: the old image is broken |
+| Check the copy, and not the page | no loss: the revert is refused |
+| Copy a page that looks right | no loss: an unstable page is started |
+| The same, if all that the new image left is stable | 1 loss |
+| Not evidence: what is there does not show that a copy had started | no loss: the swap is left out |
+
 More losses on sectored flash were not tried for any of these. Each copy
 and the table are a single write in the model, so it does not cover how a
 longer one is resumed. That is left to the simulator.
@@ -965,6 +1099,9 @@ larger one:
   cannot be read, the upgrade is refused. The old image still starts, but
   may never be replaced by a longer one.
 - Only one copy is made in advance, `U[k] = P[k-1]`.
+- There is no separate repair. A revert treats what is past the end of the
+  new image as part of it. If the new image wrote there, those pages no
+  longer match the table, and the revert is refused.
 - The table has `k`, and not the two sizes.
 - Recovery looks for the first page that is not correct, and decides from
   its old contents whether to redo the operation before it. That is right
@@ -982,14 +1119,6 @@ larger one:
 
 ### Sequencing and recovery
 
-- Whether a revert should repair the end of a longer old image. The swap
-  leaves those pages in the primary slot, past the end of the new image. If
-  the new image writes there during its test boot, the old one is damaged,
-  and the revert is refused. The upgrade slot has a copy of each of them,
-  which a revert never overwrites. So the bootloader could compare them,
-  and copy those that differ again, before it starts. Otherwise, an
-  application must not write past its own end until it is confirmed. The
-  model does not have an application that does this.
 - What to do when flash matches no valid point in the sequence. The primary
   slot is still started if it authenticates, but nothing else is tried.
 

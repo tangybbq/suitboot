@@ -137,6 +137,9 @@ def page : Half → Rest → Value
   | .unknown, _ => .unknown
   | first, rest => .part first rest
 
+/-- Not in any image. -/
+def other : Value := page (.data 7) .full
+
 def code : Value → Nat
   | blank => 0
   | bad => 1
@@ -272,6 +275,15 @@ inductive BadOld where
   | all
   deriving DecidableEq, Repr
 
+/-- What the new image does past its own end in the primary slot, over the old
+one, in its test boot. -/
+inductive Overrun where
+  /-- Something else is there after it. -/
+  | changed
+  /-- That, or it is unreadable, or the same but unstable. -/
+  | any
+  deriving DecidableEq, Repr
+
 /-- The rules that can be left out, to show that they are needed. Each is
 named after what is done if it is followed. -/
 inductive Rule where
@@ -293,6 +305,14 @@ inductive Rule where
   | unknownDone
   /-- Resume at the last copy whose destination lost its old contents. -/
   | oldContents
+  /-- On a revert, copy again what the new image may have written over. -/
+  | repair
+  /-- Do that even if it looks right. -/
+  | repairAlways
+  /-- Do it after the swap, as something that shows nothing about it. -/
+  | repairLast
+  /-- Before that, check what it is copied from, not what is there. -/
+  | checkSource
   | redo
   | writeBlank
   /-- The same, for a copy next to the table. -/
@@ -336,6 +356,7 @@ structure Config where
   /-- What is past the end of an image by chance reads as what a copy would put
   there, but may be unstable. Otherwise, nothing may read it. -/
   lucky : Bool := false
+  overrun : Option Overrun := none
   without : List Rule := []
 
 namespace Config
@@ -473,6 +494,7 @@ inductive Failure where
   | notRecorded (m : Mark)
   | noTableToRevert
   | noTableToInstall
+  | refusedToRevert
   | confirmedReverted
   | revertedUntried
   | startedAgain (outcome : Outcome)
@@ -557,6 +579,21 @@ def mayLose (changed : List (Nat × Cell)) : BootM Unit :=
     let cells := changed.foldl (fun cells (i, c) => cells.setIfInBounds i c)
       b.state.cells
     { b with cuts := b.cuts.push ⟨true, { b.state with cells }⟩ }
+
+/-- Record that these cells may be left so, without a loss. -/
+def mayLeave (changed : List (Nat × Cell)) : BootM Unit :=
+  modify fun b =>
+    let cells := changed.foldl (fun cells (i, c) => cells.setIfInBounds i c)
+      b.state.cells
+    { b with cuts := b.cuts.push ⟨false, { b.state with cells }⟩ }
+
+/-- Leave a cell with one value, stable or not. -/
+def leave (loc : Loc) (c : Cell) : BootM Unit := do
+  let i := (← read).index loc
+  modify fun b =>
+    { b with
+      state := { b.state with cells := b.state.cells.setIfInBounds i c }
+      reading := b.reading.setIfInBounds i (c.values.toList.headD .blank) }
 
 /-- Something was completely written or erased. -/
 def settle (loc : Loc) (v : Value) : BootM Unit := do

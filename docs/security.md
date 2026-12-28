@@ -87,9 +87,20 @@ Some pages are in both slots, and which one is checked matters:
   the first page of the new image.
 - **Pages of the primary slot that the swap leaves alone**, although the
   image that it leads to has them, are checked there and not in the copy.
-  They are what will be started. An install to a longer image has some, and
-  so does a revert to one. Checking the copy could approve a swap that ends
-  with a broken image.
+  They are what will be started. Only an install to a longer image has
+  some. Checking the copy could approve a swap that ends with a broken
+  image.
+- **Pages that a revert repairs** are the other way around. If the old
+  image is longer, its end is still in the primary slot, but the new image
+  may have written over it. It is always copied again, so the copy is what
+  will be started, and is what is checked. What is in the primary slot is
+  not looked at. This is not in the code yet. See
+  [swap.md](swap.md#repairing-the-end-of-a-longer-old-image).
+
+  An install that is resumed has to check the copy of these pages too. If
+  "testing" was lost, the new image may have run already, and written over
+  them. If they were checked in the primary slot, the install would be
+  refused, and the new image kept although it was never confirmed.
 
 What happens next is the first of these that applies:
 

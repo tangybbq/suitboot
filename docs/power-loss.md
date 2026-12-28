@@ -56,6 +56,11 @@ and should be challenged as it is worked out.
    reset. Recovery must redo it before erasing A.
 7. **Recovery can be interrupted too**, at any point and repeatedly, under
    the same rules.
+8. **The application can be interrupted too.** Flash that it may have
+   written to can look right and be unstable, although the bootloader never
+   lost power. This is why a revert writes the [end of a longer old
+   image](swap.md#repairing-the-end-of-a-longer-old-image) again without
+   looking at it.
 
 Swapping two slots in place inherently returns to locations it has already
 used, so points 4 and 5 are broken at every step of the swap. Hash swap

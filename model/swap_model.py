@@ -34,6 +34,7 @@ from dataclasses import dataclass, field, replace
 BLANK = "--"    # a blank page of an image.  It is the same as erased flash,
                 # unless that cannot be read.
 UNREADABLE = "."        # half of an erased page, if that cannot be read
+OTHER = "hh"    # not in any image
 UNKNOWN = "?"   # half of a page that is past the end of what was there
 BAD = "#"       # reads as neither valid nor blank
 
@@ -93,6 +94,10 @@ class Config:
     # What is past the end of an image by chance reads as what a copy would
     # put there, but may be unstable.  Otherwise, nothing may read it.
     lucky: bool = False
+    # In its test boot, the new image writes past its own end in the primary
+    # slot, over the old one.  "Changed" is only something else.  "Any" can
+    # also be unreadable, or be the same but unstable.
+    overrun: object = None
     # Rules left out, to show that they are needed.
     without: frozenset = field(default_factory=frozenset)
 
@@ -389,6 +394,15 @@ class Swap:
         for copy in self.install + self.revert:
             assert copy.dest not in (U[0], U[k])
 
+        # The new image may have written past its own end, over what the swap
+        # left of a longer old one.  A revert copies that again, every time.
+        # What was there is unknown, so it shows nothing about the swap.
+        self.repair = [Copy(U[i + 1], old_in_U[i], P[i], None, old[i])
+                       for i in range(news, olds)]
+        if "repair-last" in cfg.without:
+            self.revert += self.repair
+            self.repair = []
+
         if "advance" in cfg.without:
             self.install = self.advance[::-1] + self.install
             self.advance = []
@@ -425,6 +439,14 @@ class Swap:
         for copy in self.advance + (self.install if direction == "revert"
                                     else []):
             cells[copy.dest] = firm(self.cfg.filled(copy.after))
+        if direction == "revert" and self.cfg.overrun:
+            for i in range(len(self.new), len(self.old)):
+                cells[self.P[i]] = Cell(
+                    cells[self.P[i]].values | {OTHER, BAD, self.cfg.erased},
+                    True)
+            last = len(self.new) - 1
+            if len(self.new[last]) == 1:
+                cells[self.P[last]] = firm(self.new[last] + UNKNOWN)
         return cells
 
     def has_begun(self, boot, copy):
@@ -472,7 +494,13 @@ class Swap:
     def run(self, boot, direction):
         """Start, or resume, from what the hashes show."""
         copies = getattr(self, direction)
-        for copy in copies[self.resume_at(boot, copies):]:
+        left = copies[self.resume_at(boot, copies):]
+        if direction == "revert" and "repair" not in self.cfg.without:
+            left = left + [
+                copy for copy in self.repair
+                if "repair-always" not in self.cfg.without
+                or not boot.holds(copy.dest, copy.after)]
+        for copy in left:
             if not boot.holds(copy.source, copy.contents):
                 raise Failure(f"source {copy.source} lost")
             boot.replace([copy.dest], copy.dest, self.cfg.filled(copy.after))
@@ -664,6 +692,16 @@ class Upgrade:
                 self.wrong("a confirmed image was reverted")
             if run.outcome == "requested":
                 self.wrong("an image was reverted without being tried")
+            # Authenticate the old image, before anything is written.  Only
+            # what the swap does not move is checked here.  It is read from
+            # where it is copied from.
+            for swap in self.swaps:
+                for copy in swap.repair:
+                    place, contents = (copy.dest, copy.after) \
+                        if "check-source" in self.cfg.without \
+                        else (copy.source, copy.contents)
+                    if not run.holds(place, contents):
+                        raise Failure("refused to revert")
             self.mark(run, "revert")
             for swap in self.swaps:
                 swap.run(run, "revert")
@@ -832,7 +870,10 @@ class Upgrade:
         # Both can only seem to be there if one is the start of the other.  A
         # real image says how long it is, so take the one that should be.
         is_new = new and not (old and run.outcome in (None, "reverted"))
-        if any(run.cells[a].suspect for a, _ in images[is_new]):
+        if any(run.cells[a].suspect or any(
+                value[:len(v)] != v
+                for value in run.cells[a].values | run.cells[a].later)
+               for a, v in images[is_new]):
             raise Failure("booted a suspect page")
         if old and new:
             return
@@ -843,6 +884,12 @@ class Upgrade:
 
     def application(self, run, choice):
         # This never reads a table, as it may not be able to use one.
+        if choice in ("overrun", "overrun, confirm"):
+            if self.closed(run) or not self.has(run, "testing"):
+                return
+            self.overrun(run, choice)
+            if choice == "overrun, confirm":
+                choice = "confirm"
         if choice == "confirm" and not self.closed(run) \
                 and self.has(run, "testing"):
             self.mark(run, "confirmed")
@@ -869,6 +916,48 @@ class Upgrade:
                     run.replace([a], a, (value + UNKNOWN)[:2])
             self.mark(run, "requested")
             run.outcome = "requested"
+
+    def overrun(self, run, choice):
+        """Write past the end of the new image, in its primary slot.
+
+        Without a confirm there is a reset after it.  Each page can then have
+        been left alone, or be any of what is possible.  That is not a loss,
+        as nothing says how the application writes there."""
+        possible = []
+        for swap in self.swaps:
+            last = len(swap.new) - 1
+            if len(swap.new[last]) == 1:
+                # The rest of the last page can match what the old image had
+                # there, or not.  The new image's part of it is not touched.
+                first = swap.new[last]
+                values = [first + UNREADABLE, 2 * first, first + BLANK[1]]
+                cells = [firm(values[0])]
+                if self.cfg.overrun == "any":
+                    cells = [firm(v) for v in values]
+                    cells += [Cell(frozenset({v}), later=frozenset(values))
+                              for v in values] if self.cfg.assume \
+                        else [Cell(frozenset(values))]
+                possible.append((swap.P[last], cells))
+            # This does not use the list of repairs, as a page that is missing
+            # there would then never be damaged.
+            for loc in swap.P[len(swap.new):len(swap.old)]:
+                cells = [firm(OTHER)]
+                if self.cfg.overrun == "any":
+                    here = frozenset({run.read(loc)})
+                    either = here | {BAD}
+                    cells = [Cell(frozenset({BAD}), True), firm(OTHER),
+                             firm(self.cfg.erased),
+                             Cell(here, True, later=either)
+                             if self.cfg.assume else Cell(either, True)]
+                possible.append((loc, cells))
+        if choice == "overrun, confirm":
+            for loc, cells in possible:
+                run.set(loc, cells[0])
+            return
+        for cells in itertools.product(*([run.cells[loc], *cells]
+                                         for loc, cells in possible)):
+            run.cut(0, {**run.cells,
+                        **{loc: c for (loc, _), c in zip(possible, cells)}})
 
     def clean_up(self, run):
         """Remove the marks, so that they do not count in the next upgrade.
@@ -929,7 +1018,8 @@ class Upgrade:
 def check_upgrade(cfg, pairs, max_losses):
     upgrade = Upgrade(cfg, pairs)
     return explore(cfg, upgrade.flash(), upgrade.boot,
-                   ["nothing", "request", "confirm", "clean up"],
+                   ["nothing", "request", "confirm", "clean up"]
+                   + (["overrun", "overrun, confirm"] if cfg.overrun else []),
                    max_losses=max_losses)
 
 
@@ -1099,6 +1189,42 @@ SECTIONS = {
                  Config(assume=True, bad_old="last"), None,
                  sizes=((1, 3), (3, 1))),
     ],
+    "The new image writes past its end, any wrong result": [
+        swap("swap, no assumption", Config(overrun="any"), 2, UP_TO_3),
+        swap("swap, assumption", Config(assume=True, overrun="any"), None,
+             UP_TO_3),
+        swap("swap, no erase", Config(no_erase=True, overrun="any"), 2,
+             UP_TO_3),
+        swap("swap, erased fails", Config(erased_fails=True, overrun="any"),
+             2, UP_TO_3),
+        few_of_3("grouped", Config(overrun="any"), 1),
+        few_of_3("grouped, assumption", Config(assume=True, overrun="any"),
+                 None, sizes=((2, 1),)),
+        few_of_3("grouped, no erase", Config(no_erase=True, overrun="any"), 1),
+        few_of_3("sectored", Config("sectored", overrun="any"), 1),
+        few_of_3("sectored, assumption",
+                 Config("sectored", assume=True, overrun="any"), 2,
+                 sizes=((2, 1),)),
+        few_of_3("grouped, erased fails",
+                 Config(erased_fails=True, overrun="any"), 1),
+        few_of_3("sectored, erased fails",
+                 Config("sectored", erased_fails=True, overrun="any"), 1),
+        few_of_3("grouped, encrypted", Config(encrypted=True, overrun="any"),
+                 1),
+        Check("two images, different sizes", Config(overrun="any"), 1,
+              sizes=UNEQUAL, pairs=2, images="different"),
+        few_of_3("control: no repair", without("repair", overrun="changed"),
+                 0, 0),
+        few_of_3("control: checked where it is",
+                 without("check-source", overrun="changed"), 0, 0),
+        few_of_3("control: only what differs",
+                 without("repair-always", overrun="any"), 0, 0),
+        few_of_3("control: the same, all of it stable",
+                 without("repair-always", overrun="changed"), 1, 1),
+        few_of_3("control: counts as a copy that began",
+                 without("repair-last", "unknown-begun", overrun="changed"),
+                 0, 0),
+    ],
     "Encrypted upgrade slot, any wrong result": [
         swap("swap, no assumption", Config(encrypted=True), 2, UP_TO_3),
         swap("swap, assumption", Config(assume=True, encrypted=True), None,
@@ -1231,6 +1357,10 @@ SECTIONS = {
 # Only checked with --all: every image with a short page, and the encodings
 # that were considered and not chosen.
 MORE = {
+    "The new image writes past its end, larger images": [
+        few_of_3("grouped, assumption", Config(assume=True, overrun="any"),
+                 None, sizes=((1, 2), (2, 2), (3, 1))),
+    ],
     "Every short image of up to 2 pages, any wrong result": [
         Check("grouped", Config(), 1, images="short"),
         Check("grouped, no erase", Config(no_erase=True), 1, images="short"),

@@ -248,6 +248,65 @@ def sections : List Section := [
       { name := "last of old is bad, assumption"
         cfg := { assume := true, badOld := some .last }
         limit := none, sizes := [(1, 3), (3, 1)], shape := .few }] },
+  { title := "The new image writes past its end, any wrong result"
+    checks := [
+      { name := "swap, no assumption", cfg := { overrun := some .any }
+        limit := none, fails := some 2, scope := .swap, sizes := upTo 3
+        shape := .short },
+      { name := "swap, assumption"
+        cfg := { assume := true, overrun := some .any }
+        limit := none, scope := .swap, sizes := upTo 3, shape := .short },
+      { name := "swap, no erase"
+        cfg := { medium := noErase, overrun := some .any }
+        limit := none, fails := some 2, scope := .swap, sizes := upTo 3
+        shape := .short },
+      { name := "swap, erased fails"
+        cfg := { erasedFails := true, overrun := some .any }
+        limit := none, fails := some 2, scope := .swap, sizes := upTo 3
+        shape := .short },
+      { name := "grouped", cfg := { overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "grouped, assumption"
+        cfg := { assume := true, overrun := some .any }
+        limit := none, sizes := [(2, 1)], shape := .few },
+      { name := "grouped, no erase"
+        cfg := { medium := noErase, overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "sectored"
+        cfg := { medium := sectored, overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "sectored, assumption"
+        cfg := { assume := true, medium := sectored, overrun := some .any }
+        limit := some 2, sizes := [(2, 1)], shape := .few },
+      { name := "grouped, erased fails"
+        cfg := { erasedFails := true, overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "sectored, erased fails"
+        cfg := { medium := sectored, erasedFails := true, overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "grouped, encrypted"
+        cfg := { encrypted := true, overrun := some .any }
+        limit := some 1, sizes := upTo 3, shape := .few },
+      { name := "two images, different sizes"
+        cfg := { overrun := some .any }
+        limit := some 1, scope := .upgrade 2, sizes := unequal
+        shape := .different },
+      { name := "control: no repair"
+        cfg := { overrun := some .changed, without := [.repair] }
+        limit := some 0, fails := some 0, sizes := upTo 3, shape := .few },
+      { name := "control: checked where it is"
+        cfg := { overrun := some .changed, without := [.checkSource] }
+        limit := some 0, fails := some 0, sizes := upTo 3, shape := .few },
+      { name := "control: only what differs"
+        cfg := { overrun := some .any, without := [.repairAlways] }
+        limit := some 0, fails := some 0, sizes := upTo 3, shape := .few },
+      { name := "control: the same, all of it stable"
+        cfg := { overrun := some .changed, without := [.repairAlways] }
+        limit := some 1, fails := some 1, sizes := upTo 3, shape := .few },
+      { name := "control: counts as a copy that began"
+        cfg := { overrun := some .changed
+                 without := [.repairLast, .unknownBegun] }
+        limit := some 0, fails := some 0, sizes := upTo 3, shape := .few }] },
   { title := "Encrypted upgrade slot, any wrong result"
     checks := [
       { name := "swap, no assumption", cfg := { encrypted := true }
@@ -460,6 +519,11 @@ def sections : List Section := [
 /-- Only checked with `--all`: every image with a short page, and the encodings
 that were considered and not chosen. -/
 def more : List Section := [
+  { title := "The new image writes past its end, larger images"
+    checks := [
+      { name := "grouped, assumption"
+        cfg := { assume := true, overrun := some .any }
+        limit := none, sizes := [(1, 2), (2, 2), (3, 1)], shape := .few }] },
   { title := "Every short image of up to 2 pages, any wrong result"
     checks := [
       { name := "grouped", cfg := {}, limit := some 1, shape := .short },
@@ -524,6 +588,7 @@ def Failure.show : Failure → String
   | notRecorded m => s!"could not record {m.name}"
   | noTableToRevert => "no table for a revert"
   | noTableToInstall => "no table for an install"
+  | refusedToRevert => "refused to revert"
   | confirmedReverted => "a confirmed image was reverted"
   | revertedUntried => "an image was reverted without being tried"
   | startedAgain outcome => s!"a {outcome.name} upgrade was started again"

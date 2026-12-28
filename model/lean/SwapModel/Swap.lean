@@ -153,11 +153,20 @@ def advance : List Copy :=
     [s.saveOld (s.images.olds - 1) none]
   else []
 
+/-- The new image may have written past its own end, over what the swap left of
+a longer old one. A revert copies that again, every time. What was there is
+unknown, so it shows nothing about the swap. -/
+def repairs : List Copy :=
+  (List.range' s.images.news (s.images.olds - s.images.news)).map fun i =>
+    { source := .U s.pair (i + 1), contents := s.inU .old i
+      dest := .P s.pair i, before := none, after := s.images.old i }
+
 def copies : Direction → List Copy
   | .install =>
     (if s.cfg.follows .advance then [] else s.pastEnds.reverse)
       ++ s.overwrites .install
   | .revert => s.overwrites .revert
+      ++ if s.cfg.follows .repairLast then [] else s.repairs
 
 /-- A swap only overwrites pages that both images have, each in its own place.
 So what was there before is always known. It never writes the first page of the
@@ -206,6 +215,43 @@ theorem pastEnds_dest {copy : Copy} (h : copy ∈ s.pastEnds)
   · exact .inr ⟨i + 1, by omega, by omega, by rw [← h]; rfl⟩
   · exact .inl ⟨i, by omega, by omega, by rw [← h]; rfl⟩
 
+/-- A repair only writes past the end of the new image, where the old one has a
+page. -/
+theorem repairs_dest {copy : Copy} (h : copy ∈ s.repairs) :
+    ∃ i, s.images.news ≤ i ∧ i < s.images.olds ∧
+      copy.dest = .P s.pair i := by
+  simp only [repairs, List.mem_map, List.mem_range'_1] at h
+  obtain ⟨i, hi, h⟩ := h
+  exact ⟨i, by omega, by omega, by rw [← h]⟩
+
+/-- A revert never writes over what a repair copies from, so a repair can always
+be made again. -/
+theorem repairs_source {repair copy : Copy} (hr : repair ∈ s.repairs)
+    (hc : copy ∈ s.overwrites .revert ∨ copy ∈ s.repairs) :
+    copy.dest ≠ repair.source := by
+  simp only [repairs, List.mem_map, List.mem_range'_1] at hr
+  obtain ⟨i, hi, hr⟩ := hr
+  rw [← hr]
+  rcases hc with hc | hc
+  · rcases s.overwrites_dest hc with ⟨j, _, _, h⟩ | ⟨j, _, _, _, h⟩ <;>
+      rw [h] <;> simp <;> omega
+  · obtain ⟨j, _, _, h⟩ := s.repairs_dest hc
+    rw [h]
+    simp
+
+/-- It does not write over what the swap copies from either. -/
+theorem repairs_apart {repair copy : Copy} (hr : repair ∈ s.repairs)
+    (hc : copy ∈ s.overwrites .revert) : repair.dest ≠ copy.source := by
+  obtain ⟨j, hj, _, h⟩ := s.repairs_dest hr
+  rw [h]
+  simp only [overwrites, List.mem_filter, List.mem_flatMap,
+    List.mem_range] at hc
+  obtain ⟨⟨i, hi, hc⟩, _⟩ := hc
+  simp only [revertPage, List.mem_append] at hc
+  rcases hc with hc | hc <;> split at hc <;>
+    simp only [List.mem_singleton, List.not_mem_nil] at hc <;>
+    rw [hc] <;> simp <;> omega
+
 /-- Both slots before an upgrade. What is past the end of an image is
 unknown. -/
 def delivered : List (Loc × Cell) :=
@@ -227,13 +273,38 @@ def delivered : List (Loc × Cell) :=
     (loc, { firm v with
       suspect := c.first = .unknown || c.rest = some .unknown })
 
+/-- The second half of the new image's last page, if it does not use that. The
+new image may have written there. -/
+def overrunLast : List (Loc × Cell) :=
+  let last := s.images.news - 1
+  let c := s.images.new last
+  if c.rest.isNone then [(.P s.pair last, firm (.page c.first .unknown))]
+  else []
+
+/-- The end of a longer old image, which the new one may write over. This does
+not use `repairs`, as a page that is missing there would then never be
+damaged. -/
+def exposed : List (Loc × Content) :=
+  s.oldImage.drop s.images.news
+
+/-- What a revert may find, if the new image wrote past its end. -/
+def overrun : List (Loc × Cell) :=
+  s.overrunLast ++ s.exposed.map fun (loc, c) =>
+    (loc,
+      { values := {s.cfg.filled c, .other, .bad, s.cfg.erased}
+        suspect := true })
+
 /-- What is in both slots at the start of an install or a revert. -/
 def start (d : Direction) : List (Loc × Cell) :=
-  s.delivered ++
-    (s.advance ++ match d with
-      | .install => []
-      | .revert => s.copies .install).map fun copy =>
-        (copy.dest, firm (s.cfg.filled copy.after))
+  let done := s.advance ++ match d with
+    | .install => []
+    | .revert => s.copies .install
+  let after := match d with
+    | .install => []
+    | .revert => if s.cfg.overrun.isSome then s.overrun else []
+  s.delivered
+    ++ done.map (fun copy => (copy.dest, firm (s.cfg.filled copy.after)))
+    ++ after
 
 end Swap
 
@@ -246,6 +317,7 @@ structure Plan where
   advance := swap.advance
   install := swap.copies .install
   revert := swap.copies .revert
+  repairs := if swap.cfg.follows .repairLast then swap.repairs else []
 
 namespace Plan
 
@@ -305,13 +377,30 @@ def copyAll (cfg : Config) : List Copy → BootM Unit
     replace copy.dest (cfg.filled copy.after)
     copyAll cfg rest
 
+/-- Leave out the copies whose destination already looks right. -/
+def onlyWrong : List Copy → BootM (List Copy)
+  | [] => return []
+  | copy :: rest => do
+    if ← holds copy.dest copy.after then onlyWrong rest
+    else return copy :: (← onlyWrong rest)
+
+/-- What a revert does after the swap. -/
+def toRepair (p : Plan) : Direction → BootM (List Copy)
+  | .install => return []
+  | .revert =>
+    let cfg := p.swap.cfg
+    if !cfg.follows .repair then return []
+    else if !cfg.follows .repairAlways then onlyWrong p.repairs
+    else return p.repairs
+
 /-- Start, or resume, from what the hashes show. -/
 def run (p : Plan) (d : Direction) : BootM Unit := do
   let cfg := p.swap.cfg
   let copies := p.copies d
-  copyAll cfg <| ←
+  let left ←
     if cfg.follows .oldContents then fromLastBegun cfg copies copies
     else fromFirstWrong cfg none copies
+  copyAll cfg (left ++ (← p.toRepair d))
 
 end Plan
 
