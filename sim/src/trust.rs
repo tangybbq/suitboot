@@ -7,6 +7,8 @@
 
 #[cfg(feature = "front-end-test")]
 use suitboot::digest::Digest;
+#[cfg(feature = "front-end-test")]
+use suitboot::flash::Error;
 use suitboot::{boot, front_end};
 
 /// An image to accept.
@@ -19,8 +21,8 @@ pub struct TrustAnchor {
     pub size: u32,
     /// Where it says that it starts.
     pub start: u32,
-    /// Its security counter.
-    pub counter: u64,
+    /// Its security counter, or how reading that fails.
+    pub counter: Result<u64, Error>,
 }
 
 #[cfg(feature = "front-end-test")]
@@ -28,10 +30,10 @@ impl TrustAnchor {
     pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
         let anchor = front_end::TrustAnchor::new(self.digest, self.size, self.start);
         // Otherwise this is what the implementation says that it is.
-        if self.counter != 0 {
-            anchor.with_counter(self.counter)
-        } else {
-            anchor
+        match self.counter {
+            Ok(0) => anchor,
+            Ok(counter) => anchor.with_counter(counter),
+            Err(error) => anchor.with_failing_counter(error),
         }
     }
 }

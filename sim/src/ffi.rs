@@ -140,6 +140,7 @@ mod c {
         pub size: u32,
         pub start: u32,
         pub counter: u64,
+        pub counter_error: sb_error,
     }
 
     /// The same goes for the union in this.
@@ -343,6 +344,11 @@ mod c {
             anchor: *const sb_trust_anchor,
             counter: u64,
         ) -> sb_trust_anchor;
+        #[cfg(feature = "front-end-test")]
+        pub fn sb_trust_anchor_with_failing_counter(
+            anchor: *const sb_trust_anchor,
+            error: sb_error,
+        ) -> sb_trust_anchor;
         #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
         pub fn sb_trust_anchor_from_spki(
             anchor: *mut sb_trust_anchor,
@@ -387,7 +393,7 @@ mod c {
 const OK: c::sb_error = 0;
 
 /// Every error, in the order of the values in C.
-const ERRORS: [Error; 19] = [
+const ERRORS: [Error; 20] = [
     Error::PowerLoss,
     Error::Ecc,
     Error::Device,
@@ -407,6 +413,7 @@ const ERRORS: [Error; 19] = [
     Error::CommandRefused,
     Error::ImageBounds,
     Error::Crypto,
+    Error::TooOld,
 ];
 
 /// The value in C for an error. A new variant does not compile until it is
@@ -432,6 +439,7 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::CommandRefused => 17,
         Error::ImageBounds => 18,
         Error::Crypto => 19,
+        Error::TooOld => 20,
     }
 }
 
@@ -699,6 +707,7 @@ impl TrustAnchor {
         // What was there before must not matter.
         let mut anchor = c::sb_trust_anchor {
             counter: u64::MAX,
+            counter_error: error_to_c(Error::Device),
             ..Default::default()
         };
         // SAFETY: the pointers are to a digest of the right size, and to
@@ -707,8 +716,13 @@ impl TrustAnchor {
             c::sb_digest_init_sha256(&mut digest, bytes.as_ptr());
             c::sb_trust_anchor_init(&mut anchor, &digest, self.size, self.start);
             // Otherwise this is what C says that it is.
-            if self.counter != 0 {
-                anchor = c::sb_trust_anchor_with_counter(&anchor, self.counter);
+            match self.counter {
+                Ok(0) => (),
+                Ok(counter) => anchor = c::sb_trust_anchor_with_counter(&anchor, counter),
+                Err(error) => {
+                    let error = error_to_c(error);
+                    anchor = c::sb_trust_anchor_with_failing_counter(&anchor, error);
+                }
             }
         }
         anchor
@@ -1191,7 +1205,14 @@ mod tests {
         ))]
         add_type!(c::sb_digest, function, sha256);
         #[cfg(feature = "front-end-test")]
-        add_type!(c::sb_trust_anchor, digest, size, start, counter);
+        add_type!(
+            c::sb_trust_anchor,
+            digest,
+            size,
+            start,
+            counter,
+            counter_error
+        );
         #[cfg(all(
             any(feature = "front-end-mcuboot", feature = "front-end-suit"),
             not(feature = "front-end-test")

@@ -69,6 +69,7 @@ struct sb_front_end {
 		struct {
 			struct sb_digest digest;
 			uint64_t counter;
+			enum sb_error counter_error;
 		} listed;
 	};
 	struct sb_content content;

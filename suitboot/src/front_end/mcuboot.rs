@@ -141,8 +141,8 @@ impl FrontEnd {
     }
 
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing compares the counters yet")
+        not(any(test, feature = "rollback-comparison")),
+        expect(dead_code, reason = "only some levels of rollback protection need it")
     )]
     pub(crate) fn counter(
         &self,

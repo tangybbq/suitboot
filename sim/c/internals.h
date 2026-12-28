@@ -79,11 +79,17 @@ enum sb_error sim_commands(const struct sb_flash *devices,
 			   uint32_t sequence, struct sim_command *commands,
 			   size_t room, size_t *count);
 
-/* Give the security counter of that image. */
+/*
+ * Give the security counter of that image, which is now in the upgrade slot if
+ * `is_requested` is true.
+ */
 enum sb_error sim_counter(const struct sb_flash *devices,
 			  const struct sb_layout *layout,
-			  const struct sb_front_end *front_end, bool matches,
-			  uint64_t *counter);
+			  const struct sb_front_end *front_end,
+			  bool is_requested, bool matches, uint64_t *counter);
+
+/* Run the check of a new swap that was not given what to compare. */
+enum sb_error sim_check_without_numbers(void);
 
 /* What was read of a SUIT envelope before the first error. */
 struct sim_suit {

@@ -83,4 +83,8 @@ pub enum Error {
     /// and says nothing about any image or about what is in flash, so nothing
     /// may be changed because of it.
     Crypto,
+
+    /// The security counter of an image is too low. The image may be authentic, but
+    /// it is older than what the rollback protection allows.
+    TooOld,
 }

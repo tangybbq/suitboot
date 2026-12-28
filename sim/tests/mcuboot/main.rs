@@ -10,6 +10,10 @@
 //! cargo test -p sim --no-default-features --features front-end-mcuboot
 //! ```
 
+// The images here have no regard for the counters. `rollback_comparison` has tests for that
+// level.
+#![cfg(not(feature = "rollback-comparison"))]
+
 #[macro_use]
 mod macros;
 

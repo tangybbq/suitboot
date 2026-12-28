@@ -128,7 +128,7 @@ impl Comparison {
         };
         assert_eq!(opened.content, content, "{image:02x?}");
         assert_eq!(opened.size, read.size, "{image:02x?}");
-        let counter = opened.counter(&mut machine.devices(), slots, true);
+        let counter = opened.counter(&mut machine.devices(), slots, false, true);
         assert_eq!(counter, Ok(read.sequence_number), "{image:02x?}");
         for (sequence, (expected, is_whole)) in [
             (Sequence::Install, &read.install),

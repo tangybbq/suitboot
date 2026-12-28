@@ -17,6 +17,10 @@ front-end-test = ["suitboot/front-end-test"]
 front-end-mcuboot = ["suitboot/front-end-mcuboot", "suitboot/sig-ecdsa-p256", "dep:p256"]
 # The same goes for this one.
 front-end-suit = ["suitboot/front-end-suit", "suitboot/sig-ecdsa-p256", "dep:p256"]
+# The level of rollback protection. `rollback_comparison` has the tests for this one. The
+# tests with whole upgrades of other targets are for no protection, so they are empty
+# with this.
+rollback-comparison = ["suitboot/rollback-comparison"]
 
 [dependencies]
 # Only the tests use this, to sign images. A dev-dependency cannot be optional,
@@ -41,6 +45,10 @@ serde_json = "1.0"
 [[test]]
 name = "sim"
 required-features = ["front-end-test"]
+
+[[test]]
+name = "rollback_comparison"
+required-features = ["front-end-test", "rollback-comparison"]
 
 [[test]]
 name = "suit"

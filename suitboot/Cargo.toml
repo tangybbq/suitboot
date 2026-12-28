@@ -32,6 +32,10 @@ front-end-suit = ["digest-sha256"]
 # The algorithms that an image can be signed with. A trust anchor is a key for
 # one of them.
 sig-ecdsa-p256 = ["digest-sha256", "dep:p256"]
+# The level of rollback protection. Without this, any image that is authenticated can
+# be installed. With it, a new image has to have a higher security counter than the
+# current one.
+rollback-comparison = []
 
 [dependencies]
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"], optional = true }

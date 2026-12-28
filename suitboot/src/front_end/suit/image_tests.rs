@@ -91,6 +91,14 @@ impl System {
         (opened.front_end).counter(&[&mut self.rom], &image, matches)
     }
 
+    /// The security counter of the image that was opened, once it is in the upgrade slot
+    /// and matches.
+    fn counter_in_upgrade(&mut self, opened: &Opened) -> Result<u64, Error> {
+        let pages = Pages::from_layout(&self.layout).unwrap();
+        let image = ImageView::requested(&pages);
+        (opened.front_end).counter(&[&mut self.rom], &image, true)
+    }
+
     /// Boot, and give where in the image it starts.
     fn boot(&mut self, anchors: &[Anchor]) -> Result<u32, Error> {
         self.rom.limit = self.rom.data.len();

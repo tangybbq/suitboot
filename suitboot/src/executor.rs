@@ -18,6 +18,7 @@ use crate::marks::Mark;
 use crate::pages::{Reading, Sizes};
 use crate::prepare::Preparation;
 use crate::replace;
+use crate::rollback::Check;
 use crate::swap::{Direction, Swap};
 use crate::upgrade::Upgrade;
 
@@ -50,7 +51,8 @@ impl Start {
 #[derive(Debug)]
 pub(crate) enum Begin<'a> {
     /// Make the table, from two images that have not changed, and have these sizes.
-    Prepare(&'a Layout, Sizes),
+    /// The check says whether the new one may replace the old one.
+    Prepare(&'a Layout, Sizes, Check<'a>),
     /// Only copy the new image, which has this size in bytes. There is no old one to
     /// keep.
     Replace(u32),
@@ -263,7 +265,8 @@ impl<'a> Executor<'a> {
         let upgrade = pending.upgrade;
         // Before anything is written, find whatever could stop the swap later.
         match pending.begin {
-            Begin::Prepare(layout, sizes) => {
+            Begin::Prepare(layout, sizes, check) => {
+                check.run(devices, &image)?;
                 let pages = image.pages();
                 let left = Preparation::find(devices, layout, pages, upgrade, &sizes, buffer)?;
                 self.forget_matches();

@@ -104,6 +104,12 @@ enum sb_error {
 	 * implementation never returns this.
 	 */
 	SB_ERROR_CRYPTO = 19,
+
+	/*
+	 * The security counter of an image is too low.  The image may be
+	 * authentic, but it is older than what the rollback protection allows.
+	 */
+	SB_ERROR_TOO_OLD = 20,
 };
 
 #endif

@@ -31,7 +31,7 @@ pub struct TrustAnchor {
     digest: Digest,
     size: u32,
     start: u32,
-    counter: u64,
+    counter: Result<u64, Error>,
 }
 
 impl TrustAnchor {
@@ -42,13 +42,25 @@ impl TrustAnchor {
             digest,
             size,
             start,
-            counter: 0,
+            counter: Ok(0),
         }
     }
 
     /// The same image, with this security counter.
     pub fn with_counter(self, counter: u64) -> Self {
-        TrustAnchor { counter, ..self }
+        TrustAnchor {
+            counter: Ok(counter),
+            ..self
+        }
+    }
+
+    /// The same image, but reading its security counter fails like this, though the
+    /// image matches.
+    pub fn with_failing_counter(self, error: Error) -> Self {
+        TrustAnchor {
+            counter: Err(error),
+            ..self
+        }
     }
 
     /// Whether this is the image, or what comes first in it.
@@ -127,8 +139,8 @@ impl FrontEnd {
     }
 
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing compares the counters yet")
+        not(any(test, feature = "rollback-comparison")),
+        expect(dead_code, reason = "only some levels of rollback protection need it")
     )]
     pub(crate) fn counter(
         &self,
@@ -140,6 +152,6 @@ impl FrontEnd {
         if !matches {
             return Err(Error::CommandRefused);
         }
-        Ok(self.accepted.counter)
+        self.accepted.counter
     }
 }

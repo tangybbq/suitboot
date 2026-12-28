@@ -830,6 +830,18 @@ fn an_image_has_a_counter() {
     }
 }
 
+/// This is how a new image is compared with the current one.
+#[test]
+fn an_image_in_the_upgrade_slot_has_a_counter() {
+    let mut system = System::new(&Parts::protecting(&counter(5)).build());
+    let limit = system.rom.limit;
+    let opened = system.open(&[trusted()]).unwrap();
+    system.rom.data.copy_within(..limit, limit);
+    system.rom.data[..limit].fill(0);
+    system.rom.limit = system.rom.data.len();
+    assert_eq!(system.counter_in_upgrade(&opened), Ok(5));
+}
+
 #[test]
 fn the_counter_needs_a_match() {
     for image in [Parts::new(), Parts::protecting(&counter(5))] {

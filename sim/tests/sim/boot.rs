@@ -22,12 +22,13 @@ fn run_boot(
     [primary, upgrade]: [Slot; 2],
     accepted: &[(Digest, u32)],
 ) -> Result<(), Error> {
-    let anchors: Vec<_> = (accepted.iter())
-        .map(|&(digest, size)| TrustAnchor {
+    // Each image is newer than the one before it.
+    let anchors: Vec<_> = (accepted.iter().zip(0..))
+        .map(|(&(digest, size), counter)| TrustAnchor {
             digest,
             size,
             start: 0,
-            counter: 0,
+            counter: Ok(counter),
         })
         .collect();
     let slots = Slots::new(primary, upgrade);

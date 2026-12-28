@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "suitboot/digest.h"
+#include "suitboot/error.h"
 
 /*
  * A list like this is no way to trust an image, so it must not get into a
@@ -43,6 +44,8 @@ struct sb_trust_anchor {
 	uint32_t size;
 	uint32_t start;
 	uint64_t counter;
+	/* What reading the counter gives. */
+	enum sb_error counter_error;
 };
 
 /*
@@ -57,5 +60,13 @@ void sb_trust_anchor_init(struct sb_trust_anchor *anchor,
 struct sb_trust_anchor
 sb_trust_anchor_with_counter(const struct sb_trust_anchor *anchor,
 			     uint64_t counter);
+
+/*
+ * The same image, but reading its security counter fails like this, though the
+ * image matches.
+ */
+struct sb_trust_anchor
+sb_trust_anchor_with_failing_counter(const struct sb_trust_anchor *anchor,
+				     enum sb_error error);
 
 #endif

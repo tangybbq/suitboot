@@ -6,12 +6,20 @@
 //! running. `lifetimes` also checks each step against what is allowed.
 
 use sim::{Config, Image, Machine, Rng, Scenario, Search, TrustAnchor, random_pages};
+use simflash::Unstable;
 use suitboot::flash::Error;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
 use crate::lifetime;
+use crate::prepare::ask;
+use crate::request::System;
+use crate::swap::tiny;
 use crate::{part, seeds};
+
+upgrade_on_both! {
+    a_lower_counter_is_still_installed,
+}
 
 upgrade_on_both_in_parts! {
     an_upgrade_can_be_confirmed,
@@ -83,6 +91,28 @@ pub fn anchors(images: &[&Image]) -> (Vec<TrustAnchor>, bool) {
         images.into_iter().map(Image::trust_anchor).collect(),
         is_distinct,
     )
+}
+
+/// Without rollback protection, nothing depends on the counters. That is so even if they
+/// cannot be read.
+fn a_lower_counter_is_still_installed(code: Code) {
+    for config in tiny() {
+        for counters in [[Ok(5), Ok(4)], [Err(Error::NotAuthenticated); 2]] {
+            let system = System::new(code, &config, "a", "b");
+            let anchors = [(&system.old, counters[0]), (&system.new, counters[1])];
+            let anchors = anchors.map(|(image, counter)| TrustAnchor {
+                counter,
+                ..image.trust_anchor()
+            });
+            let mut machine = Machine::new(&config, 1, Unstable::Varying);
+            system.load(&mut machine);
+            ask(&system, &mut machine);
+            let buffer = &mut vec![0; system.buffer];
+            let start = code.boot(&mut machine.devices(), config.slots(), &anchors, buffer);
+            assert!(start.is_ok(), "{config}");
+            assert!(system.has(&machine, &system.new), "{config}");
+        }
+    }
 }
 
 /// Write an image to the upgrade slot, as the application would when it

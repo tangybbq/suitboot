@@ -114,55 +114,8 @@ impl Setup {
             (result, executor.has_swapped())
         })
     }
-
-    /// The same, for an upgrade that has only been requested.
-    fn prepare(&mut self, commands: &[Command]) -> (Started, bool) {
-        self.with_layout(|devices, layout, buffer| {
-            let upgrade = Upgrade::open(devices, layout, buffer).unwrap();
-            let pages = Pages::from_layout(layout).unwrap();
-            let image = ImageView::requested(&pages);
-            let pending = PendingSwap::new(&upgrade, Begin::Prepare(layout, SIZES));
-            let mut executor = Executor::for_install(CONTENT, image, pending);
-            let result = run(&mut executor, devices, commands, buffer);
-            (result, executor.has_swapped())
-        })
-    }
 }
 
-/// A swap that has not been prepared needs a match as well, and nothing is
-/// written before that.
-#[test]
-fn preparing_needs_a_match_on_the_source() {
-    let requested = || {
-        let mut setup = Setup::new();
-        setup.flash.data[UPGRADE_SLOT + 2 * PAGE..].fill(0xff);
-        setup
-    };
-    let content = &image(100)[CONTENT.offset as usize..][..CONTENT.size as usize];
-    let mut hasher = DigestHasher::like(&Digest::Sha256([0; 32]));
-    hasher.update(content);
-    let commands = synthesize(Sequence::Install, hasher.finish(), CONTENT.size);
-
-    let mut setup = requested();
-    assert_eq!(setup.prepare(&commands), (Ok(None), true));
-    let data = &setup.flash.data;
-    assert_eq!(data[PRIMARY_SLOT..][..2 * PAGE], image(100));
-    assert_eq!(data[UPGRADE_SLOT + PAGE..][..2 * PAGE], image(1));
-
-    // Without each of the commands before it, or with the wrong image.
-    let is = |command: &Command| matches!(command, Command::ImageMatch);
-    let without: Vec<_> = commands
-        .iter()
-        .filter(|command| !is(command))
-        .copied()
-        .collect();
-    let mut setup = requested();
-    assert_eq!(setup.prepare(&without), (Err(Error::CommandRefused), false));
-    assert_eq!(setup.flash.changes, 0);
-    setup.flash.data[UPGRADE_SLOT + PAGE] ^= 1;
-    assert_eq!(
-        setup.prepare(&commands),
-        (Err(Error::NotAuthenticated), false)
-    );
-    assert_eq!(setup.flash.changes, 0);
-}
+// This needs the front ends of both images, so it is only for that format.
+#[cfg(feature = "front-end-test")]
+mod prepare;

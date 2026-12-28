@@ -206,6 +206,9 @@ This records what has been decided and what has not. Paths starting with
   macro. In Rust it only has what the selected format needs. So in C, a
   build for the MCUboot format reserves memory for the ranges of a SUIT
   manifest, but has none of the code.
+- **A new swap cannot be given to the executor without its rollback
+  check.** In Rust there is no way to make a check without what it
+  compares. In C there is, and the executor refuses such a check.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

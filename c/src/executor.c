@@ -24,12 +24,14 @@ uint32_t sb_start_offset(const struct sb_start *start)
 void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
 				  const struct sb_layout *layout,
-				  const struct sb_sizes *sizes)
+				  const struct sb_sizes *sizes,
+				  const struct sb_rollback_check *check)
 {
 	pending->upgrade = upgrade;
 	pending->begin = SB_BEGIN_PREPARE;
 	pending->prepare.layout = layout;
 	pending->prepare.sizes = *sizes;
+	pending->prepare.check = check;
 }
 
 void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
@@ -246,18 +248,24 @@ static void forget_matches(struct sb_executor *executor)
 	}
 }
 
-/* Make the table, and then swap. */
+/* Make the table, and then swap, if the new image may replace the old one. */
 static enum sb_error swap_prepared(struct sb_executor *executor,
 				   struct sb_flash *devices,
-				   const struct sb_pages *pages,
+				   const struct sb_image_view *image,
 				   const struct sb_pending_swap *pending,
 				   struct sb_buffer *buffer)
 {
+	enum sb_error error = sb_rollback_check_run(pending->prepare.check,
+						    devices, image);
+	if (error != SB_OK) {
+		return error;
+	}
 	const struct sb_layout *layout = pending->prepare.layout;
 	struct sb_preparation left;
-	enum sb_error error = sb_preparation_find(
-		&left, devices, layout, pages, pending->upgrade,
-		&pending->prepare.sizes, buffer);
+	error = sb_preparation_find(&left, devices, layout,
+				    sb_image_view_pages(image),
+				    pending->upgrade, &pending->prepare.sizes,
+				    buffer);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -333,19 +341,21 @@ static enum sb_error swap_resumed(struct sb_executor *executor,
 
 /*
  * Begin a swap in the way that it says.  Before anything is written, each of
- * these finds whatever could stop the swap later.
+ * these finds whatever could stop the swap later.  `image` is the source, which
+ * matches.
  */
 static enum sb_error run_pending(struct sb_executor *executor,
 				 struct sb_flash *devices,
-				 const struct sb_pages *pages,
+				 const struct sb_image_view *image,
 				 const struct sb_pending_swap *pending,
 				 struct sb_buffer *buffer)
 {
 	switch (pending->begin) {
 	case SB_BEGIN_PREPARE:
-		return swap_prepared(executor, devices, pages, pending, buffer);
+		return swap_prepared(executor, devices, image, pending, buffer);
 	case SB_BEGIN_REPLACE:
-		return swap_replacing(executor, devices, pages, pending,
+		return swap_replacing(executor, devices,
+				      sb_image_view_pages(image), pending,
 				      buffer);
 	case SB_BEGIN_RESUME:
 		return swap_resumed(executor, devices, pending, buffer);
@@ -376,7 +386,7 @@ static enum sb_error swap(struct sb_executor *executor,
 	}
 	const struct sb_pages *pages = sb_image_view_pages(&source->image);
 	enum sb_error error =
-		run_pending(executor, devices, pages, pending, buffer);
+		run_pending(executor, devices, &source->image, pending, buffer);
 	if (error != SB_OK) {
 		return error;
 	}

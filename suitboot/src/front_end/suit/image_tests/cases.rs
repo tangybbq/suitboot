@@ -490,3 +490,16 @@ fn the_counter_is_the_sequence_number() {
         assert_eq!(system.rom.reads.take(), []);
     }
 }
+
+/// This is how a new image is compared with the current one.
+#[test]
+fn an_image_in_the_upgrade_slot_has_a_counter() {
+    let (image, anchor) = numbered(5);
+    let mut system = System::new(&image);
+    let limit = system.rom.limit;
+    let opened = system.open(&[anchor]).unwrap();
+    system.rom.data.copy_within(..limit, limit);
+    system.rom.data[..limit].fill(0);
+    system.rom.limit = system.rom.data.len();
+    assert_eq!(system.counter_in_upgrade(&opened), Ok(5));
+}

@@ -45,8 +45,9 @@ fn run_boot(
     slots: [Slot; 2],
     accepted: &[(Digest, u32)],
 ) -> Result<(), Error> {
-    let anchors: Vec<_> = (accepted.iter())
-        .map(|&(digest, size)| TrustAnchor::new(digest, size, 0))
+    // Each image is newer than the one before it.
+    let anchors: Vec<_> = (accepted.iter().zip(0..))
+        .map(|(&(digest, size), counter)| TrustAnchor::new(digest, size, 0).with_counter(counter))
         .collect();
     with_layout(flash, slots, |devices, layout, buffer| {
         boot(devices, layout, &anchors, buffer).map(|_| ())

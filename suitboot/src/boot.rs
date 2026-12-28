@@ -12,6 +12,7 @@ use crate::image::ImageView;
 use crate::layout::Layout;
 use crate::marks::Mark;
 use crate::pages::{Pages, Reading, Sizes};
+use crate::rollback::{Check, OldCounter};
 use crate::swap::{Direction, Swap};
 use crate::table::Table;
 use crate::upgrade::{Task, Upgrade};
@@ -99,7 +100,11 @@ fn upgrade(
 fn is_wrong(error: Error) -> bool {
     matches!(
         error,
-        Error::NotAuthenticated | Error::PageMismatch | Error::CommandRefused | Error::ImageBounds
+        Error::NotAuthenticated
+            | Error::PageMismatch
+            | Error::CommandRefused
+            | Error::ImageBounds
+            | Error::TooOld
     )
 }
 
@@ -159,15 +164,22 @@ fn install(
     let Some(front_end) = open_requested(devices, pages, anchors, buffer)? else {
         return Ok(None);
     };
-    let Some(old_size) = size_of_old(devices, pages, anchors, buffer)? else {
+    let old = match find_old(devices, pages, anchors, buffer) {
+        // It could be started, so it is not replaced. But what the new image has to be
+        // compared with is wrong.
+        Err(error) if is_wrong(error) => return Ok(None),
+        result => result?,
+    };
+    let Some(old) = old else {
         return replace(devices, pages, upgrade, &front_end, buffer);
     };
     if is_refused {
         // The table is wrong, but there is an image to start.
         return Ok(None);
     }
-    let sizes = Sizes::new(old_size, front_end.size());
-    let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, sizes));
+    let sizes = Sizes::new(old.size, front_end.size());
+    let check = Check::new(&front_end, old.counter);
+    let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, sizes, check));
     let image = ImageView::requested(pages);
     let is_done = swap(devices, &front_end, image, pending, buffer)?;
     Ok(is_done.then_some(Mark::Testing))
@@ -190,18 +202,34 @@ fn open_requested(
     }
 }
 
-/// The size of the old image, or `None` if there is none that could be started.
-/// That one is lost, so one wrong read must not be enough for it.
-fn size_of_old(
+/// What a new swap needs to know of the old image.
+#[derive(Clone, Copy, Debug)]
+struct Old {
+    size: u32,
+    counter: OldCounter,
+}
+
+/// Authenticate the old image. The result is `None` if there is none that could be
+/// started. That one is lost, so one wrong read must not be enough for it.
+///
+/// If it could be started, but what has to be known of it is wrong, this fails with an
+/// error that [`is_wrong`] includes. Nothing else here does.
+fn find_old(
     devices: &mut [&mut dyn Flash],
     pages: &Pages,
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
-) -> Result<Option<u32>, Error> {
+) -> Result<Option<Old>, Error> {
     for _ in 0..2 {
         match check_primary(devices, pages, Reading::Unstable, anchors, buffer) {
             Err(error) if is_wrong(error) => (),
-            result => return Ok(Some(result?.0.size())),
+            result => {
+                let (front_end, executor) = result?;
+                return Ok(Some(Old {
+                    size: front_end.size(),
+                    counter: OldCounter::read(&front_end, devices, executor.matched())?,
+                }));
+            }
         }
     }
     Ok(None)

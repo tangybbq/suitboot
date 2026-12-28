@@ -31,12 +31,12 @@ fn counter(
                 digest,
                 size,
                 start: 0,
-                counter: counter.unwrap_or(0),
+                counter: Ok(counter.unwrap_or(0)),
             })
         })
         .collect();
     let anchors: Vec<_> = anchors.iter().collect();
     let opened = internals::open(&mut [flash], &slots, &anchors, &mut [0; PAGE]).unwrap();
     flash.data.fill(0);
-    opened.counter(&mut [flash], &slots, matches)
+    opened.counter(&mut [flash], &slots, false, matches)
 }

@@ -132,7 +132,12 @@ const FRONT_ENDS: [(&str, &str, bool); 3] = [
     ("FRONT_END_SUIT", "suit", true),
 ];
 
-/// The C is built with the same image format as the Rust.
+/// The levels of rollback protection: the feature, and the file in `c/src/rollback`.
+/// Without any of them, it is `none`.
+const ROLLBACK: [(&str, &str); 1] = [("ROLLBACK_COMPARISON", "comparison")];
+
+/// The C is built with the same image format and level of rollback protection as the
+/// Rust.
 fn build_suitboot(psa: &Path) {
     let sources = fs::read_dir("../c/src").expect("the C sources should be in ../c/src");
     let mut files: Vec<PathBuf> = sources
@@ -163,6 +168,15 @@ fn build_suitboot(psa: &Path) {
         files.retain(|path| *path != signature);
     }
     files.push(format!("../c/src/front_end/{front_end}.c").into());
+    let mut levels = ROLLBACK
+        .into_iter()
+        .filter(|(feature, _)| has_feature(feature));
+    let level = levels.next().map_or("none", |(_, level)| level);
+    assert!(
+        levels.next().is_none(),
+        "more than one level of rollback protection is selected"
+    );
+    files.push(format!("../c/src/rollback/{level}.c").into());
     // This is for the front end for SUIT. It needs no keys, so every build can test
     // it.
     files.extend(

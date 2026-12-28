@@ -12,6 +12,7 @@ void sb_trust_anchor_init(struct sb_trust_anchor *anchor,
 	anchor->size = size;
 	anchor->start = start;
 	anchor->counter = 0;
+	anchor->counter_error = SB_OK;
 }
 
 struct sb_trust_anchor
@@ -20,6 +21,16 @@ sb_trust_anchor_with_counter(const struct sb_trust_anchor *anchor,
 {
 	struct sb_trust_anchor changed = *anchor;
 	changed.counter = counter;
+	changed.counter_error = SB_OK;
+	return changed;
+}
+
+struct sb_trust_anchor
+sb_trust_anchor_with_failing_counter(const struct sb_trust_anchor *anchor,
+				     enum sb_error error)
+{
+	struct sb_trust_anchor changed = *anchor;
+	changed.counter_error = error;
 	return changed;
 }
 
@@ -79,6 +90,8 @@ enum sb_error sb_front_end_open(struct sb_front_end *front_end,
 		if (is_match) {
 			front_end->listed.digest = anchors[i].digest;
 			front_end->listed.counter = anchors[i].counter;
+			front_end->listed.counter_error =
+				anchors[i].counter_error;
 			front_end->content = (struct sb_content){
 				.offset = 0,
 				.size = anchors[i].size,
@@ -141,6 +154,9 @@ enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
 	/* The list can be trusted, so this is only for the other formats. */
 	if (!matches) {
 		return SB_ERROR_COMMAND_REFUSED;
+	}
+	if (front_end->listed.counter_error != SB_OK) {
+		return front_end->listed.counter_error;
 	}
 	*counter = front_end->listed.counter;
 	return SB_OK;

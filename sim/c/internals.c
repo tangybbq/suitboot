@@ -3,6 +3,7 @@
 #include "internals.h"
 
 #include "../../c/src/executor.h"
+#include "../../c/src/rollback.h"
 #include "../../c/src/swap.h"
 #include "../../c/src/table.h"
 #include "../../c/src/upgrade.h"
@@ -208,8 +209,8 @@ enum sb_error sim_commands(const struct sb_flash *devices,
 
 enum sb_error sim_counter(const struct sb_flash *devices,
 			  const struct sb_layout *layout,
-			  const struct sb_front_end *front_end, bool matches,
-			  uint64_t *counter)
+			  const struct sb_front_end *front_end,
+			  bool is_requested, bool matches, uint64_t *counter)
 {
 	struct sb_pages pages;
 	enum sb_error error =
@@ -218,10 +219,24 @@ enum sb_error sim_counter(const struct sb_flash *devices,
 		return error;
 	}
 	struct sb_image_view image;
-	sb_image_view_init_primary(&image, &pages, SB_READING_STABLE);
+	if (is_requested) {
+		sb_image_view_init_requested(&image, &pages);
+	} else {
+		sb_image_view_init_primary(&image, &pages, SB_READING_STABLE);
+	}
 	error = sb_front_end_counter(front_end, devices, &image, matches,
 				     counter);
 	sb_pages_deinit(&pages);
+	return error;
+}
+
+enum sb_error sim_check_without_numbers(void)
+{
+	struct sb_old_counter old = { 0 };
+	struct sb_rollback_check check;
+	sb_rollback_check_init(&check, NULL, &old);
+	enum sb_error error = sb_rollback_check_run(&check, NULL, NULL);
+	sb_rollback_check_deinit(&check);
 	return error;
 }
 

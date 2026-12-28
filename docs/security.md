@@ -209,10 +209,11 @@ A revert goes back to an older image by design, so it has to be told apart
 from a downgrade. **The marks cannot do that**, since they can be forged:
 an old image with a "testing" mark looks just like a revert.
 
-This is decided, but comes after the first version, which has no rollback
-protection. Every image has a signed security counter, and **one of three
-levels is chosen when suitboot is built**, by Cargo features in Rust, with
-an equivalent in C:
+Every image has a signed security counter, and **one of three levels is
+chosen when suitboot is built**. In Rust, no feature means none, and
+`rollback-comparison` selects the comparison. In C, it is which file in
+`c/src/rollback` is built. The device counter is decided, but not there
+yet.
 
 | Level | What it does |
 |---|---|
@@ -279,6 +280,10 @@ authenticated first, so that neither number can be forged.
   longer have the whole of the old image.
 - If the image in the primary slot does not authenticate, there is nothing
   to compare with, and any new image that authenticates can replace it.
+- If that image authenticates, but its counter then cannot be read because
+  flash gives something else, the new image is refused. Replacing the old
+  one would lose an image that could be started. If the device itself
+  fails, the old image is started, and the next boot tries again.
 
 **This prevents mistakes, and refuses an old image that is offered as an
 ordinary upgrade. It does not stop someone who can write the marks**, as

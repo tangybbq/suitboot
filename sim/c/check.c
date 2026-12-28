@@ -106,6 +106,9 @@ void sb_trust_anchor_init(struct sb_trust_anchor *, const struct sb_digest *,
 			  uint32_t, uint32_t);
 struct sb_trust_anchor
 sb_trust_anchor_with_counter(const struct sb_trust_anchor *, uint64_t);
+struct sb_trust_anchor
+sb_trust_anchor_with_failing_counter(const struct sb_trust_anchor *,
+				     enum sb_error);
 #endif
 #ifdef SIM_FRONT_END_MCUBOOT
 enum sb_error sb_trust_anchor_from_spki(struct sb_trust_anchor *,
@@ -146,7 +149,8 @@ enum sb_error sim_commands(const struct sb_flash *, const struct sb_layout *,
 			   const struct sb_front_end *, uint32_t,
 			   struct sim_command *, size_t, size_t *);
 enum sb_error sim_counter(const struct sb_flash *, const struct sb_layout *,
-			  const struct sb_front_end *, bool, uint64_t *);
+			  const struct sb_front_end *, bool, bool, uint64_t *);
+enum sb_error sim_check_without_numbers(void);
 #endif
 #ifdef SIM_HAS_SIGNATURES
 bool sb_p256_signature_from_der(uint8_t[SB_P256_RAW_SIGNATURE_SIZE],
@@ -219,6 +223,7 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_COMMAND_REFUSED:
 	case SB_ERROR_IMAGE_BOUNDS:
 	case SB_ERROR_CRYPTO:
+	case SB_ERROR_TOO_OLD:
 		return true;
 	}
 	return false;
@@ -281,6 +286,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_COMMAND_REFUSED,
 		SB_ERROR_IMAGE_BOUNDS,
 		SB_ERROR_CRYPTO,
+		SB_ERROR_TOO_OLD,
 		TYPE(struct sb_flash),
 		FIELD(struct sb_flash, context),
 		FIELD(struct sb_flash, size),
@@ -393,6 +399,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_trust_anchor, size),
 		FIELD(struct sb_trust_anchor, start),
 		FIELD(struct sb_trust_anchor, counter),
+		FIELD(struct sb_trust_anchor, counter_error),
 #endif
 #ifdef SIM_HAS_SIGNATURES
 		TYPE(struct sb_digest),

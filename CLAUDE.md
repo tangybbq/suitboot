@@ -47,11 +47,13 @@ work.
 - `third_party/tf-psa-crypto`: a submodule, pinned to a release. Never
   change anything in it. After cloning, run `git submodule update --init`.
 
-A build has only one image format, so the tests take four commands. The
-first uses the front end for tests, and takes about 5 minutes. The second
-uses signed MCUboot images, and takes about 20 seconds. The third uses
-signed SUIT images, and takes about 35 seconds. The fourth has no image
-format, and checks that nothing is started.
+A build has only one image format and one level of rollback protection, so
+the tests take five commands. The first uses the front end for tests, and
+takes about 5 minutes. The second uses signed MCUboot images, and takes
+about 20 seconds. The third uses signed SUIT images, and takes about 35
+seconds. The fourth has no image format, and checks that nothing is
+started. The fifth is for the comparison of security counters, and takes
+about 5 seconds. The others have no rollback protection.
 
 ```
 cargo test
@@ -60,6 +62,8 @@ cargo test -p sim -p suitboot --no-default-features \
 cargo test -p sim -p suitboot --no-default-features \
     --features sim/front-end-suit
 cargo test -p sim --no-default-features
+cargo test -p sim --features rollback-comparison \
+    --test rollback_comparison
 ```
 
 While working, use a quick run instead: the first quarter of each of the
@@ -70,16 +74,17 @@ second or the third command if the change is about that format.
 cargo test -p sim --test sim -- --skip _1 --skip _2 --skip _3
 ```
 
-Run all four commands once before each commit that changes code or tests.
+Run all five commands once before each commit that changes code or tests.
 The tests of the first one do not depend on the image format, so a search
 of the swap or the recovery belongs there. A new format or algorithm gets
 tests of its own, and only a few whole upgrades with a power loss. Test
 options one at a time, and not in every combination.
 
 Also check these. Run clippy with the options of the second and third
-commands too. Run the build with
-`--features front-end-mcuboot,sig-ecdsa-p256` and
-`--features front-end-suit,sig-ecdsa-p256` too.
+commands too, and with `--features sim/rollback-comparison`. Run the build
+with `--features front-end-mcuboot,sig-ecdsa-p256` and
+`--features front-end-suit,sig-ecdsa-p256` too, each with and without
+`rollback-comparison`.
 
 ```
 cargo clippy --all-targets -- -D warnings

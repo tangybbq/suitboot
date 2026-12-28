@@ -7,6 +7,7 @@
 #include "front_end.h"
 #include "image.h"
 #include "pages.h"
+#include "rollback.h"
 #include "swap.h"
 #include "table.h"
 #include "upgrade.h"
@@ -27,7 +28,7 @@ static bool is_wrong(enum sb_error error)
 	return error == SB_ERROR_NOT_AUTHENTICATED ||
 	       error == SB_ERROR_PAGE_MISMATCH ||
 	       error == SB_ERROR_COMMAND_REFUSED ||
-	       error == SB_ERROR_IMAGE_BOUNDS;
+	       error == SB_ERROR_IMAGE_BOUNDS || error == SB_ERROR_TOO_OLD;
 }
 
 /*
@@ -282,16 +283,24 @@ static enum sb_error open_requested(struct sb_front_end *front_end,
 	return SB_OK;
 }
 
+/* What a new swap needs to know of the old image. */
+struct old {
+	uint32_t size;
+	struct sb_old_counter counter;
+};
+
 /*
- * Find the size of the old image.  If there is none that could be started,
- * `found` is false.  That one is lost, so one wrong read must not be
- * enough for it.
+ * Authenticate the old image.  If there is none that could be started, `found`
+ * is false.  That one is lost, so one wrong read must not be enough for it.
+ *
+ * If it could be started, but what has to be known of it is wrong, this fails
+ * with an error that is_wrong() includes.  Nothing else here does.
  */
-static enum sb_error size_of_old(struct sb_flash *devices,
-				 const struct sb_pages *pages,
-				 const struct anchors *anchors,
-				 struct sb_buffer *buffer, uint32_t *size,
-				 bool *found)
+static enum sb_error find_old(struct sb_flash *devices,
+			      const struct sb_pages *pages,
+			      const struct anchors *anchors,
+			      struct sb_buffer *buffer, struct old *old,
+			      bool *found)
 {
 	*found = false;
 	for (unsigned int i = 0; i < 2; i++) {
@@ -301,11 +310,14 @@ static enum sb_error size_of_old(struct sb_flash *devices,
 			check_primary(devices, pages, SB_READING_UNSTABLE,
 				      anchors, buffer, &front_end, &executor);
 		if (error == SB_OK) {
-			*size = sb_front_end_size(&front_end);
-			*found = true;
+			old->size = sb_front_end_size(&front_end);
+			error = sb_old_counter_read(
+				&old->counter, &front_end, devices,
+				sb_executor_matched(&executor));
+			*found = error == SB_OK;
 			sb_executor_deinit(&executor);
 			sb_front_end_deinit(&front_end);
-			return SB_OK;
+			return error;
 		}
 		if (!is_wrong(error)) {
 			return error;
@@ -334,25 +346,28 @@ static enum sb_error replace(struct sb_flash *devices,
 	return error;
 }
 
-/* Make the table, and swap.  The old image has `old_size` bytes. */
+/* Make the table, and swap. */
 static enum sb_error prepare(struct sb_flash *devices,
 			     const struct sb_layout *layout,
 			     const struct sb_upgrade *upgrade,
 			     const struct sb_front_end *front_end,
 			     const struct sb_image_view *image,
-			     uint32_t old_size, struct sb_buffer *buffer,
+			     const struct old *old, struct sb_buffer *buffer,
 			     struct outcome *outcome)
 {
 	struct sb_sizes sizes = {
-		.old_image = old_size,
+		.old_image = old->size,
 		.new_image = sb_front_end_size(front_end),
 	};
+	struct sb_rollback_check check;
+	sb_rollback_check_init(&check, front_end, &old->counter);
 	struct sb_pending_swap pending;
-	sb_pending_swap_init_prepare(&pending, upgrade, layout, &sizes);
+	sb_pending_swap_init_prepare(&pending, upgrade, layout, &sizes, &check);
 	outcome->after = SB_MARK_TESTING;
 	enum sb_error error = swap(devices, front_end, image, &pending, buffer,
 				   &outcome->is_done);
 	sb_pending_swap_deinit(&pending);
+	sb_rollback_check_deinit(&check);
 	return error;
 }
 
@@ -463,12 +478,17 @@ static enum sb_error install_accepted(struct sb_flash *devices,
 				      bool can_swap, struct sb_buffer *buffer,
 				      struct outcome *outcome)
 {
-	uint32_t old_size;
+	struct old old;
 	bool has_old;
-	enum sb_error error = size_of_old(devices, pages, anchors, buffer,
-					  &old_size, &has_old);
+	enum sb_error error =
+		find_old(devices, pages, anchors, buffer, &old, &has_old);
 	if (error != SB_OK) {
-		return error;
+		/*
+		 * If something is wrong, the old image could be started, so it
+		 * is not replaced.  But what the new image has to be compared
+		 * with is wrong.
+		 */
+		return is_wrong(error) ? SB_OK : error;
 	}
 	if (!has_old) {
 		return replace(devices, upgrade, front_end, image, buffer,
@@ -478,7 +498,7 @@ static enum sb_error install_accepted(struct sb_flash *devices,
 		/* The table is wrong, but there is an image to start. */
 		return SB_OK;
 	}
-	return prepare(devices, layout, upgrade, front_end, image, old_size,
+	return prepare(devices, layout, upgrade, front_end, image, &old,
 		       buffer, outcome);
 }
 

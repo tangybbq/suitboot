@@ -42,6 +42,7 @@ mod operations;
 mod pages;
 mod prepare;
 mod replace;
+mod rollback;
 #[cfg(any(feature = "front-end-mcuboot", feature = "front-end-suit"))]
 mod signature;
 pub mod swap;

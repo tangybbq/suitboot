@@ -94,7 +94,13 @@ impl System {
 
     /// The security counter of the image that was opened.
     fn counter(&mut self, opened: &Opened, matches: bool) -> Result<u64, Error> {
-        (opened.in_c).counter(&mut [&mut self.rom], &self.slots, matches)
+        (opened.in_c).counter(&mut [&mut self.rom], &self.slots, false, matches)
+    }
+
+    /// The security counter of the image that was opened, once it is in the upgrade slot
+    /// and matches.
+    fn counter_in_upgrade(&mut self, opened: &Opened) -> Result<u64, Error> {
+        (opened.in_c).counter(&mut [&mut self.rom], &self.slots, true, true)
     }
 
     /// Boot, and give where in the image it starts.

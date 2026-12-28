@@ -2,6 +2,10 @@
 
 //! Tests of both implementations, and of the framework that tests them.
 
+// The images here have no regard for the counters. `rollback_comparison` has tests for that
+// level.
+#![cfg(not(feature = "rollback-comparison"))]
+
 use sim::{CCode, Implementation};
 /// `test_flash` uses this path, which is also that in `suitboot`.
 use suitboot::flash;

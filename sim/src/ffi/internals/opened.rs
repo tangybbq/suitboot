@@ -39,6 +39,7 @@ unsafe extern "C" {
         devices: *const c::sb_flash,
         layout: *const c::sb_layout,
         front_end: *const RawFrontEnd,
+        is_requested: bool,
         matches: bool,
         counter: *mut u64,
     ) -> c::sb_error;
@@ -132,12 +133,14 @@ impl Opened {
         (commands, value.and_then(result_from_c))
     }
 
-    /// The security counter that C gives for this image, which has to be in the primary
-    /// slot. `matches` says whether it was compared with its digest.
+    /// The security counter that C gives for this image. It is in the primary slot, or if
+    /// `is_requested`, in the upgrade slot. `matches` says whether it was compared with
+    /// its digest.
     pub fn counter(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
+        is_requested: bool,
         matches: bool,
     ) -> Result<u64, Error> {
         const UNTOUCHED: u64 = 0x5a5a_5a5a_5a5a_5a5a;
@@ -145,7 +148,14 @@ impl Opened {
         // SAFETY: the devices are those of the layout, which is initialized, as is
         // the front end. The counter has the right type.
         let value = CCode::with_layout(devices, slots, |array, layout| unsafe {
-            sim_counter(array, layout, &self.front_end, matches, &mut counter)
+            sim_counter(
+                array,
+                layout,
+                &self.front_end,
+                is_requested,
+                matches,
+                &mut counter,
+            )
         })?;
         let result = result_from_c(value);
         assert!(result.is_ok() || counter == UNTOUCHED, "it failed, and set");

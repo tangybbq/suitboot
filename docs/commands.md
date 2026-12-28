@@ -88,7 +88,8 @@ operations:
    image-match has succeeded on the current component, and still counts.
 3. **Counter** gives the image's security counter, for [rollback
    protection](security.md#downgrades). It is given the same as next, and
-   fails if the image does not match. Nothing uses it yet.
+   fails if the image does not match. A build without rollback protection
+   never asks for it.
 
 What next may read depends on what authenticates it. Metadata that the
 signature covers, such as a SUIT manifest, can be read at any time. Until
@@ -244,8 +245,8 @@ The SUIT algorithm profiles recommend HSS/LMS, and have none for P-384.
 - **Ignored**: other TLVs that are not understood. The load address is
   ignored too, as only the flags say whether it is used.
 - **There is at most one security counter**, which has 4 bytes and is
-  protected. Any other is refused. Nothing compares it yet. See
-  [security.md](security.md#in-both).
+  protected. Any other is refused, whether or not the build compares it.
+  See [security.md](security.md#in-both).
 - **There is exactly one digest**, of any kind. An image with two is
   refused, even if only one of them is supported.
 - **A digest, key hash or signature in the protected TLVs is refused**, not

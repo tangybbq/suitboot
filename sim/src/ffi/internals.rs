@@ -73,6 +73,15 @@ pub enum Command {
     Invoke,
 }
 
+unsafe extern "C" {
+    safe fn sim_check_without_numbers() -> c::sb_error;
+}
+
+/// Have C check whether a new swap can be done, without what it has to compare.
+pub fn check_without_numbers() -> Result<(), Error> {
+    result_from_c(sim_check_without_numbers())
+}
+
 /// Where the parts of an image are. This has the same layout in C.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
