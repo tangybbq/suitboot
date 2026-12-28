@@ -6,6 +6,8 @@ use std::fmt;
 
 use suitboot::boot;
 use suitboot::buffer::Buffer;
+#[cfg(feature = "rollback-counter")]
+use suitboot::counter::SecurityCounter;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Layout;
 use suitboot::swap::{self, Direction};
@@ -64,11 +66,24 @@ pub trait Implementation {
 
     /// Run the bootloader. This accepts the images that `accepted` is for, and
     /// gives where to start the one in the primary slot.
+    #[cfg(not(feature = "rollback-counter"))]
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         accepted: &[TrustAnchor],
+        buffer: &mut [u8],
+    ) -> Result<Start, Error>;
+
+    /// The same, for the level of rollback protection that has a counter in the device.
+    /// There is only ever one of the two.
+    #[cfg(feature = "rollback-counter")]
+    fn boot_with_counter(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        accepted: &[TrustAnchor],
+        counter: &mut dyn SecurityCounter,
         buffer: &mut [u8],
     ) -> Result<Start, Error>;
 
@@ -195,6 +210,7 @@ impl Implementation for RustCode {
         swap::swap(devices, &table, direction, &mut buffer)
     }
 
+    #[cfg(not(feature = "rollback-counter"))]
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
@@ -206,6 +222,21 @@ impl Implementation for RustCode {
         let mut buffer = Buffer::new(&layout, buffer)?;
         let anchors: Vec<_> = accepted.iter().map(TrustAnchor::to_rust).collect();
         boot::boot(devices, &layout, &anchors, &mut buffer).map(Start::from)
+    }
+
+    #[cfg(feature = "rollback-counter")]
+    fn boot_with_counter(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        accepted: &[TrustAnchor],
+        counter: &mut dyn SecurityCounter,
+        buffer: &mut [u8],
+    ) -> Result<Start, Error> {
+        let layout = Self::layout(devices, slots)?;
+        let mut buffer = Buffer::new(&layout, buffer)?;
+        let anchors: Vec<_> = accepted.iter().map(TrustAnchor::to_rust).collect();
+        boot::boot_with_counter(devices, &layout, &anchors, counter, &mut buffer).map(Start::from)
     }
 
     fn request(

@@ -23,6 +23,10 @@
 #include "suitboot/table.h"
 #include "suitboot/trailer.h"
 
+#ifdef SIM_ROLLBACK_COUNTER
+#include "suitboot/counter.h"
+#endif
+
 #include "../../c/src/command.h"
 #include "internals.h"
 
@@ -94,9 +98,17 @@ enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
 			     const struct sb_sizes *, struct sb_buffer *);
 enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
 		      enum sb_direction, struct sb_buffer *);
+#ifdef SIM_ROLLBACK_COUNTER
+enum sb_error sb_boot_with_counter(struct sb_flash *, const struct sb_layout *,
+				   const struct sb_trust_anchor *, size_t,
+				   struct sb_security_counter *,
+				   struct sb_buffer *, struct sb_start *,
+				   enum sb_error *);
+#else
 enum sb_error sb_boot(struct sb_flash *, const struct sb_layout *,
 		      const struct sb_trust_anchor *, size_t,
 		      struct sb_buffer *, struct sb_start *);
+#endif
 size_t sb_start_device(const struct sb_start *);
 uint32_t sb_start_offset(const struct sb_start *);
 void sb_digest_init_sha256(struct sb_digest *,
@@ -336,6 +348,13 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_start),
 		FIELD(struct sb_start, device),
 		FIELD(struct sb_start, offset),
+#ifdef SIM_ROLLBACK_COUNTER
+		TYPE(struct sb_security_counter),
+		FIELD(struct sb_security_counter, context),
+		FIELD(struct sb_security_counter, read),
+		FIELD(struct sb_security_counter, raise),
+		FIELD(struct sb_security_counter, highest),
+#endif
 		SB_COMMAND_SET_COMPONENT_INDEX,
 		SB_COMMAND_SET_ALL_COMPONENTS,
 		SB_COMMAND_OVERRIDE_PARAMETERS,

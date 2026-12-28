@@ -23,10 +23,11 @@ struct sb_trust_anchor;
 /*
  * Where to start an image that was authenticated in this boot.
  *
- * Only sb_boot() gives one, so a bootloader that starts nothing else never
- * starts an image that was not authenticated.  It no longer means anything once
- * the primary slot has changed.  It refers to nothing, so it may be copied, and
- * needs no deinit.
+ * Only sb_boot() gives one, or sb_boot_with_counter() in suitboot/counter.h,
+ * which there is instead of it if the device has a security counter.  So a
+ * bootloader that starts nothing else never starts an image that was not
+ * authenticated.  It no longer means anything once the primary slot has
+ * changed.  It refers to nothing, so it may be copied, and needs no deinit.
  */
 struct sb_start {
 	size_t device;

@@ -41,6 +41,7 @@
 //! ```
 
 mod board;
+mod counter;
 mod device;
 mod draw;
 mod interruption;
@@ -49,6 +50,7 @@ mod power;
 mod violations;
 
 pub use board::{Board, Unstable};
+pub use counter::SimCounter;
 pub use device::SimFlash;
 pub use params::{Params, ParamsError};
 pub use power::Point;

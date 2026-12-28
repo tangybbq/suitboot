@@ -277,7 +277,7 @@ interface has no way to say that.
 
 | Feature | State | Notes |
 |---|---|---|
-| Rollback protection with a device counter | Planned | Decided, as a compile-time choice. See [security.md](security.md#downgrades). |
+| Rollback protection with a device counter | Done | A compile-time choice. The platform provides the counter. See [security.md](security.md#downgrades). |
 | Requiring a higher counter than the current image | Planned | Decided, for devices that cannot store a counter. It is weaker, as a revert can be forged. |
 | A counter with a limited number of updates | Planned | Refuse an image before the swap if the counter could not be raised for it. |
 | Locking the counter before the image starts | Planned | From what the platform provides. |
@@ -345,7 +345,7 @@ accepts an image that relied on it. MCUboot has the same behavior.
 | `0x26` | LMS signature (proposed) | ignored |
 | `0x30` to `0x34` | encrypted key | ignored |
 | `0x40` | dependency | refused |
-| `0x50` | security counter | compared, if the build has that level of rollback protection |
+| `0x50` | security counter | used if the build has rollback protection |
 | `0x60` | boot record | ignored |
 | `0x70` to `0x73` | about the decompressed image | ignored |
 | `0x74`, `0x75` | vendor and class | ignored |

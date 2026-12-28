@@ -13,8 +13,14 @@ use suitboot::layout::Slot;
 
 use crate::config::Config;
 use crate::image::Image;
-use crate::trace::{Limits, Operation, ReadLimits, Trace, Traced};
-use crate::trust::Start;
+use crate::implementation::Implementation;
+#[cfg(not(feature = "rollback-counter"))]
+use crate::record::record;
+#[cfg(feature = "rollback-counter")]
+use crate::record::record_with_counter;
+use crate::record::{Calls, Fault};
+use crate::trace::{Counter, Limits, Operation, ReadLimits, Trace, Traced};
+use crate::trust::{Start, TrustAnchor};
 
 /// The devices of a configuration, on one board.
 ///
@@ -26,6 +32,7 @@ pub struct Machine {
     config: Config,
     board: Board,
     devices: Vec<Traced>,
+    counter: Counter,
     trace: Trace,
     limits: ReadLimits,
 }
@@ -51,6 +58,7 @@ impl Machine {
             .collect();
         Machine {
             config: config.clone(),
+            counter: Counter::new(&board, &trace),
             board,
             devices,
             trace,
@@ -127,6 +135,52 @@ impl Machine {
             .iter_mut()
             .map(|flash| flash as &mut dyn Flash)
             .collect()
+    }
+
+    /// The security counter of the device. It is 0 at first. Only one level of rollback
+    /// protection uses it.
+    pub fn counter(&self) -> &Counter {
+        &self.counter
+    }
+
+    /// Run the bootloader, with the security counter if it uses that.
+    pub fn boot(
+        &mut self,
+        code: &dyn Implementation,
+        accepted: &[TrustAnchor],
+        buffer: &mut [u8],
+    ) -> Result<Start, Error> {
+        let slots = *self.config.slots();
+        #[cfg(not(feature = "rollback-counter"))]
+        return code.boot(&mut self.devices(), &slots, accepted, buffer);
+        #[cfg(feature = "rollback-counter")]
+        {
+            let mut counter = self.counter.clone();
+            code.boot_with_counter(&mut self.devices(), &slots, accepted, &mut counter, buffer)
+        }
+    }
+
+    /// The same, and give the calls that it made. One of them can fail, but not one to
+    /// the security counter.
+    pub fn record_boot(
+        &mut self,
+        code: &dyn Implementation,
+        accepted: &[TrustAnchor],
+        buffer: &mut [u8],
+        fault: Fault,
+    ) -> (Result<Start, Error>, Calls) {
+        let slots = *self.config.slots();
+        #[cfg(not(feature = "rollback-counter"))]
+        return record(self.devices(), fault, |devices| {
+            code.boot(devices, &slots, accepted, buffer)
+        });
+        #[cfg(feature = "rollback-counter")]
+        {
+            let mut counter = self.counter.clone();
+            record_with_counter(self.devices(), &mut counter, fault, |devices, counter| {
+                code.boot_with_counter(devices, &slots, accepted, counter, buffer)
+            })
+        }
     }
 
     /// Put an image in a slot, starting at `page`, as a programmer would.

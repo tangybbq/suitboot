@@ -7,13 +7,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use simflash::{Board, SimFlash};
+use simflash::{Board, SimCounter, SimFlash};
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
 use crate::config::Slots;
 
-/// An operation that changes flash.
+/// An operation that changes flash, or raises the security counter.
 #[derive(Clone, Debug)]
 pub(crate) struct Operation {
     device: usize,
@@ -316,6 +316,62 @@ impl Flash for Traced {
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Error> {
         let range = offset..offset.wrapping_add(len);
         self.record(true, range, |flash| flash.erase(offset, len))
+    }
+}
+
+/// The security counter of a simulated system, with the same record. Clones refer to the
+/// same counter.
+#[derive(Clone, Debug)]
+pub struct Counter {
+    counter: SimCounter,
+    board: Board,
+    trace: Trace,
+}
+
+impl Counter {
+    /// What an operation has in place of the device.
+    const DEVICE: usize = usize::MAX;
+
+    pub(crate) fn new(board: &Board, trace: &Trace) -> Self {
+        Counter {
+            counter: SimCounter::new(board),
+            board: board.clone(),
+            trace: trace.clone(),
+        }
+    }
+
+    /// The counter itself, to prepare it, and to look at it.
+    pub fn sim(&self) -> &SimCounter {
+        &self.counter
+    }
+
+    /// Raise it, and record that if it really was an operation.
+    pub fn record_raise(&self, value: u64) -> Result<(), Error> {
+        let before = self.board.points();
+        let result = self.counter.raise(value);
+        if self.board.points() != before {
+            self.trace.0.borrow_mut().push(Operation {
+                device: Self::DEVICE,
+                erase: false,
+                range: 0..0,
+            });
+        }
+        result
+    }
+}
+
+#[cfg(feature = "rollback-counter")]
+impl suitboot::counter::SecurityCounter for Counter {
+    fn read(&mut self) -> Result<u64, Error> {
+        self.counter.read()
+    }
+
+    fn raise(&mut self, value: u64) -> Result<(), Error> {
+        self.record_raise(value)
+    }
+
+    fn highest(&self) -> u64 {
+        self.counter.highest()
     }
 }
 

@@ -120,15 +120,20 @@ enum sb_error sim_run_commands(struct sb_flash *devices,
 			     buffer);
 	if (error == SB_OK) {
 		sb_swap_image(&swap, &image);
+		/* Without a front end, the device counter would refuse this. */
+		const struct sb_limits limits = { 0, UINT64_MAX };
+		struct sb_rollback_check check;
+		sb_rollback_check_init_resume(&check, NULL, &limits);
 		struct sb_pending_swap pending;
 		sb_pending_swap_init_resume(&pending, &upgrade, &swap,
-					    SB_MARK_STARTED);
+					    SB_MARK_STARTED, &check);
 		sb_executor_init_for_install(&executor, content, &image,
 					     &pending);
 		error = run_all(&executor, devices, buffer, commands, count,
 				result);
 		sb_executor_deinit(&executor);
 		sb_pending_swap_deinit(&pending);
+		sb_rollback_check_deinit(&check);
 		sb_swap_deinit(&swap);
 	}
 	sb_table_deinit(&table);
@@ -233,8 +238,9 @@ enum sb_error sim_counter(const struct sb_flash *devices,
 enum sb_error sim_check_without_numbers(void)
 {
 	struct sb_old_counter old = { 0 };
+	const struct sb_limits limits = { 0, UINT64_MAX };
 	struct sb_rollback_check check;
-	sb_rollback_check_init(&check, NULL, &old);
+	sb_rollback_check_init_new(&check, NULL, &limits, &old);
 	enum sb_error error = sb_rollback_check_run(&check, NULL, NULL);
 	sb_rollback_check_deinit(&check);
 	return error;

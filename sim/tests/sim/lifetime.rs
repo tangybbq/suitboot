@@ -258,9 +258,12 @@ impl Lifetime {
         let slots = self.config.slots();
         let points = machine.board().points();
         let buffer = &mut vec![0; self.buffer];
-        let result = self
-            .code
-            .boot(&mut machine.devices(), slots, &self.anchors, buffer);
+        #[cfg(feature = "rollback-counter")]
+        let was_over = {
+            self.look_for_confirmation(machine, record);
+            record.all(|state| state == State::Idle || state.is_over())
+        };
+        let result = machine.boot(self.code, &self.anchors, buffer);
         let has_new = self.has(machine, &record.new);
         let stable = machine.check_stable_in(slots.primary(), 0..slots.primary().size());
         // This is the only reason to give up a request here. The application then
@@ -274,16 +277,65 @@ impl Lifetime {
         if result == Err(Error::PowerLoss) {
             let installed = stable.is_ok() && has_new;
             record.update(|state| state.after_lost_boot(installed));
+            #[cfg(feature = "rollback-counter")]
+            self.check_needed(machine, record);
             return Err(Error::PowerLoss);
         }
-        machine.check_start(&result?, &self.images).unwrap();
+        let start = result?;
+        assert_eq!(start.counter_error(), None);
+        machine.check_start(&start, &self.images).unwrap();
         stable.unwrap();
         let has_old = self.has(machine, &record.old);
         record.boot(has_old, has_new, machine.board().points() != points);
+        #[cfg(feature = "rollback-counter")]
+        {
+            self.check_needed(machine, record);
+            let running = self.counter(if has_new { &record.new } else { &record.old });
+            let value = machine.counter().sim().inspect();
+            assert!(value <= running, "{value} is above the image that runs");
+            if was_over {
+                assert_eq!(value, running, "the counter was not raised");
+            }
+        }
         if record.all(State::is_over) {
             record.end(machine);
         }
         Ok(())
+    }
+
+    /// The security counter of an image.
+    #[cfg(feature = "rollback-counter")]
+    fn counter(&self, image: &Image) -> u64 {
+        let is_it = |other: &Image| other.data() == image.data();
+        let index = self.images.iter().position(is_it).unwrap();
+        self.anchors[index].counter.unwrap()
+    }
+
+    /// After a loss while confirming, look at the marks to find out whether that counts. If
+    /// they are stable, the new image has to stay, even if a later loss damages them.
+    #[cfg(feature = "rollback-counter")]
+    fn look_for_confirmation(&self, machine: &Machine, record: &mut Record) {
+        let has_new = self.has(machine, &record.new);
+        if has_new && record.states.contains(&State::Confirmed) && is_surely_over(machine) {
+            record.states = vec![State::Confirmed];
+        }
+    }
+
+    /// Check that the counter of the device still allows every image that may have to run,
+    /// even while a loss leaves it open which one that is.
+    #[cfg(feature = "rollback-counter")]
+    fn check_needed(&self, machine: &Machine, record: &mut Record) {
+        self.look_for_confirmation(machine, record);
+        let value = machine.counter().sim().inspect();
+        let needed = if record.all(|state| state == State::Confirmed) {
+            &record.new
+        } else {
+            // It runs now, or a revert may still need it.
+            &record.old
+        };
+        let needed = self.counter(needed);
+        let states = &record.states;
+        assert!(value <= needed, "{value} is above {needed}: {states:?}");
     }
 
     /// Do what the image that is running would do next. The result is whether
@@ -301,6 +353,11 @@ impl Lifetime {
                 self.check_finished(machine, record);
                 let next = record.step + 1;
                 *record = Record::new(next, self.running(next).clone());
+                // The counter is only raised by the next boot, so wait for that.
+                #[cfg(feature = "rollback-counter")]
+                if machine.counter().sim().inspect() != self.counter(&record.old) {
+                    return Ok(true);
+                }
                 continue;
             }
             if record.states.contains(&State::Testing) {
@@ -324,6 +381,8 @@ impl Lifetime {
             .confirm(&mut machine.devices(), slots, &mut vec![0; self.buffer]);
         if result == Err(Error::PowerLoss) {
             record.update(State::after_lost_confirm);
+            #[cfg(feature = "rollback-counter")]
+            self.look_for_confirmation(machine, record);
             return result;
         }
         result?;
@@ -434,25 +493,23 @@ pub fn download(machine: &mut Machine, trailer: u32, image: &Image) -> Result<()
     Ok(())
 }
 
-/// Check that a power loss never leaves marks that need a table without a valid
-/// one, or makes a good old image look bad. The bootloader gives up the upgrade, or
-/// replaces the image, which would hide it.
-pub fn check_marks(machine: &mut Machine, buffer: usize) {
-    const REQUESTED: u8 = 1;
-    const STARTED: u8 = 2;
-    const TESTING: u8 = 3;
-    const CONFIRMED: u8 = 4;
-    const REVERT: u8 = 5;
-    const FINISHED: u8 = 6;
-    const REPLACING: u8 = 7;
-    const CLOSED: u8 = 8;
-    let config = machine.config().clone();
+const REQUESTED: u8 = 1;
+const STARTED: u8 = 2;
+const TESTING: u8 = 3;
+const CONFIRMED: u8 = 4;
+const REVERT: u8 = 5;
+const FINISHED: u8 = 6;
+const REPLACING: u8 = 7;
+const CLOSED: u8 = 8;
+
+/// The marks that read as valid, and whether each of them is stable.
+fn find_marks(machine: &Machine) -> Vec<(u8, bool)> {
+    let config = machine.config();
     let slot = config.slots().upgrade();
     let page_size = config.page_size();
     let write_size = config.devices()[slot.device()].write_size();
-    let sectored = config.is_sectored();
     // Where each mark can be, in units from the end of the slot.
-    let (unit, places) = if sectored {
+    let (unit, places) = if config.is_sectored() {
         let places = (REQUESTED..=REPLACING).flat_map(|mark| {
             let after = 2 * u32::from(REPLACING - mark);
             [(mark, after + 2), (mark, after + 1)]
@@ -463,6 +520,12 @@ pub fn check_marks(machine: &mut Machine, buffer: usize) {
         let b = [REQUESTED, REVERT, FINISHED, REPLACING].map(|mark| (mark, 1));
         (page_size, [&a[..], &b].concat())
     };
+    let mut places: Vec<_> = (places.into_iter())
+        .map(|(mark, before_end)| (mark, slot.size() - before_end * unit))
+        .collect();
+    if config.is_sectored() {
+        places.push((CLOSED, 0));
+    }
     let is_valid = |mark, offset| {
         // One with bad ECC is not valid.
         machine.inspect(slot, offset, unit).is_ok_and(|data| {
@@ -472,20 +535,41 @@ pub fn check_marks(machine: &mut Machine, buffer: usize) {
             data[0] == mark && hasher.finish() == data[8..16]
         })
     };
-    let found: Vec<u8> = places
+    places
         .into_iter()
-        .filter(|&(mark, before_end)| is_valid(mark, slot.size() - before_end * unit))
-        .map(|(mark, _)| mark)
-        .collect();
+        .filter(|&(mark, offset)| is_valid(mark, offset))
+        .map(|(mark, offset)| {
+            let is_stable = machine.check_stable_in(slot, offset..offset + unit).is_ok();
+            (mark, is_stable)
+        })
+        .collect()
+}
+
+/// Whether marks that cannot read differently later say that the upgrade is over.
+#[cfg(feature = "rollback-counter")]
+fn is_surely_over(machine: &Machine) -> bool {
+    let found = find_marks(machine);
+    let has_revert = found.iter().any(|&(mark, _)| mark == REVERT);
+    found.into_iter().any(|(mark, is_stable)| {
+        is_stable && (matches!(mark, FINISHED | CLOSED) || (mark == CONFIRMED && !has_revert))
+    })
+}
+
+/// Check that a power loss never leaves marks that need a table without a valid
+/// one, or makes a good old image look bad. The bootloader gives up the upgrade, or
+/// replaces the image, which would hide it.
+pub fn check_marks(machine: &mut Machine, buffer: usize) {
+    let found: Vec<u8> = (find_marks(machine).into_iter().map(|(mark, _)| mark)).collect();
     let has = |mark| found.contains(&mark);
     // The old image is always good here, so it is never just replaced.
     assert!(!has(REPLACING), "marks {found:?}");
-    if has(FINISHED) || (sectored && is_valid(CLOSED, 0)) || (has(CONFIRMED) && !has(REVERT)) {
+    if has(FINISHED) || has(CLOSED) || (has(CONFIRMED) && !has(REVERT)) {
         return;
     }
     if has(STARTED) || has(TESTING) || has(REVERT) {
         let buffer = &mut vec![0; buffer];
-        let table = RustCode.check_table(&mut machine.devices(), config.slots(), buffer);
+        let slots = *machine.config().slots();
+        let table = RustCode.check_table(&mut machine.devices(), &slots, buffer);
         assert!(table.is_ok(), "marks {found:?} without a table");
     }
 }

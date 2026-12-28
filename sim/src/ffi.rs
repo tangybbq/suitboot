@@ -19,6 +19,8 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
 
+#[cfg(feature = "rollback-counter")]
+use suitboot::counter::SecurityCounter;
 use suitboot::flash::{Error, Flash};
 use suitboot::hash::{PAGE_HASH_SIZE, PageHash};
 use suitboot::layout::Slot;
@@ -194,6 +196,15 @@ mod c {
         pub offset: u32,
     }
 
+    #[cfg(feature = "rollback-counter")]
+    #[repr(C)]
+    pub struct sb_security_counter {
+        pub context: *mut c_void,
+        pub read: unsafe extern "C" fn(*mut c_void, *mut u64) -> sb_error,
+        pub raise: unsafe extern "C" fn(*mut c_void, u64) -> sb_error,
+        pub highest: unsafe extern "C" fn(*mut c_void) -> u64,
+    }
+
     #[repr(C)]
     pub struct sb_buffer {
         pub data: *mut u8,
@@ -320,6 +331,18 @@ mod c {
             direction: sb_direction,
             buffer: *mut sb_buffer,
         ) -> sb_error;
+        #[cfg(feature = "rollback-counter")]
+        pub fn sb_boot_with_counter(
+            devices: *mut sb_flash,
+            layout: *const sb_layout,
+            anchors: *const sb_trust_anchor,
+            count: usize,
+            counter: *mut sb_security_counter,
+            buffer: *mut sb_buffer,
+            start: *mut sb_start,
+            counter_error: *mut sb_error,
+        ) -> sb_error;
+        #[cfg(not(feature = "rollback-counter"))]
         pub fn sb_boot(
             devices: *mut sb_flash,
             layout: *const sb_layout,
@@ -654,6 +677,118 @@ unsafe extern "C" fn erase(context: *mut c_void, offset: u32, len: u32) -> c::sb
     result_to_c(unsafe { with_context(context, call) })
 }
 
+/// What the context pointer of a `struct sb_security_counter` refers to.
+#[cfg(feature = "rollback-counter")]
+struct CounterContext<'a> {
+    counter: &'a mut dyn SecurityCounter,
+    /// The first mistake that C made in calling it.
+    fault: Option<&'static str>,
+}
+
+/// Use the context that C passed to a callback of the counter.
+///
+/// # Safety
+///
+/// `context` must be the one from the `struct sb_security_counter` that the callback
+/// belongs to, and [`with_counter`] must not have returned yet.
+#[cfg(feature = "rollback-counter")]
+unsafe fn with_counter_context<R>(
+    context: *mut c_void,
+    call: impl FnOnce(&mut CounterContext<'_>) -> R,
+) -> R {
+    if context.is_null() {
+        // There is nowhere to record this, and it cannot panic.
+        eprintln!("sim: C passed a null context to a callback of the counter");
+        std::process::abort();
+    }
+    // SAFETY: as in `with_context`.
+    call(unsafe { &mut *context.cast::<CounterContext<'_>>() })
+}
+
+// SAFETY, for the callbacks of the counter: C passes their context, and somewhere for the
+// value.
+
+#[cfg(feature = "rollback-counter")]
+unsafe extern "C" fn read_counter(context: *mut c_void, value: *mut u64) -> c::sb_error {
+    let call = |context: &mut CounterContext<'_>| {
+        if value.is_null() {
+            context.fault.get_or_insert("C read the counter to nowhere");
+            return Err(Error::Device);
+        }
+        let found = context.counter.read()?;
+        unsafe { value.write(found) };
+        Ok(())
+    };
+    result_to_c(unsafe { with_counter_context(context, call) })
+}
+
+#[cfg(feature = "rollback-counter")]
+unsafe extern "C" fn raise_counter(context: *mut c_void, value: u64) -> c::sb_error {
+    let call = |context: &mut CounterContext<'_>| {
+        if psa::has_failed_in_call() {
+            (context.fault).get_or_insert("C raised the counter after PSA failed");
+            return Err(Error::Device);
+        }
+        context.counter.raise(value)
+    };
+    result_to_c(unsafe { with_counter_context(context, call) })
+}
+
+#[cfg(feature = "rollback-counter")]
+unsafe extern "C" fn highest_counter(context: *mut c_void) -> u64 {
+    unsafe { with_counter_context(context, |context| context.counter.highest()) }
+}
+
+/// Give `call` the counter as C sees it. It is only valid until that returns.
+///
+/// # Panics
+///
+/// If C made a mistake in calling it, once `call` has returned.
+#[cfg(feature = "rollback-counter")]
+fn with_counter<R>(
+    counter: &mut dyn SecurityCounter,
+    call: impl FnOnce(*mut c::sb_security_counter) -> R,
+) -> R {
+    let mut context = CounterContext {
+        counter,
+        fault: None,
+    };
+    let mut value = c::sb_security_counter {
+        context: ptr::from_mut(&mut context).cast(),
+        read: read_counter,
+        raise: raise_counter,
+        highest: highest_counter,
+    };
+    let result = call(&mut value);
+    if let Some(fault) = context.fault {
+        panic!("{fault}");
+    }
+    result
+}
+
+/// Convert what C gave to start.
+fn start_from_c(
+    value: c::sb_error,
+    start: &c::sb_start,
+    counter_error: c::sb_error,
+) -> Result<Start, Error> {
+    // SAFETY: C always sets it.
+    let start = unsafe {
+        Start {
+            device: c::sb_start_device(start),
+            offset: c::sb_start_offset(start),
+            counter_error: result_from_c(counter_error).err(),
+        }
+    };
+    let result = result_from_c(value);
+    if result.is_err() {
+        // There is nothing here that could be started by mistake.
+        assert_eq!((start.device, start.offset), (usize::MAX, u32::MAX));
+        assert_eq!(start.counter_error, None);
+    }
+    result.map(|()| start)
+}
+
 /// Give `call` the devices as C sees them, as an array and its length. They
 /// are only valid until it returns.
 ///
@@ -941,6 +1076,7 @@ impl Implementation for CCode {
         result_from_c(value)
     }
 
+    #[cfg(not(feature = "rollback-counter"))]
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],
@@ -961,19 +1097,38 @@ impl Implementation for CCode {
                 &mut start,
             )
         })?;
-        // SAFETY: C always sets it.
-        let start = unsafe {
-            Start {
-                device: c::sb_start_device(&start),
-                offset: c::sb_start_offset(&start),
-            }
-        };
-        let result = result_from_c(value);
-        if result.is_err() {
-            // There is nothing here that could be started by mistake.
-            assert_eq!((start.device, start.offset), (usize::MAX, u32::MAX));
-        }
-        result.map(|()| start)
+        start_from_c(value, &start, OK)
+    }
+
+    #[cfg(feature = "rollback-counter")]
+    fn boot_with_counter(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        accepted: &[TrustAnchor],
+        counter: &mut dyn SecurityCounter,
+        buffer: &mut [u8],
+    ) -> Result<Start, Error> {
+        let anchors: Vec<_> = accepted.iter().map(TrustAnchor::to_c).collect();
+        let mut start = c::sb_start::default();
+        // C has to set this, whatever happens.
+        let mut counter_error = error_to_c(Error::Crypto);
+        let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| {
+            // SAFETY: as for `boot`, and the counter is valid during the call.
+            with_counter(counter, |counter| unsafe {
+                c::sb_boot_with_counter(
+                    array,
+                    layout,
+                    anchors.as_ptr(),
+                    anchors.len(),
+                    counter,
+                    buffer,
+                    &mut start,
+                    &mut counter_error,
+                )
+            })
+        })?;
+        start_from_c(value, &start, counter_error)
     }
 
     fn request(
@@ -1197,6 +1352,8 @@ mod tests {
         add_type!(c::sb_hasher);
         add_type!(c::sb_buffer, data, len, used, piece);
         add_type!(c::sb_start, device, offset);
+        #[cfg(feature = "rollback-counter")]
+        add_type!(c::sb_security_counter, context, read, raise, highest);
         internals::add_types(&mut list);
         #[cfg(any(
             feature = "front-end-test",

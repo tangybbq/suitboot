@@ -3,9 +3,10 @@
 //! An implementation that keeps a record of what it does, to compare it with the other.
 
 use std::cell::RefCell;
+use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use sim::{Implementation, RustCode, Slots, Start, Stats, Trailers, TrustAnchor, record};
+use sim::{Calls, Implementation, RustCode, Slots, Start, Stats, Trailers, TrustAnchor, record};
 use suitboot::flash::{Error, Flash};
 use suitboot::swap::Direction;
 use suitboot::table::Sizes;
@@ -50,18 +51,22 @@ impl Watched {
         run: impl FnOnce(&mut [&mut dyn Flash]) -> Result<R, Error>,
     ) -> Result<R, Error>
     where
-        Result<R, Error>: std::fmt::Debug,
+        Result<R, Error>: Debug,
     {
         let devices = devices.iter_mut().map(|flash| &mut **flash as _).collect();
         let (result, calls) = record(devices, None, run);
+        self.note(what, &result, &calls);
+        result
+    }
+
+    fn note(&self, what: &'static str, result: &impl Debug, calls: &Calls) {
         let mut hasher = DefaultHasher::new();
-        for (call, result) in &calls {
+        for (call, result) in calls {
             call.hash(&mut hasher);
             result.err().map(|error| error as u8).hash(&mut hasher);
         }
         format!("{result:?}").hash(&mut hasher);
         self.log.borrow_mut().push((what, hasher.finish()));
-        result
     }
 
     /// Check that the other one did the same.
@@ -117,6 +122,26 @@ impl Implementation for Watched {
         self.code.swap(devices, slots, direction, buffer)
     }
 
+    #[cfg(feature = "rollback-counter")]
+    fn boot_with_counter(
+        &self,
+        devices: &mut [&mut dyn Flash],
+        slots: &Slots,
+        accepted: &[TrustAnchor],
+        counter: &mut dyn suitboot::counter::SecurityCounter,
+        buffer: &mut [u8],
+    ) -> Result<Start, Error> {
+        let devices = devices.iter_mut().map(|flash| &mut **flash as _).collect();
+        let (result, calls) =
+            sim::record_with_counter(devices, counter, None, |devices, counter| {
+                self.code
+                    .boot_with_counter(devices, slots, accepted, counter, buffer)
+            });
+        self.note("boot", &result, &calls);
+        result
+    }
+
+    #[cfg(not(feature = "rollback-counter"))]
     fn boot(
         &self,
         devices: &mut [&mut dyn Flash],

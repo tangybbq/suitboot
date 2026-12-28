@@ -2,12 +2,12 @@
 
 //! What is installed, and what is refused.
 
-use sim::{Call, Calls, Config, Machine, RustCode, internals, record};
+use sim::{Call, Calls, Config, Machine, RustCode, internals};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
+use crate::setup::{Counter, Setup, configs, listed};
 use crate::system::Code;
-use crate::{Counter, Setup, configs, listed};
 
 upgrade_on_both! {
     a_refusal_is_like_that_of_a_bad_signature,
@@ -57,9 +57,9 @@ fn a_check_without_numbers_is_refused_in_c() {
 fn changes(setup: &Setup, machine: &mut Machine) -> (Result<u32, Error>, Calls) {
     let mut found = None;
     let result = machine.run(None, |machine| {
-        found = Some(record(machine.devices(), None, |devices| {
-            setup.system.boot_on(setup.system.code, devices)
-        }));
+        let (system, buffer) = (&setup.system, &mut setup.system.buffer());
+        let (start, calls) = machine.record_boot(system.code, &system.anchors, buffer, None);
+        found = Some((start.map(|start| system.offset(&start)), calls));
         Ok(())
     });
     assert_eq!(result, Ok(Ok(())));

@@ -24,14 +24,16 @@ use crate::upgrade::Upgrade;
 
 /// Where to start an image that was authenticated in this boot.
 ///
-/// Only [`boot`](crate::boot::boot) gives one, so a bootloader that starts
-/// nothing else never starts an image that was not authenticated. It no longer
-/// means anything once the primary slot has changed.
+/// Only the entry point in [`boot`](crate::boot) gives one, so a bootloader that
+/// starts nothing else never starts an image that was not authenticated. It no
+/// longer means anything once the primary slot has changed.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "this is the only way to find out what to start"]
 pub struct Start {
     device: usize,
     offset: u32,
+    #[cfg(feature = "rollback-counter")]
+    counter_error: Option<Error>,
 }
 
 impl Start {
@@ -45,14 +47,32 @@ impl Start {
     pub fn offset(&self) -> u32 {
         self.offset
     }
+
+    /// Why the security counter of the device could not be raised to that of this image, if
+    /// it should have been. Until that works, older images are still allowed.
+    ///
+    /// This is [`Error::Device`] if the counter of the image is above
+    /// [`highest`](crate::counter::SecurityCounter::highest). It is not raised at all then,
+    /// and never can be for this image.
+    #[cfg(feature = "rollback-counter")]
+    pub fn counter_error(&self) -> Option<Error> {
+        self.counter_error
+    }
+
+    #[cfg(feature = "rollback-counter")]
+    pub(crate) fn with_counter_error(self, error: Error) -> Self {
+        Start {
+            counter_error: Some(error),
+            ..self
+        }
+    }
 }
 
 /// How to begin a swap.
 #[derive(Debug)]
 pub(crate) enum Begin<'a> {
     /// Make the table, from two images that have not changed, and have these sizes.
-    /// The check says whether the new one may replace the old one.
-    Prepare(&'a Layout, Sizes, Check<'a>),
+    Prepare(&'a Layout, Sizes),
     /// Only copy the new image, which has this size in bytes. There is no old one to
     /// keep.
     Replace(u32),
@@ -66,11 +86,17 @@ pub(crate) enum Begin<'a> {
 pub(crate) struct PendingSwap<'a> {
     upgrade: &'a Upgrade,
     begin: Begin<'a>,
+    check: Check<'a>,
 }
 
 impl<'a> PendingSwap<'a> {
-    pub(crate) fn new(upgrade: &'a Upgrade, begin: Begin<'a>) -> Self {
-        PendingSwap { upgrade, begin }
+    /// The check says whether the image may be put in the primary slot.
+    pub(crate) fn new(upgrade: &'a Upgrade, begin: Begin<'a>, check: Check<'a>) -> Self {
+        PendingSwap {
+            upgrade,
+            begin,
+            check,
+        }
     }
 }
 
@@ -262,11 +288,11 @@ impl<'a> Executor<'a> {
             return Err(Error::CommandRefused);
         };
         let pending = self.pending.take().ok_or(Error::CommandRefused)?;
+        pending.check.run(devices, &image)?;
         let upgrade = pending.upgrade;
         // Before anything is written, find whatever could stop the swap later.
         match pending.begin {
-            Begin::Prepare(layout, sizes, check) => {
-                check.run(devices, &image)?;
+            Begin::Prepare(layout, sizes) => {
                 let pages = image.pages();
                 let left = Preparation::find(devices, layout, pages, upgrade, &sizes, buffer)?;
                 self.forget_matches();
@@ -329,6 +355,8 @@ impl<'a> Executor<'a> {
         Ok(Start {
             device: slot.device(),
             offset: slot.offset() + content.start,
+            #[cfg(feature = "rollback-counter")]
+            counter_error: None,
         })
     }
 }

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::front_end::{FrontEnd, TrustAnchor};
-use crate::rollback::OldCounter;
+use crate::rollback::{Limits, OldCounter};
 
 type Counter = Result<u64, Error>;
 
@@ -61,8 +61,8 @@ impl Setup {
             let upgrade = Upgrade::open(devices, layout, buffer).unwrap();
             let pages = Pages::from_layout(layout).unwrap();
             let image = ImageView::requested(&pages);
-            let check = Check::new(&front_end, old);
-            let pending = PendingSwap::new(&upgrade, Begin::Prepare(layout, SIZES, check));
+            let check = Check::for_new(&front_end, &Limits::ANY, old);
+            let pending = PendingSwap::new(&upgrade, Begin::Prepare(layout, SIZES), check);
             let mut executor = Executor::for_install(CONTENT, image, pending);
             let result = run(&mut executor, devices, commands, buffer);
             (result, executor.has_swapped())
@@ -98,7 +98,8 @@ fn preparing_needs_a_match_on_the_source() {
 }
 
 /// Equal and lower ones are refused before anything is written, but only with the
-/// comparison.
+/// comparison. The counter of the device is 0 here, which allows all of them. It still has
+/// to be possible to read that of the image.
 #[test]
 fn preparing_can_need_a_higher_counter() {
     let is_compared = cfg!(feature = "rollback-comparison");
@@ -108,7 +109,9 @@ fn preparing_can_need_a_higher_counter() {
         ([Ok(2), Ok(1)], Err(Error::TooOld)),
         ([Ok(0), Err(Error::Device)], Err(Error::Device)),
     ] {
-        let expected = if is_compared { expected } else { Ok(None) };
+        let is_checked =
+            is_compared || (cfg!(feature = "rollback-counter") && counters[1].is_err());
+        let expected = if is_checked { expected } else { Ok(None) };
         let mut setup = Setup::requested();
         let result = setup.prepare(&commands(), counters, None);
         assert_eq!(result, (expected, expected.is_ok()), "{counters:?}");

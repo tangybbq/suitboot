@@ -37,10 +37,8 @@ fn nothing_is_accepted() {
                 if is_requested {
                     code.request(&mut machine.devices(), slots, buffer).unwrap();
                 }
-                let result = machine.run(None, |machine| {
-                    code.boot(&mut machine.devices(), slots, &[], buffer)
-                        .map(|_| ())
-                });
+                let result =
+                    machine.run(None, |machine| machine.boot(code, &[], buffer).map(|_| ()));
                 assert_eq!(result, Ok(Err(Error::NotAuthenticated)), "{config}");
                 assert_eq!(machine.board().points(), 0, "{config}");
             }

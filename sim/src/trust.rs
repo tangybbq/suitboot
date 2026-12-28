@@ -7,7 +7,6 @@
 
 #[cfg(feature = "front-end-test")]
 use suitboot::digest::Digest;
-#[cfg(feature = "front-end-test")]
 use suitboot::flash::Error;
 use suitboot::{boot, front_end};
 
@@ -108,6 +107,7 @@ impl TrustAnchor {
 pub struct Start {
     pub(crate) device: usize,
     pub(crate) offset: u32,
+    pub(crate) counter_error: Option<Error>,
 }
 
 impl Start {
@@ -120,6 +120,12 @@ impl Start {
     pub fn offset(&self) -> u32 {
         self.offset
     }
+
+    /// Why the security counter of the device could not be raised. This is always `None`
+    /// if the bootloader does not use that.
+    pub fn counter_error(&self) -> Option<Error> {
+        self.counter_error
+    }
 }
 
 impl From<boot::Start> for Start {
@@ -127,6 +133,10 @@ impl From<boot::Start> for Start {
         Start {
             device: start.device(),
             offset: start.offset(),
+            #[cfg(feature = "rollback-counter")]
+            counter_error: start.counter_error(),
+            #[cfg(not(feature = "rollback-counter"))]
+            counter_error: None,
         }
     }
 }

@@ -36,7 +36,7 @@ impl Direction {
 /// Start a swap, or resume one in the same direction that was interrupted.
 ///
 /// An install relies on copies that overwrite neither image, which have to be made
-/// before the table is written. [`boot`](crate::boot::boot) does that. A revert
+/// before the table is written. [`boot`](crate::boot) does that. A revert
 /// ends by copying the end of a longer old image again.
 ///
 /// If a swap had already completed, this only repeats the last copy, which may

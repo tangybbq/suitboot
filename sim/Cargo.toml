@@ -21,6 +21,8 @@ front-end-suit = ["suitboot/front-end-suit", "suitboot/sig-ecdsa-p256", "dep:p25
 # tests with whole upgrades of other targets are for no protection, so they are empty
 # with this.
 rollback-comparison = ["suitboot/rollback-comparison"]
+# The same goes for this one, and `rollback_counter`.
+rollback-counter = ["suitboot/rollback-counter"]
 
 [dependencies]
 # Only the tests use this, to sign images. A dev-dependency cannot be optional,
@@ -49,6 +51,10 @@ required-features = ["front-end-test"]
 [[test]]
 name = "rollback_comparison"
 required-features = ["front-end-test", "rollback-comparison"]
+
+[[test]]
+name = "rollback_counter"
+required-features = ["front-end-test", "rollback-counter"]
 
 [[test]]
 name = "suit"

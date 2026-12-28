@@ -24,23 +24,18 @@ enum sb_error sb_old_counter_read(struct sb_old_counter *counter,
 				    &counter->value);
 }
 
-void sb_rollback_check_init(struct sb_rollback_check *check,
-			    const struct sb_front_end *front_end,
-			    const struct sb_old_counter *old)
-{
-	check->front_end = front_end;
-	check->old = *old;
-}
-
-void sb_rollback_check_deinit(struct sb_rollback_check *check)
-{
-	check->front_end = NULL;
-}
-
 enum sb_error sb_rollback_check_run(const struct sb_rollback_check *check,
 				    const struct sb_flash *devices,
 				    const struct sb_image_view *matched)
 {
+	/*
+	 * There is nothing to compare the image with if it replaces one that
+	 * cannot be started, if the swap has already started, or if it puts the
+	 * old image back.
+	 */
+	if (check->kind != SB_CHECK_NEW) {
+		return SB_OK;
+	}
 	/* In Rust, there is no check without one. */
 	if (check->front_end == NULL) {
 		return SB_ERROR_COMMAND_REFUSED;

@@ -132,9 +132,14 @@ const FRONT_ENDS: [(&str, &str, bool); 3] = [
     ("FRONT_END_SUIT", "suit", true),
 ];
 
-/// The levels of rollback protection: the feature, and the file in `c/src/rollback`.
-/// Without any of them, it is `none`.
-const ROLLBACK: [(&str, &str); 1] = [("ROLLBACK_COMPARISON", "comparison")];
+/// The levels of rollback protection: the feature, and the files in `c/src/rollback`.
+const ROLLBACK: [(&str, &[&str]); 2] = [
+    ("ROLLBACK_COMPARISON", &["comparison", "without_counter"]),
+    ("ROLLBACK_COUNTER", &["counter"]),
+];
+
+/// The files without any of them.
+const NO_ROLLBACK: &[&str] = &["none", "without_counter"];
 
 /// The C is built with the same image format and level of rollback protection as the
 /// Rust.
@@ -171,12 +176,20 @@ fn build_suitboot(psa: &Path) {
     let mut levels = ROLLBACK
         .into_iter()
         .filter(|(feature, _)| has_feature(feature));
-    let level = levels.next().map_or("none", |(_, level)| level);
+    let level = levels.next();
     assert!(
         levels.next().is_none(),
         "more than one level of rollback protection is selected"
     );
-    files.push(format!("../c/src/rollback/{level}.c").into());
+    if let Some((feature, _)) = level {
+        build.define(&format!("SIM_{feature}"), "1");
+    }
+    let level = level.map_or(NO_ROLLBACK, |(_, files)| files);
+    files.extend(
+        level
+            .iter()
+            .map(|name| format!("../c/src/rollback/{name}.c").into()),
+    );
     // This is for the front end for SUIT. It needs no keys, so every build can test
     // it.
     files.extend(

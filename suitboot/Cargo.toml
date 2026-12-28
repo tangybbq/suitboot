@@ -32,10 +32,13 @@ front-end-suit = ["digest-sha256"]
 # The algorithms that an image can be signed with. A trust anchor is a key for
 # one of them.
 sig-ecdsa-p256 = ["digest-sha256", "dep:p256"]
-# The level of rollback protection. Without this, any image that is authenticated can
-# be installed. With it, a new image has to have a higher security counter than the
-# current one.
+# The level of rollback protection, which only one of can be selected. Without any, any
+# image that is authenticated can be installed. With this one, a new image has to have a
+# higher security counter than the current one.
 rollback-comparison = []
+# With this one, no image can have a lower counter than the one that the device keeps.
+# The entry point is then `boot_with_counter`, instead of `boot`.
+rollback-counter = []
 
 [dependencies]
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"], optional = true }

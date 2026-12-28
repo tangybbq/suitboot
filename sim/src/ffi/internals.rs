@@ -241,6 +241,7 @@ pub fn run_commands(
     let start = Start {
         device: run.start.device,
         offset: run.start.offset,
+        counter_error: None,
     };
     Run {
         result: result.map(|()| run.started.then_some(start)),

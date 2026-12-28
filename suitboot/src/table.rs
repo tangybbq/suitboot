@@ -227,7 +227,7 @@ impl Table {
 /// look erased. That it does look erased is not proof, as the erase may have
 /// been interrupted, so it is still up to the caller.
 ///
-/// [`boot`](crate::boot::boot) does not use this. It can also go on with a table
+/// [`boot`](crate::boot) does not use this. It can also go on with a table
 /// that it had started to write.
 pub fn write(
     devices: &mut [&mut dyn Flash],

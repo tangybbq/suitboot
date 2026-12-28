@@ -95,7 +95,7 @@ pub fn request(
 ///
 /// If there is nothing to confirm, this succeeds and changes nothing, so an
 /// application can call it on every boot. It has to be called in the same boot
-/// as [`boot`](crate::boot::boot), after that has succeeded.
+/// as [`boot`](crate::boot), after that has succeeded.
 pub fn confirm(
     devices: &mut [&mut dyn Flash],
     layout: &Layout,

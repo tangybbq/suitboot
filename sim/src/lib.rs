@@ -30,7 +30,10 @@ pub use image::{FEW, Image, random_pages};
 pub use implementation::{Implementation, RustCode, Trailer, Trailers};
 pub use machine::Machine;
 pub use past::Past;
+#[cfg(feature = "rollback-counter")]
+pub use record::record_with_counter;
 pub use record::{Call, Calls, Fault, record};
 pub use rng::Rng;
 pub use search::{Failure, Scenario, Search, Stats, Step, WithinPage};
+pub use trace::Counter;
 pub use trust::{Start, TrustAnchor};

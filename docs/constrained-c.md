@@ -92,8 +92,9 @@ here, but has not been decided.
 - **Configuration.** How far `#ifdef` is allowed, and how options
   correspond to Cargo features. So far, the page hash, the digests of
   images and the signature algorithms are macros that are 1 or 0. Only the
-  modules for each use them. The image format is selected by which file in
-  `c/src/front_end` is built, without a macro.
+  modules for each use them. The image format and the level of rollback
+  protection are selected by which files in `c/src/front_end` and
+  `c/src/rollback` are built, without a macro.
 - **Naming and language standard.** So far, the prefix is `sb_`, the
   suffixes are `_init` and `_deinit`, and the language is C11 without
   extensions. The table uses `sb_table_open`, to match Rust.

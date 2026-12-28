@@ -65,7 +65,7 @@ impl FrontEnd {
 
     /// This always fails, as no image matches.
     #[cfg_attr(
-        not(feature = "rollback-comparison"),
+        not(any(feature = "rollback-comparison", feature = "rollback-counter")),
         expect(dead_code, reason = "only some levels of rollback protection need it")
     )]
     pub(crate) fn counter(

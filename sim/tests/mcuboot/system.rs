@@ -2,7 +2,7 @@
 
 //! A simulated system, and what its application does.
 
-use sim::{CCode, Config, Implementation, Machine, RustCode, TrustAnchor, record};
+use sim::{CCode, Config, Implementation, Machine, RustCode, Start, TrustAnchor};
 use simflash::{Params, Unstable};
 use suitboot::flash::{Error, Flash};
 
@@ -39,7 +39,7 @@ impl System {
         }
     }
 
-    fn buffer(&self) -> Vec<u8> {
+    pub fn buffer(&self) -> Vec<u8> {
         vec![0; self.buffer as usize]
     }
 
@@ -54,14 +54,24 @@ impl System {
 
     /// Boot, and give where in the primary slot the image starts.
     pub fn boot(&self, machine: &mut Machine) -> Result<u32, Error> {
-        self.boot_on(self.code, &mut machine.devices())
+        let start = machine.boot(self.code, &self.anchors, &mut self.buffer())?;
+        Ok(self.offset(&start))
     }
 
+    /// Where in the primary slot this is.
+    pub fn offset(&self, start: &Start) -> u32 {
+        let primary = self.config.slots().primary();
+        assert_eq!(start.device(), primary.device());
+        start.offset() - primary.offset()
+    }
+
+    /// The same, on devices that need not be those of a machine.
+    #[cfg(not(feature = "rollback-counter"))]
+    #[cfg_attr(not(feature = "front-end-suit"), allow(dead_code))]
     pub fn boot_on(&self, code: Code, devices: &mut [&mut dyn Flash]) -> Result<u32, Error> {
         let slots = self.config.slots();
         let start = code.boot(devices, slots, &self.anchors, &mut self.buffer())?;
-        assert_eq!(start.device(), slots.primary().device());
-        Ok(start.offset() - slots.primary().offset())
+        Ok(self.offset(&start))
     }
 
     /// Boot the same system on both implementations, check that they make the
@@ -77,9 +87,8 @@ impl System {
             let mut result = Err(Error::Device);
             let mut calls = Vec::new();
             let run = machine.run(None, |machine| {
-                (result, calls) = record(machine.devices(), None, |devices| {
-                    self.boot_on(code, devices)
-                });
+                (result, calls) =
+                    machine.record_boot(code, &self.anchors, &mut self.buffer(), None);
                 Ok(())
             });
             assert_eq!(run, Ok(Ok(())), "{}", code.name());
@@ -91,7 +100,7 @@ impl System {
             assert_eq!(result, result_in_c, "the results differ");
             assert!(!cfg!(c_upgrades) || calls == calls_in_c, "the calls differ");
         }
-        (machine, result)
+        (machine, result.map(|start| self.offset(&start)))
     }
 
     /// Whether the primary slot has this image.

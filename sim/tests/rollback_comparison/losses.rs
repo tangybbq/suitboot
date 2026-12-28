@@ -8,8 +8,9 @@ use sim::{Machine, Scenario, Search, Stats};
 use suitboot::flash::Error;
 
 use crate::lifetime::{End, Lifetime, Step};
+use crate::setup::{Setup, configs, image, listed};
 use crate::system::Code;
-use crate::{Setup, configs, image, listed, watched};
+use crate::watched;
 
 on_both_and_each_config! {
     a_refused_upgrade_survives_a_loss,

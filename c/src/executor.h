@@ -27,14 +27,14 @@
 #include "swap.h"
 #include "upgrade.h"
 
-/* Say where to start an image.  This is only for what sb_boot() gives. */
+/* Say where to start an image.  This is only for what the bootloader gives. */
 void sb_start_init(struct sb_start *start, size_t device, uint32_t offset);
 
 /* How to begin a swap. */
 enum sb_begin {
 	/*
 	 * Make the table, from two images that have not changed, and have these
-	 * sizes.  The check says whether the new one may replace the old one.
+	 * sizes.
 	 */
 	SB_BEGIN_PREPARE,
 	/* Only copy the new image.  There is no old one to keep. */
@@ -45,17 +45,18 @@ enum sb_begin {
 
 /*
  * A swap that a command can do, and what goes with it.  It refers to the
- * upgrade, and to the layout and the check, or the swap, that it was given,
- * which have to outlive it.
+ * upgrade, to the check, and to the layout or the swap that it was given, which
+ * have to outlive it.
  */
 struct sb_pending_swap {
 	const struct sb_upgrade *upgrade;
 	enum sb_begin begin;
+	/* This says whether the image may be put in the primary slot. */
+	const struct sb_rollback_check *check;
 	union {
 		struct {
 			const struct sb_layout *layout;
 			struct sb_sizes sizes;
-			const struct sb_rollback_check *check;
 		} prepare;
 		struct {
 			/* The size of the new image in bytes. */
@@ -77,10 +78,12 @@ void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
 				  const struct sb_rollback_check *check);
 void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
-				  uint32_t size);
+				  uint32_t size,
+				  const struct sb_rollback_check *check);
 void sb_pending_swap_init_resume(struct sb_pending_swap *pending,
 				 const struct sb_upgrade *upgrade,
-				 struct sb_swap *swap, enum sb_mark mark);
+				 struct sb_swap *swap, enum sb_mark mark,
+				 const struct sb_rollback_check *check);
 void sb_pending_swap_deinit(struct sb_pending_swap *pending);
 
 /* What is known about one component.  This is part of `struct sb_executor`. */

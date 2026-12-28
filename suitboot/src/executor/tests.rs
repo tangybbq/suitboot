@@ -108,7 +108,11 @@ impl Setup {
             let table = Table::open(devices, layout, buffer).unwrap();
             let swap = Swap::find(devices, &table, Direction::Install, buffer).unwrap();
             let image = swap.image();
-            let pending = PendingSwap::new(&upgrade, Begin::Resume(swap, Mark::Started));
+            let pending = PendingSwap::new(
+                &upgrade,
+                Begin::Resume(swap, Mark::Started),
+                Check::nothing(),
+            );
             let mut executor = Executor::for_install(CONTENT, image, pending);
             let result = run(&mut executor, devices, commands, buffer);
             (result, executor.has_swapped())

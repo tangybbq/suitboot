@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The calls that code makes to the flash.
+//! The calls that code makes to the flash, and to the security counter.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(feature = "rollback-counter")]
+use suitboot::counter::SecurityCounter;
 use suitboot::flash::{Error, Flash};
 
 /// A call that reads or changes flash. The first number is the device.
@@ -20,6 +22,12 @@ pub enum Call {
     Write(usize, u32, Vec<u8>),
     /// The offset and the length.
     Erase(usize, u32, u32),
+    /// Reading the security counter of the device.
+    ReadCounter,
+    /// Raising it to this value.
+    RaiseCounter(u64),
+    /// Asking for its highest value, which is this. It cannot fail.
+    HighestCounter(u64),
 }
 
 /// Calls, each with whether it succeeded.
@@ -128,13 +136,74 @@ impl Call {
     }
 }
 
+/// A security counter that records the calls to it, in the same log.
+#[cfg(feature = "rollback-counter")]
+struct RecordedCounter<'a> {
+    counter: &'a mut dyn SecurityCounter,
+    log: Rc<RefCell<Calls>>,
+}
+
+#[cfg(feature = "rollback-counter")]
+impl RecordedCounter<'_> {
+    fn record(&self, call: Call, result: Result<(), Error>) {
+        self.log.borrow_mut().push((call, result));
+    }
+}
+
+#[cfg(feature = "rollback-counter")]
+impl SecurityCounter for RecordedCounter<'_> {
+    fn read(&mut self) -> Result<u64, Error> {
+        let result = self.counter.read();
+        self.record(Call::ReadCounter, result.map(|_| ()));
+        result
+    }
+
+    fn raise(&mut self, value: u64) -> Result<(), Error> {
+        let result = self.counter.raise(value);
+        self.record(Call::RaiseCounter(value), result);
+        result
+    }
+
+    fn highest(&self) -> u64 {
+        let highest = self.counter.highest();
+        self.record(Call::HighestCounter(highest), Ok(()));
+        highest
+    }
+}
+
+/// The same as [`record`], for code that also uses the security counter. A fault does not
+/// apply to the calls to that, but they count.
+#[cfg(feature = "rollback-counter")]
+pub fn record_with_counter<R>(
+    devices: Vec<&mut dyn Flash>,
+    counter: &mut dyn SecurityCounter,
+    fault: Fault,
+    code: impl FnOnce(&mut [&mut dyn Flash], &mut dyn SecurityCounter) -> R,
+) -> (R, Calls) {
+    let log = Rc::<RefCell<Calls>>::default();
+    let mut counter = RecordedCounter {
+        counter,
+        log: log.clone(),
+    };
+    record_in(log, devices, fault, |devices| code(devices, &mut counter))
+}
+
 /// Run code on some devices, and give the calls that it made to them.
 pub fn record<R>(
     devices: Vec<&mut dyn Flash>,
     fault: Fault,
     code: impl FnOnce(&mut [&mut dyn Flash]) -> R,
 ) -> (R, Calls) {
-    let log = Rc::<RefCell<Calls>>::default();
+    record_in(Rc::default(), devices, fault, code)
+}
+
+/// The same, with a log that something else may add to as well.
+fn record_in<R>(
+    log: Rc<RefCell<Calls>>,
+    devices: Vec<&mut dyn Flash>,
+    fault: Fault,
+    code: impl FnOnce(&mut [&mut dyn Flash]) -> R,
+) -> (R, Calls) {
     let mut recorded: Vec<_> = devices
         .into_iter()
         .enumerate()

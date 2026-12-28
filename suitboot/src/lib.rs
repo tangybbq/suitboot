@@ -21,6 +21,8 @@ pub mod buffer;
     allow(dead_code)
 )]
 mod command;
+#[cfg(feature = "rollback-counter")]
+pub mod counter;
 pub mod digest;
 pub mod error;
 mod executor;

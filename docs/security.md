@@ -210,10 +210,9 @@ from a downgrade. **The marks cannot do that**, since they can be forged:
 an old image with a "testing" mark looks just like a revert.
 
 Every image has a signed security counter, and **one of three levels is
-chosen when suitboot is built**. In Rust, no feature means none, and
-`rollback-comparison` selects the comparison. In C, it is which file in
-`c/src/rollback` is built. The device counter is decided, but not there
-yet.
+chosen when suitboot is built**. In Rust, no feature means none, and the
+others are `rollback-comparison` and `rollback-counter`. In C, it is which
+files in `c/src/rollback` are built.
 
 | Level | What it does |
 |---|---|
@@ -237,7 +236,10 @@ lower.**
 - **The bootloader raises the device's counter to that of the image in the
   primary slot, but only once no upgrade is under way**, and after the
   image was authenticated. That is on the first boot after it was
-  confirmed.
+  confirmed. That boot first makes sure of the marks that say that the
+  upgrade is over, and raises nothing if anything failed.
+- **An image in the primary slot that is too old counts as one that cannot
+  be started.** A new one that is allowed can then replace it.
 
 While a new image is being tested, the counter still allows the old one, so
 a revert works. After that the old image is refused, whether it comes as an
@@ -245,17 +247,26 @@ install or a forged revert.
 
 Some limits remain:
 
-- Between confirming and the next boot, the old image is still allowed.
+- Between confirming and the next boot, the old image is still allowed. If
+  the application confirms and asks for another upgrade before it restarts,
+  even an image that is older than the confirmed one is.
 - Images with the same counter can replace each other in either direction.
   Whoever signs them has to raise the counter when it matters.
 - Forged marks could make the counter rise while an image is still being
   tested. It would then not be possible to revert, but nothing old can run.
+- The counter could rise too early if interrupted flash does not keep
+  reading the same way, as
+  [swap.md](swap.md#assumption-about-interrupted-flash) assumes. On paged flash, if "requested" was interrupted and went bad
+  after a second loss, an image that is being tested can be left without
+  any marks. It would then stay in any case, but the counter makes that
+  final. No single loss can do this.
 
 **The platform provides the counter**, with three operations: `read`,
 `raise`, and `highest`, which is the largest value that it can store. If
 power is lost during a raise, the counter must read as the old or the new
-value after that, and must not change again by itself. Only a build with
-this level gives the counter to `boot`.
+value after that, and must not change again by itself. At this level the
+bootloader is started with `boot_with_counter`, and `boot` does not exist.
+A caller that is made for another level then does not compile or link.
 
 - **If it cannot be read, nothing is started or swapped in.** There is then
   no way to tell whether an image is too old.
@@ -266,8 +277,12 @@ this level gives the counter to `boot`.
 - **A new image with a counter above `highest` is refused before the
   swap.** It would run, but the device could never catch up with it. Some
   counters are made of fuses, and only allow a few updates.
-- **Locking the counter is left to the caller**, after `boot` and before
-  the image is started.
+- **If the image in the primary slot is above `highest`**, as it could be
+  from the factory, it is started. The counter is not raised at all, and
+  the caller is told. Raising it as far as it goes could use up all of the
+  fuses, and would not protect that image.
+- **Locking the counter is left to the caller**, after `boot_with_counter`
+  and before the image is started.
 
 ### Comparing with the current image
 
