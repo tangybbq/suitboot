@@ -462,6 +462,15 @@ It does not hold after that. Recovery must therefore erase and rewrite
 everything that might have been interrupted, even if it reads correctly,
 before the upgrade is complete.
 
+This ends once for each upgrade, when it is first found to be over. What is
+interrupted after that, while cleaning up and writing the next image,
+keeps reading the same way until the next upgrade finishes. The model and
+the tests of several upgrades both do this. If a cleanup that was
+interrupted could also change on later boots, sectored flash would rarely
+fail: an erase of the marks is interrupted, and there is a reset before
+"closed" is written. A formal proof may show more exactly where the
+assumption is needed, and narrow it.
+
 "Until the upgrade finishes" includes any time spent without power. For
 that reason, recovering from a single loss does not rely on this
 assumption, beyond a page reading the same way twice within one boot. It is

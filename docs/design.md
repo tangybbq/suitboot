@@ -77,6 +77,11 @@ This records what has been decided and what has not. Paths starting with
 - **Any sequence of supported commands is accepted** in a manifest. The
   executor's own checks are what is relied on. This may be looked at again
   if an analysis finds an attack.
+- **Interrupted flash is assumed to keep reading the same way until the
+  upgrade finishes**, when recovering from more than one loss. What is
+  interrupted while cleaning up is covered until the next upgrade finishes.
+  A formal proof may narrow this. See
+  [swap.md](swap.md#assumption-about-interrupted-flash).
 - **A signature has to have a `kid`**, which selects the key. It is the 32
   bytes of the SHA-256 of the public key, in the DER form of its SPKI
   structure. That is also the key hash of the MCUboot format. It is not

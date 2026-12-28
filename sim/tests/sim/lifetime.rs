@@ -116,6 +116,8 @@ pub struct Record {
     end: End,
     /// How often a device had run out of rewrites when this was requested.
     exhausted: u32,
+    /// Whether the last upgrade was found to be over, and no other was started.
+    ended: bool,
     old: Image,
     new: Image,
 }
@@ -128,6 +130,7 @@ impl Record {
             states: vec![State::Idle],
             end: End::Kept,
             exhausted: 0,
+            ended: false,
             new: old.clone(),
             old,
         }
@@ -141,6 +144,16 @@ impl Record {
             }
         }
         self.states = states;
+    }
+
+    /// Let whatever is unstable read differently, the first time that an upgrade is
+    /// found to be over. What cleaning up after it interrupts is still held, as in
+    /// `docs/swap.md` and the model.
+    fn end(&mut self, machine: &Machine) {
+        if !self.ended {
+            self.ended = true;
+            machine.board().upgrade_finished();
+        }
     }
 
     fn all(&self, condition: impl Fn(State) -> bool) -> bool {
@@ -268,7 +281,7 @@ impl Lifetime {
         let has_old = self.has(machine, &record.old);
         record.boot(has_old, has_new, machine.board().points() != points);
         if record.all(State::is_over) {
-            machine.board().upgrade_finished();
+            record.end(machine);
         }
         Ok(())
     }
@@ -322,7 +335,7 @@ impl Lifetime {
             State::Testing => vec![State::Confirmed],
             _ => vec![state],
         });
-        machine.board().upgrade_finished();
+        record.end(machine);
         Ok(())
     }
 
@@ -338,6 +351,7 @@ impl Lifetime {
         self.code
             .clean_up(&mut machine.devices(), slots, &mut buffer)?;
         record.states = vec![State::Idle];
+        record.ended = false;
 
         download(machine, self.trailer, image)?;
         // The step before this left the image that is running.

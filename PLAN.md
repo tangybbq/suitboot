@@ -251,13 +251,13 @@ Images of different sizes, and flash that cannot be read. The design is in
       blank.
 - [x] **The simulator**: parts where reading erased flash is an error. Also
       a way to make any range unreadable without a power loss.
-- [ ] **Decide** when the tests of several upgrades end the assumption
-      about interrupted flash. `lifetimes.rs` ends it on every boot that
-      finds the upgrade over. `docs/swap.md` and the model keep it until
-      cleaning up is done, so those tests are harsher than the design
-      promises. One seed in some hundreds then fails on sectored flash, if
-      the erase of the marks is interrupted and a reset comes before
-      "closed" is written.
+- [x] **Decide** when the tests of several upgrades end the assumption
+      about interrupted flash. They end it once for each upgrade, as the
+      model does, so it also covers cleaning up. `docs/swap.md` says why.
+- [ ] Find a test for the rule that cleaning up does not write "closed"
+      again once the erase of the marks may have started. Several upgrades
+      in a row do not fail without it. It may only matter once interrupted
+      flash changes, or not be needed at all. The model may show which.
 - [x] **Rust**: the sizes in the table, with a new version of its format,
       hashes and copies that end with the image, the copies in advance, the
       new recovery, the repair at the end of a revert, and replacing an
@@ -372,6 +372,8 @@ any size. This does not depend on the other steps. The order is a proposal.
 - [ ] A rule for invariants, to use in place of the search.
 - [ ] The swap alone survives one loss, for any number of pages. With the
       assumption in `docs/swap.md`, it survives any number of losses.
+- [ ] Find where the assumption is really needed, and narrow it if a proof
+      allows that.
 - [ ] The marks and the boot decision.
 - [ ] **Decide** when to remove the Python. Until then, a change to the
       design has to be made in both.
