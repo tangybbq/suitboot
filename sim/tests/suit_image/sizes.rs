@@ -3,8 +3,8 @@
 //! Images of different sizes, where nothing past the end of either can be read.
 //!
 //! The header and the envelope info say how long an image is, so the machine can
-//! check every read against that, including those of the metadata. The tests with a
-//! power loss are still to come.
+//! check every read against that, including those of the metadata. No power is lost
+//! here. `sizes_with_losses` has that, for fewer sizes.
 
 use sim::{Config, Image, Machine, Past};
 use simflash::Unstable;
@@ -112,7 +112,11 @@ fn image(config: &Config, seed: u8, size: usize) -> Image {
     // The metadata takes a few bytes more if the body is large, as its size is in it.
     let most = size - (sign(1).len() - 1);
     let data = (1..=most).rev().map(sign).find(|image| image.len() == size);
-    Image::from_data(config, data.expect("there should be an image of this size"))
+    Image::from_data(
+        config,
+        data.expect("there should be an image of this size"),
+        HEADER,
+    )
 }
 
 fn nothing_past_the_end_of_an_image_is_read(code: Code) {

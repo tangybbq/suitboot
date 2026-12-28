@@ -271,6 +271,12 @@ impl Config {
         self.primary_device().erase_size()
     }
 
+    /// Whether the trailer shares its pages with other data.
+    pub fn is_sectored(&self) -> bool {
+        let device = &self.devices[self.slots.upgrade.device()];
+        device.erased_value().is_some() && device.write_size() < device.erase_size()
+    }
+
     /// What to fill the blank pages of an image with: the erased value of the
     /// primary slot, or else of the upgrade slot. If neither is erased, no page
     /// is special, and any value will do.

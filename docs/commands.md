@@ -365,6 +365,17 @@ built in, as the drafts allow more. The most important are:
   mistake count, and nothing is looked at once the image is started.
 - The number of items in a sequence has at most 32 bits.
 
+**Upgrades with signed images are tested with a power loss at every
+point**, of the bootloader and of what the application does. There are also
+samples of two losses, and of one loss with resets while the interrupted
+flash still changes. This covers images that are confirmed and reverted,
+another upgrade after that, and images of different sizes. The two images
+have different keys, and the body starts in a different place in each, so
+where one starts shows which was accepted. The tests are the same for both
+formats. Those for SUIT also cover an old image that has no way to be
+installed, and more commands after the swap. C and Rust have to make the
+same calls to the flash.
+
 Most tests of upgrades use images of a few very small pages, which have no
 room for a header and a signature. The tests with signed images are fewer,
 and are built separately for each format, as a build has only one. For the

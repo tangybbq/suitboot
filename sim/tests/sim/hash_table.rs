@@ -123,8 +123,7 @@ impl Setup {
 
 /// Whether the table shares its pages with other data.
 pub fn is_sectored(config: &Config) -> bool {
-    let params = &config.devices()[config.slots().upgrade().device()];
-    params.erased_value().is_some() && params.write_size() < params.erase_size()
+    config.is_sectored()
 }
 
 /// How much of `after` has changed, which is where the table is.

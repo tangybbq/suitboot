@@ -7,38 +7,19 @@
 //! cargo test -p sim --no-default-features --features front-end-suit
 //! ```
 
-/// Make a test for each implementation out of functions that take one.
-macro_rules! on_both {
-    ($($test:ident),* $(,)?) => {
-        mod rust {
-            $(
-                #[test]
-                fn $test() {
-                    super::$test(&sim::RustCode);
-                }
-            )*
-        }
-
-        mod c {
-            on_both!(@c $($test),*);
-        }
-    };
-    (@c $($test:ident),*) => {
-        $(
-            #[test]
-            fn $test() {
-                super::$test(&sim::CCode);
-            }
-        )*
-    };
-}
+#[macro_use]
+#[path = "../mcuboot/macros.rs"]
+mod macros;
 
 mod check;
 mod compare;
+mod components;
 mod crypto;
 mod faults;
 mod front_end;
 mod image;
+#[path = "../sim/lifetime.rs"]
+mod lifetime;
 mod manifests;
 mod moved;
 mod reader;
@@ -47,19 +28,27 @@ mod samples;
 mod second_read;
 mod signature;
 mod sizes;
+#[path = "../mcuboot/sizes.rs"]
+mod sizes_with_losses;
 mod suitsign;
 // The configurations there have no room for an envelope, apart from one.
 #[allow(dead_code)]
 #[path = "../mcuboot/system.rs"]
 mod system;
 mod tampering;
+#[path = "../mcuboot/upgrades.rs"]
+mod upgrades;
+#[path = "../mcuboot/watched.rs"]
+mod watched;
 
 use sim::Config;
 use simflash::Params;
 
-/// What is in the samples that `samples` uses.
+/// What differs from the tests for the MCUboot format, in the files that both have.
 mod format {
     use sim::TrustAnchor;
+
+    use crate::image::{HEADER, Key, Manifest, body, signed_at};
 
     pub const BOOT_ONLY: &[u8] =
         include_bytes!("../../../docs/suit/samples/02-ecdsa-p256/suit-image.bin");
@@ -73,6 +62,65 @@ mod format {
             spki: spki.to_vec(),
             header_size: 0x200,
         }
+    }
+
+    /// Where the old image starts, and the new one. Each key has a size of its own for the
+    /// header, so this shows which one was accepted.
+    pub const STARTS: [u32; 2] = [HEADER, HEADER + 32];
+
+    /// The keys of the old image and of the new one.
+    pub fn keys() -> [Key; 2] {
+        [1, 2].map(Key::new)
+    }
+
+    pub fn anchors() -> Vec<TrustAnchor> {
+        let keys = keys().into_iter().zip(STARTS);
+        keys.map(|(key, start)| key.anchor_at(start)).collect()
+    }
+
+    /// An image with a body of `len` bytes. `seed` decides what is in it, and `key` is the
+    /// position of its key.
+    pub fn image(seed: u8, key: usize, len: usize) -> Vec<u8> {
+        let body = body(seed, len);
+        signed_at(STARTS[key], &body, &Manifest::swap(&body), &keys()[key])
+    }
+
+    /// The sizes of the bodies of an old and a new image, for `sizes`. The header of the
+    /// new one is longer. An envelope takes several of the smaller pages.
+    pub fn bodies(page: usize) -> Vec<(usize, usize)> {
+        let mut bodies = vec![
+            (45, 45 + page),
+            (45 + page, 45),
+            (50, 45),
+            (45, 50 + page / 2),
+            (50 + page / 2, 45),
+        ];
+        // Where the envelope starts, and where the image ends.
+        let place = |key: usize, len: usize| {
+            let start = STARTS[key] as usize + len + 8;
+            (start, image(1, key, len).len())
+        };
+        // The longer image has all of its envelope in pages that the shorter one does not
+        // have. Each of the two can be the longer one.
+        let apart = |key: usize| {
+            let shared = place(1 - key, 45).1.next_multiple_of(page);
+            let len = shared + 3 - STARTS[key] as usize;
+            assert!(place(key, len).0 >= shared);
+            len
+        };
+        bodies.extend([(45, apart(1)), (apart(0), 45)]);
+        // The envelope starts in the only page of the shorter one, and ends in the next.
+        let across = |key: usize| {
+            let len = page - STARTS[key] as usize - 200;
+            let (start, end) = place(key, len);
+            assert!(start < page && page < end && end < 2 * page);
+            assert!(place(1 - key, 45).1 < page);
+            len
+        };
+        if page > 1000 {
+            bodies.extend([(45, across(1)), (across(0), 45)]);
+        }
+        bodies
     }
 }
 

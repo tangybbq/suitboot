@@ -8,7 +8,7 @@ use std::rc::Rc;
 use suitboot::flash::{Error, Flash};
 
 /// A call that reads or changes flash. The first number is the device.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Call {
     /// The offset and the length.
     Read(usize, u32, usize),

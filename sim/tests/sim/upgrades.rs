@@ -10,6 +10,7 @@ use suitboot::flash::Error;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
+use crate::lifetime;
 use crate::{part, seeds};
 
 upgrade_on_both_in_parts! {
@@ -87,28 +88,7 @@ pub fn anchors(images: &[&Image]) -> (Vec<TrustAnchor>, bool) {
 /// Write an image to the upgrade slot, as the application would when it
 /// downloads one after cleaning up.
 pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), Error> {
-    let slot = machine.config().slots().upgrade();
-    let page_size = machine.config().page_size();
-    let flash = &mut *machine.devices()[slot.device()];
-    // The rest of the last page stays blank, though nothing depends on that.
-    let len = image
-        .data()
-        .len()
-        .next_multiple_of(flash.write_size() as usize);
-    let count = image.data().len().div_ceil(page_size as usize);
-    let data = &image.pages(count).concat()[..len];
-    for (page, start) in data
-        .chunks(page_size as usize)
-        .zip((0..).step_by(page_size as usize))
-    {
-        assert!(start + page_size <= room.trailer);
-        flash.erase(slot.offset() + start, page_size)?;
-        let blank = page.iter().all(|&byte| Some(byte) == flash.erased_value());
-        if flash.has_ecc() || !blank {
-            flash.write(slot.offset() + start, page)?;
-        }
-    }
-    Ok(())
+    lifetime::download(machine, room.trailer, image)
 }
 
 impl Setup {

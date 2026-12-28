@@ -1,59 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Whole upgrades with signed images.
+//! Whole upgrades with signed images. The tests for SUIT have this file too, and
+//! `format` has what differs.
 
-use sim::{Config, Machine, Scenario, Search, Stats};
+use std::cell::RefCell;
+
+use sim::{Config, Image, Implementation as _, Machine, RustCode, Scenario, Search, Stats};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
-use crate::image::{COUNTER, Content, Key, tlv};
-use crate::system::{Code, System, configs};
+use crate::configs;
+use crate::format::{self, STARTS};
+use crate::lifetime::{End, Lifetime, Step};
+use crate::system::{Code, System};
+use crate::watched;
 
 upgrade_on_both! {
     an_upgrade_can_be_confirmed_or_reverted,
-    a_new_image_with_a_bad_signature_is_not_installed,
+    a_new_image_that_is_not_accepted_is_not_installed,
     an_old_image_without_a_trusted_key_does_not_come_back,
 }
 
 on_both_and_each_config! {
     a_confirmed_upgrade_survives_a_loss,
     a_reverted_upgrade_survives_a_loss,
-    an_upgrade_survives_further_losses,
+    upgrades_survive_more_interruptions,
 }
 
-/// The headers have different sizes, so where the image starts shows which one
-/// was accepted.
-const OLD_START: u32 = 32;
-const NEW_START: u32 = 48;
-
-/// A system with two images, which each have a key.
+/// A system with two images, which each have a key and start in a different place, and
+/// another one that can follow them.
 pub struct Setup {
     pub system: System,
-    pub old: Vec<u8>,
-    pub new: Vec<u8>,
+    pub old: Image,
+    pub new: Image,
+    pub next: Image,
 }
+
+/// Upgrades to do, as the position of each image and what becomes of it.
+pub type Steps<'a> = &'a [(usize, End)];
+
+/// The new image is kept, and the next one replaces it.
+const CONFIRMED: Steps<'_> = &[(1, End::Kept), (2, End::Kept)];
+/// The new image is reverted, and the next one replaces the old one.
+const REVERTED: Steps<'_> = &[(1, End::Reverted), (2, End::Kept)];
 
 impl Setup {
     pub fn new(code: Code, config: &Config) -> Self {
-        // The old image is nearly as large as possible. The signature has 70 to
-        // 72 bytes, and there are three more TLV headers and two digests.
-        let metadata = OLD_START as usize + 4 + 12 + 64 + 72;
+        // The old image is as large as possible.
         let largest = System::new(code, config.clone(), Vec::new()).largest as usize;
-        Self::with_bodies(code, config, largest - metadata, 70)
+        let mut bodies = (1..largest).rev();
+        let old = bodies.find(|&len| format::image(1, 0, len).len() <= largest);
+        Self::with_bodies(code, config, old.unwrap(), 70)
     }
 
     /// The images have this much between the header and the metadata.
     pub fn with_bodies(code: Code, config: &Config, old: usize, new: usize) -> Self {
-        let (old_key, new_key) = (Key::new(1), Key::new(2));
-        let anchors = vec![old_key.anchor(), new_key.anchor()];
-        let system = System::new(code, config.clone(), anchors);
-        let mut new = Content::new(2, NEW_START as u16, new);
-        new.protected = tlv(COUNTER, &[1, 0, 0, 0]);
-        let old = Content::new(1, OLD_START as u16, old);
+        let image = |seed, key: usize, len| {
+            Image::from_data(config, format::image(seed, key, len), STARTS[key])
+        };
         Setup {
-            system,
-            old: old.signed(&old_key),
-            new: new.signed(&new_key),
+            system: System::new(code, config.clone(), format::anchors()),
+            old: image(1, 0, old),
+            new: image(2, 1, new),
+            next: image(3, 0, new + config.page_size() as usize / 2),
         }
     }
 
@@ -61,64 +70,47 @@ impl Setup {
     /// The result is whether it is the new one.
     pub fn boot(&self, machine: &mut Machine) -> Result<bool, Error> {
         let start = self.system.boot(machine)?;
-        let is_new = start == NEW_START;
+        let is_new = start == self.new.start();
         let image = if is_new { &self.new } else { &self.old };
-        assert!(is_new || start == OLD_START);
-        assert!(self.system.has(machine, image));
+        assert_eq!(start, image.start());
+        assert!(self.system.has(machine, image.data()));
         Ok(is_new)
     }
 
     /// Request the new image, without a loss.
     pub fn requested(&self, machine: &mut Machine) {
-        self.system.load(machine, &self.old);
-        self.system.upgrade(machine, &self.new).unwrap();
+        self.system.load(machine, self.old.data());
+        self.system.upgrade(machine, self.new.data()).unwrap();
     }
 
-    fn check(&self, machine: &Machine, is_new: bool) -> Result<(), String> {
-        let image = if is_new { &self.new } else { &self.old };
-        if !self.system.has(machine, image) {
-            return Err("the wrong image is in the primary slot".into());
+    /// Everything that a system does for these upgrades.
+    pub fn lifetime(&self, code: Code, steps: Steps<'_>) -> Lifetime {
+        let images = [&self.old, &self.new, &self.next].map(Image::clone);
+        let sizes = images.each_ref().map(Image::size);
+        Lifetime {
+            name: format!("{steps:?}, sizes {sizes:?}"),
+            code,
+            config: self.system.config.clone(),
+            trailer: self.system.trailer,
+            buffer: self.system.buffer as usize,
+            images: images.into(),
+            anchors: self.system.anchors.clone(),
+            steps: (steps.iter())
+                .map(|&(image, end)| Step { image, end })
+                .collect(),
+            // An image says how long it is.
+            has_limits: true,
+            probe: true,
+            record: RefCell::new(None),
         }
-        Ok(())
     }
 
-    fn scenario<'a>(
-        &'a self,
-        name: &str,
-        setup: impl Fn(&mut Machine) + 'a,
-        code: impl Fn(&mut Machine) -> Result<(), Error> + 'a,
-        ends_with_new: bool,
-    ) -> Scenario<'a> {
-        let check = move |machine: &Machine| self.check(machine, ends_with_new);
-        Scenario::new(name, &self.system.config, setup, code, check)
-            .with_unstable_trailer(self.system.trailer)
-    }
-
-    /// The application asks for the new image until it runs, and confirms it.
-    fn confirmed(&self) -> Scenario<'_> {
-        let code = |machine: &mut Machine| {
-            for _ in 0..8 {
-                if self.boot(machine)? {
-                    self.system.confirm(machine)?;
-                    return self.boot(machine).map(|_| ());
-                }
-                self.system.upgrade(machine, &self.new)?;
-            }
-            panic!("the upgrade never finished");
-        };
-        let setup = |machine: &mut Machine| self.system.load(machine, &self.old);
-        self.scenario("confirmed", setup, code, true)
-    }
-
-    /// The new image runs once, and does nothing.
-    fn reverted(&self) -> Scenario<'_> {
-        let code = |machine: &mut Machine| {
-            for _ in 0..3 {
-                self.boot(machine)?;
-            }
-            Ok(())
-        };
-        self.scenario("reverted", |machine| self.requested(machine), code, false)
+    /// Search the losses in these upgrades. In C, this also checks that the Rust does the
+    /// same, with the same calls to the flash.
+    pub fn search(&self, steps: Steps<'_>, search: impl Fn(&Scenario<'_>) -> Stats) -> Stats {
+        watched::search(self.system.code, |code| {
+            search(&self.lifetime(code, steps).scenario())
+        })
     }
 }
 
@@ -135,15 +127,19 @@ fn an_upgrade_can_be_confirmed_or_reverted(code: Code) {
             assert_eq!(result, Ok(Ok(())), "{config}");
             is_new.unwrap()
         };
-        setup.system.load(&mut machine, &setup.old);
+        setup.system.load(&mut machine, setup.old.data());
         assert!(!boot(&mut machine));
         for _ in 0..2 {
-            setup.system.upgrade(&mut machine, &setup.new).unwrap();
+            (setup.system)
+                .upgrade(&mut machine, setup.new.data())
+                .unwrap();
             assert!(boot(&mut machine));
             assert!(!boot(&mut machine));
             assert!(!boot(&mut machine));
         }
-        setup.system.upgrade(&mut machine, &setup.new).unwrap();
+        (setup.system)
+            .upgrade(&mut machine, setup.new.data())
+            .unwrap();
         assert!(boot(&mut machine));
         setup.system.confirm(&mut machine).unwrap();
         assert!(boot(&mut machine));
@@ -151,37 +147,48 @@ fn an_upgrade_can_be_confirmed_or_reverted(code: Code) {
     }
 }
 
+/// How many seeds to search, out of the `count` that Rust gets. Checking a signature takes
+/// several times as long in C, and `watched` shows that both do the same.
+fn seeds(code: Code, count: u64) -> std::ops::Range<u64> {
+    let is_rust = code.name() == RustCode.name();
+    0..if is_rust { count } else { count.div_ceil(3) }
+}
+
 /// Lose power once, at every point.
-fn survives_a_loss(code: Code, index: usize, scenario: fn(&Setup) -> Scenario<'_>) {
+fn survives_a_loss(code: Code, index: usize, steps: Steps<'_>) {
     let config = &configs()[index];
     let setup = Setup::new(code, config);
     // The image is in several pages, and so is its metadata if they are
     // small enough.
-    assert!(setup.old.len() as u32 > 2 * config.page_size());
-    match Search::single_loss(0).exhaustive(&scenario(&setup), 0..2) {
-        Ok(Stats { runs, .. }) => {
-            println!("{runs} runs on {config}");
-            assert!(runs > 50);
-        }
-        Err(failure) => panic!("{failure}"),
-    }
+    assert!(setup.old.size() > 2 * config.page_size());
+    let stats = setup.search(steps, |scenario| {
+        let result = Search::single_loss(0).exhaustive(scenario, seeds(code, 2));
+        result.unwrap_or_else(|failure| panic!("{failure}"))
+    });
+    println!("{stats:?} on {config}");
+    assert!(stats.runs > 50);
 }
 
 fn a_confirmed_upgrade_survives_a_loss(code: Code, index: usize) {
-    survives_a_loss(code, index, Setup::confirmed);
+    survives_a_loss(code, index, CONFIRMED);
 }
 
 fn a_reverted_upgrade_survives_a_loss(code: Code, index: usize) {
-    survives_a_loss(code, index, Setup::reverted);
+    survives_a_loss(code, index, REVERTED);
 }
 
-fn an_upgrade_survives_further_losses(code: Code, index: usize) {
+/// A sample of one loss with resets, where interrupted flash keeps changing, and of two
+/// losses with a reset, where it does not. All combinations would be far too many.
+fn upgrades_survive_more_interruptions(code: Code, index: usize) {
     let config = &configs()[index];
     let setup = Setup::new(code, config);
-    for scenario in [setup.confirmed(), setup.reverted()] {
-        let search = Search::further_losses(2, 1);
-        if let Err(failure) = search.sample(&scenario, 0..100) {
-            panic!("{failure}");
+    for steps in [CONFIRMED, REVERTED] {
+        for search in [Search::single_loss(2), Search::further_losses(2, 1)] {
+            let stats = setup.search(steps, |scenario| {
+                let result = search.sample(scenario, seeds(code, 150));
+                result.unwrap_or_else(|failure| panic!("{failure}"))
+            });
+            println!("{search:?}: {stats:?}");
         }
     }
 }
@@ -191,13 +198,16 @@ fn check_finished(system: &System, machine: &mut Machine) {
     assert_eq!(system.clean_up(machine), Ok(()));
 }
 
-fn a_new_image_with_a_bad_signature_is_not_installed(code: Code) {
+fn a_new_image_that_is_not_accepted_is_not_installed(code: Code) {
     for config in configs() {
         let mut setup = Setup::new(code, &config);
-        // This is the last byte of the signature.
-        *setup.new.last_mut().unwrap() ^= 1;
-        let scenario = setup.scenario(
+        // This is in the metadata.
+        let mut data = setup.new.data().to_vec();
+        *data.last_mut().unwrap() ^= 1;
+        setup.new = Image::from_data(&config, data, setup.new.start());
+        let scenario = Scenario::new(
             "a bad signature",
+            &config,
             |machine| setup.requested(machine),
             |machine| {
                 for _ in 0..2 {
@@ -205,8 +215,9 @@ fn a_new_image_with_a_bad_signature_is_not_installed(code: Code) {
                 }
                 Ok(())
             },
-            false,
-        );
+            |_| Ok(()),
+        )
+        .with_unstable_trailer(setup.system.trailer);
         if let Err(failure) = Search::single_loss(1).exhaustive(&scenario, 0..2) {
             panic!("{failure}");
         }

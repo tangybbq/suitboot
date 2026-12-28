@@ -302,6 +302,12 @@ pub fn signed(body: &[u8], manifest: &Manifest, key: &Key) -> Vec<u8> {
     with_envelope(body, &Envelope::new(manifest.encode(), key))
 }
 
+/// The same, with the body somewhere else.
+pub fn signed_at(header_size: u32, body: &[u8], manifest: &Manifest, key: &Key) -> Vec<u8> {
+    let envelope = Envelope::new(manifest.encode(), key).encode();
+    lay_out(header_size, &[0xff], body, &envelope)
+}
+
 /// One that can be installed, and that a revert can put back.
 pub fn swap_image(body: &[u8], key: &Key) -> Vec<u8> {
     signed(body, &Manifest::swap(body), key)

@@ -17,7 +17,8 @@ pub struct System {
     pub largest: u32,
     /// Where the trailer starts in the upgrade slot.
     pub trailer: u32,
-    buffer: u32,
+    /// The size of the buffer.
+    pub buffer: u32,
 }
 
 impl System {

@@ -148,6 +148,7 @@ mod executor;
 mod hash_swap;
 mod hash_table;
 mod image;
+mod lifetime;
 mod lifetimes;
 mod old_image;
 mod page_hash;

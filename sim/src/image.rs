@@ -32,6 +32,8 @@ pub struct Image {
     data: Vec<u8>,
     page_size: usize,
     blank: u8,
+    /// Where it starts, if that is known in some other way.
+    start: Option<u32>,
 }
 
 impl Image {
@@ -69,6 +71,7 @@ impl Image {
             data,
             page_size,
             blank,
+            start: None,
         }
     }
 
@@ -91,9 +94,12 @@ impl Image {
         &self.data
     }
 
-    /// Where it says that it starts. This depends on all of its contents, so it
-    /// shows which image was accepted.
+    /// Where it says that it starts. For an image without metadata this depends on all
+    /// of its contents, so it shows which image was accepted.
     pub fn start(&self) -> u32 {
+        if let Some(start) = self.start {
+            return start;
+        }
         let Digest::Sha256(digest) = self.digest();
         u32::from(digest[0]) % self.data.len() as u32
     }
@@ -114,10 +120,11 @@ impl Image {
         }
     }
 
-    /// An image with this data, which was made in some other way.
-    pub fn from_data(config: &Config, data: Vec<u8>) -> Self {
+    /// An image with this data, which was made in some other way, and starts at `start`.
+    pub fn from_data(config: &Config, data: Vec<u8>, start: u32) -> Self {
         Image {
             data,
+            start: Some(start),
             ..Image::new(config, 0, "")
         }
     }

@@ -61,7 +61,7 @@ fn loaded(setup: &Setup, config: &Config, image: &[u8]) -> Machine {
 fn an_image_is_not_started_if_its_check_failed() {
     for config in configs() {
         let setup = Setup::new(&CCode, &config);
-        let mut machine = loaded(&setup, &config, &setup.old);
+        let mut machine = loaded(&setup, &config, setup.old.data());
         for kind in CryptoFailure::ALL {
             let mut calls = 0;
             while let Some(result) = with_crypto_failure(calls, kind, || setup.boot(&mut machine)) {
@@ -102,7 +102,7 @@ fn a_failure_does_not_end_the_request(index: usize) {
     };
     // The new image is checked at the end in the same way as without an
     // upgrade. By then, it counts as tested.
-    let last_check = count_calls(&setup, || loaded(&setup, config, &setup.new));
+    let last_check = count_calls(&setup, || loaded(&setup, config, setup.new.data()));
     let total = count_calls(&setup, requested);
     assert!(total > 2 * last_check);
     for kind in CryptoFailure::ALL {
