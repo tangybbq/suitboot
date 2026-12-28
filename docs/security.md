@@ -250,8 +250,23 @@ Some limits remain:
 - Forged marks could make the counter rise while an image is still being
   tested. It would then not be possible to revert, but nothing old can run.
 
-The platform provides the counter, and has to make raising it safe against
-a power loss.
+**The platform provides the counter**, with three operations: `read`,
+`raise`, and `highest`, which is the largest value that it can store. If
+power is lost during a raise, the counter must read as the old or the new
+value after that, and must not change again by itself. Only a build with
+this level gives the counter to `boot`.
+
+- **If it cannot be read, nothing is started or swapped in.** There is then
+  no way to tell whether an image is too old.
+- **If it cannot be raised, the image is still started**, and the caller is
+  told. Otherwise a counter that is worn out would stop the device for
+  good. Older images are allowed until a raise succeeds, and each boot
+  tries again. A power loss is still passed up.
+- **A new image with a counter above `highest` is refused before the
+  swap.** It would run, but the device could never catch up with it. Some
+  counters are made of fuses, and only allow a few updates.
+- **Locking the counter is left to the caller**, after `boot` and before
+  the image is started.
 
 ### Comparing with the current image
 
@@ -273,16 +288,23 @@ first of these is not possible.
 
 ### In both
 
-An image without a counter is treated as having the lowest one. With the
+The counter of an image has up to 64 bits, as SUIT allows that. An image
+without a counter is treated as having the lowest one. With the
 comparison, it can then never be installed over one that authenticates.
 
-In the MCUboot format the counter is a protected TLV, which is only
-authenticated by image-match. In SUIT it is the manifest's sequence number,
-which is authenticated before any command.
+In the MCUboot format the counter is a protected TLV of type `0x50`, with 4
+bytes. It is only authenticated by image-match. An image is refused at
+every level if it has two of them, one of another size, or one that is not
+protected, as other readers of the image could disagree on its counter.
 
-To leave room for it, the front end can supply a value that is read after
-image-match, the executor is the only way to start an image, and `boot`
-knows when no upgrade is under way.
+In SUIT it is the manifest's sequence number, which is authenticated before
+any command.
+
+Each front end therefore has an operation that gives the counter, and only
+does so once image-match has succeeded. The executor checks a new image
+when it is told to swap, which is after image-match and before either image
+changes. An image that is refused ends the request, as a bad signature
+does, so that the application can clean up.
 
 ## Open questions
 

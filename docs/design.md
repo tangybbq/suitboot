@@ -58,8 +58,10 @@ This records what has been decided and what has not. Paths starting with
   image was confirmed. Many devices have no such storage, so a weaker one
   only requires a new image to have a higher counter than the current one.
   There can also be none, as development devices have to be able to go back
-  to older builds. It comes later, and nothing before then may rule it out.
-  See [security.md](security.md#downgrades).
+  to older builds, and that is the default. An image is still started if
+  the counter could not be raised, but not if it could not be read. A new
+  image that is above what the counter can store is refused. See
+  [security.md](security.md#downgrades).
 - **SUIT is read with a decoder of our own**, with the same structure in C
   and Rust. It reads the manifest from the image, a few bytes at a time, so
   no copy is kept in RAM. This is smaller than any library that was tried,

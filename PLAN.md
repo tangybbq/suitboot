@@ -311,8 +311,14 @@ works, so that the rest can be built for both image formats together.
   - [x] Compare the code size and stack with the MCUboot format.
 - [ ] Rollback protection, as in `docs/security.md`. The level is chosen at
       compile time: none, a comparison with the current image, or a device
-      counter. The last includes counters with a limited number of updates,
-      and locking one.
+      counter. The last includes counters with a limited number of updates.
+      Locking one is left to the caller.
+  - [x] **Decide** what happens if the counter cannot be read or raised, or
+        an image is above what it can store, and the interface to it.
+  - [ ] Read the number in both front ends.
+  - [ ] The comparison, in Rust and C.
+  - [ ] The device counter, in Rust and C.
+  - [ ] Whole upgrades with signed images, and the code size.
 - [ ] Encryption, including AES-256, and the ways to transport a key.
 - [ ] Permanent upgrades, cancelling a request, and asking what state an
       upgrade is in.
