@@ -25,7 +25,8 @@
  *   sectors of varying sizes is presented as uniform, with the size of its
  *   largest sector.
  * - Writes are aligned to the write size, and erases to the erase size, in
- *   both offset and length.  Reads need no alignment.
+ *   both offset and length.  So is a check for erased flash, to the write
+ *   size.  Reads need no alignment.
  * - Every operation is within the device.
  * - A location is erased before it is written.  Some devices allow the same
  *   data to be written again without an erase, a limited number of times.
@@ -51,10 +52,14 @@ struct sb_flash {
 	uint32_t (*write_size)(void *context);
 	bool (*erased_value)(void *context, uint8_t *value);
 	bool (*has_ecc)(void *context);
+	bool (*can_read_erased)(void *context);
 	enum sb_error (*read)(void *context, uint32_t offset, uint8_t *buf,
 			      size_t len);
 	enum sb_error (*read_unstable)(void *context, uint32_t offset,
 				       uint8_t *buf, size_t len);
+	/* This can be NULL if erased flash can be read. */
+	enum sb_error (*looks_erased)(void *context, uint32_t offset,
+				      uint32_t len, bool *erased);
 	enum sb_error (*write)(void *context, uint32_t offset,
 			       const uint8_t *data, size_t len);
 	enum sb_error (*erase)(void *context, uint32_t offset, uint32_t len);
@@ -84,6 +89,18 @@ bool sb_flash_erased_value(const struct sb_flash *flash, uint8_t *value);
 bool sb_flash_has_ecc(const struct sb_flash *flash);
 
 /*
+ * Whether erased flash can be read, which then gives the erased value.
+ *
+ * Only a device with ECC can say that it cannot.  Reading any range with an
+ * erased unit in it then fails with SB_ERROR_ECC, in both of the read
+ * operations.  A unit that the erased value was written to can still be read,
+ * and sb_flash_looks_erased() has to tell the two apart.
+ *
+ * This is true if the device needs no erase, as none of it is ever erased.
+ */
+bool sb_flash_can_read_erased(const struct sb_flash *flash);
+
+/*
  * Read data that the caller claims is stable.  Use sb_flash_read_unstable()
  * for anything that may have been interrupted while it was written or
  * erased.  If this fails, the contents of `buf` are unspecified.
@@ -101,6 +118,37 @@ enum sb_error sb_flash_read(const struct sb_flash *flash, uint32_t offset,
 enum sb_error sb_flash_read_unstable(const struct sb_flash *flash,
 				     uint32_t offset, uint8_t *buf,
 				     size_t len);
+
+/*
+ * Check whether a range looks erased, so that it could be written.
+ *
+ * Both `offset` and `len` are aligned to the write size, and `len` is not zero.
+ * The device has to have an erased value.  If it needs no erase, there is
+ * nothing to look for, and this is never called.
+ *
+ * This sets `erased` to true only if all of the range looks erased.  What
+ * cannot be read, and is not erased either, gives false and not SB_ERROR_ECC.
+ * Any error is a failure of the device, and says nothing about the range.
+ * `erased` is then unspecified.
+ *
+ * This does not show that an erase completed, or that nothing was written.  The
+ * range may be unstable, as for sb_flash_read_unstable().  After an interrupted
+ * erase or write, the result can be either, and it can differ after the next
+ * reset.  It can also disagree with what a read gives: something that looks
+ * erased may still read as data, and something that does not may read as the
+ * erased value, or fail to.
+ *
+ * If the erased value was written to a unit, and that completed, this may only
+ * give true if erased flash can be read.
+ *
+ * If the driver leaves this as NULL, the range is compared with the erased
+ * value, a few bytes at a time.  That is all that is needed if erased flash can
+ * be read, though a device may have a faster way.  If it cannot be read, the
+ * driver has to provide this, and without it this fails with SB_ERROR_DEVICE.
+ */
+enum sb_error sb_flash_looks_erased(const struct sb_flash *flash,
+				    uint32_t offset, uint32_t len,
+				    bool *erased);
 
 /*
  * Write `data`, returning once the write has completed.  Recovery takes the

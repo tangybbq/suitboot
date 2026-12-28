@@ -358,6 +358,10 @@ impl Flash for Damaged<'_> {
         self.flash.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.flash.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read(offset, buf)?;
         self.after_read(offset, buf)
@@ -412,12 +416,20 @@ impl Flash for Refusing<'_> {
         self.0.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.0.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.0.read(offset, buf)
     }
 
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.0.read_unstable(offset, buf)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        self.0.looks_erased(offset, len)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {

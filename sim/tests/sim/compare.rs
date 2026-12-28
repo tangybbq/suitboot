@@ -16,6 +16,7 @@ use suitboot::swap::Direction;
 
 use crate::hash_swap::{Code, Room, save_last_page};
 use crate::part;
+use crate::unreadable::{self, Padded};
 use crate::upgrades::{download, most_losses};
 
 /// Everything that is in both slots.
@@ -210,8 +211,13 @@ impl Machines {
         let marks = space.end - slot.offset();
         let two = (slot.size() - marks) / 7;
         let blank = config.upgrade_blank_value();
+        let can_read = config.devices()[slot.device()].can_read_erased();
         let has_begun = |mark: u32| {
-            let found = self.rust.inspect(slot, marks + (mark - 1) * two, two);
+            let offset = marks + (mark - 1) * two;
+            if !can_read {
+                return !self.rust.inspect_erased(slot, offset, two);
+            }
+            let found = self.rust.inspect(slot, offset, two);
             found.map_or(true, |found| found.iter().any(|&byte| byte != blank))
         };
         has_begun(1) && !has_begun(2)
@@ -227,8 +233,16 @@ impl Machines {
             return;
         }
         self.each(|machine| {
-            // Flash that has bad ECC is damaged already.
-            if machine.inspect(slot, 0, slot.size()).is_ok() {
+            // Flash that has bad ECC is damaged already. If erased flash cannot be read,
+            // only this unit has to be, as some of the slot is always erased.
+            let device = &machine.config().devices()[slot.device()];
+            let write_size = device.write_size();
+            let (start, size) = if device.can_read_erased() {
+                (0, slot.size())
+            } else {
+                (offset - offset % write_size, write_size)
+            };
+            if machine.inspect(slot, start, size).is_ok() {
                 machine.corrupt(slot, offset, bits);
             }
         });
@@ -340,6 +354,8 @@ in_parts! {
 
 c_upgrade_in_parts! {
     both_upgrade_in_the_same_way,
+    both_do_the_same_if_erased_flash_cannot_be_read,
+    both_write_the_same_copy_if_erased_flash_cannot_be_read,
     both_report_the_same_errors,
     crypto_failures_change_nothing,
     crypto_failures_do_not_end_a_replace,
@@ -401,7 +417,7 @@ impl Action {
     /// Run the bootloader, and then this.
     fn boot(
         self,
-        code: Code,
+        code: &dyn Implementation,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         accepted: &[TrustAnchor],
@@ -419,7 +435,7 @@ impl Action {
     /// Only do this, without the bootloader.
     fn run(
         self,
-        code: Code,
+        code: &dyn Implementation,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
@@ -484,8 +500,15 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         (Unstable::Varying, 1),
         (Unstable::Held, most_losses(config)),
     ][rng.below(2)];
+    // The swap needs images that are equally long if erased flash cannot be read.
+    let can_read = |params: &Params| params.can_read_erased();
+    let is_fixed = !config.devices().iter().all(can_read);
     let image = |rng: &mut Rng| {
-        let count = 1 + rng.below(most);
+        let count = if is_fixed {
+            most.min(2)
+        } else {
+            1 + rng.below(most)
+        };
         let (pages, _) = random_pages(rng, count, 1);
         Image::new(config, seed, &pages).truncated(room.image)
     };
@@ -589,6 +612,68 @@ fn both_upgrade_in_the_same_way(index: usize) {
     assert!(totals.refused > 0 && totals.failed > 0 && totals.installed > 0);
 }
 
+/// The same if erased flash cannot be read. Some of the upgrades have to complete.
+fn both_do_the_same_if_erased_flash_cannot_be_read(index: usize) {
+    let mut totals = UpgradeTotals::default();
+    for (number, config) in part(unreadable::configs().iter().enumerate(), index) {
+        for walk_number in 0..walks(config) {
+            upgrade_walk(config, number as u64 * 1000 + walk_number, &mut totals);
+        }
+    }
+    println!("{totals:?}");
+    assert!(totals.losses > 0 && totals.changed > 0);
+    assert!(totals.completed.iter().all(|&count| count > 0));
+    assert!(totals.refused > 0 && totals.failed > 0 && totals.installed > 0);
+}
+
+/// The same for a copy that shares a page with the table, some of it blank. Power is
+/// lost at every point of the boot that prepares and installs, and then of the revert.
+fn both_write_the_same_copy_if_erased_flash_cannot_be_read(index: usize) {
+    let work = (1..=2).flat_map(unreadable::limited).flat_map(|config| {
+        [("ab", "cd"), ("--", "ab"), ("__", "a-")].map(|it| (config.clone(), it))
+    });
+    for (config, (old, new)) in part(work, index) {
+        let room = Room::new(&RustCode, &config);
+        let (slots, pages) = (config.slots(), room.pages(&config));
+        let images =
+            [old, new].map(|it| Image::new(&config, 1, &it[..pages]).truncated(room.image));
+        let accepted = images.each_ref().map(Image::trust_anchor);
+        let run = |machines: &mut Machines, action: Action, limit| {
+            machines.run(limit, |code, devices| {
+                let buffer = &mut vec![0; room.buffer as usize];
+                action.boot(
+                    &Padded::new(code, &config),
+                    devices,
+                    slots,
+                    &accepted,
+                    buffer,
+                )
+            })
+        };
+        for lost_boot in 0..2 {
+            for limit in 0.. {
+                let mut machines = Machines::new(&config, limit, Unstable::Varying);
+                machines.each(|machine| machine.load(slots.primary(), 0, &images[0]));
+                run(&mut machines, Action::CleanUp, None).unwrap();
+                machines.each(|machine| download(machine, room, &images[1]).unwrap());
+                run(&mut machines, Action::Request, None).unwrap();
+                for _ in 0..lost_boot {
+                    run(&mut machines, Action::Nothing, None).unwrap();
+                }
+                let result = run(&mut machines, Action::Nothing, Some(limit));
+                if result.is_ok() {
+                    let expected = &images[1 - lost_boot];
+                    let primary = slots.primary();
+                    machines.rust.check_image(primary, 0, expected).unwrap();
+                    break;
+                }
+                assert_eq!(result, Err(Error::PowerLoss));
+                run(&mut machines, Action::Nothing, None).unwrap();
+            }
+        }
+    }
+}
+
 /// An upgrade that is kept, and then one that is reverted.
 const STEPS: [Action; 7] = [
     Action::CleanUp,
@@ -633,7 +718,7 @@ fn run_steps(config: &Config, steps: &[Action], fault: Fault) -> (Machines, Resu
 
 /// Configurations for [`run_steps`], which between them have every kind of
 /// table and mark.
-fn step_configs() -> [Config; 4] {
+fn step_configs() -> [Config; 6] {
     let no_erase = |pages: u32| Params::without_erase(pages * 512, 512, 4).unwrap();
     [
         Config::tiny_shared(1),
@@ -641,6 +726,8 @@ fn step_configs() -> [Config; 4] {
         Config::tiny_shared_pair(1),
         // This takes several pieces to write a mark.
         Config::pair("no erase, in pieces", no_erase(4), no_erase(8)),
+        Config::tiny_sectored().with_unreadable_erased(),
+        Config::tiny_paged().with_unreadable_erased(),
     ]
 }
 

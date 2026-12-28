@@ -117,8 +117,26 @@ impl Machine {
         flash.damage(slot.offset() + offset);
     }
 
+    /// Give part of a slot bad ECC, in whole units. The device has to have ECC.
+    pub fn damage_range(&mut self, slot: Slot, range: Range<u32>) {
+        let flash = self.devices[slot.device()].flash_mut();
+        flash.damage_range(slot.offset() + range.start, range.end - range.start);
+    }
+
+    /// Make part of a slot erased, in whole units. Its device has to need an erase.
+    pub fn load_erased(&mut self, slot: Slot, range: Range<u32>) {
+        let flash = self.devices[slot.device()].flash_mut();
+        flash.load_erased(slot.offset() + range.start, range.end - range.start);
+    }
+
+    /// Whether part of a slot, in whole units, looks erased to the current boot.
+    pub fn inspect_erased(&self, slot: Slot, offset: u32, len: u32) -> bool {
+        let flash = self.devices[slot.device()].flash();
+        flash.inspect_erased(slot.offset() + offset, len)
+    }
+
     /// Part of a slot, as the current boot sees it. This fails if it has bad
-    /// ECC.
+    /// ECC, or is erased and cannot be read like that.
     pub fn inspect(&self, slot: Slot, offset: u32, len: u32) -> Result<Vec<u8>, Error> {
         let flash = self.devices[slot.device()].flash();
         flash.inspect(slot.offset() + offset, len)

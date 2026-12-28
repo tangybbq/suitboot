@@ -58,6 +58,10 @@ impl Flash for TestFlash {
         false
     }
 
+    fn can_read_erased(&self) -> bool {
+        true
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.read_unstable(offset, buf)
     }

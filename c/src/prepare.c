@@ -179,7 +179,7 @@ static enum sb_error check_copy(const struct sb_preparation *preparation,
 		if (at < preparation->copy_from) {
 			error = sb_table_compare(flash, at, piece, len);
 		} else if (at == preparation->copy_from &&
-			   sb_blank_is_value(flash, piece, len)) {
+			   sb_blank_is_left_out(flash, piece, len)) {
 			/* This would not have been written. */
 			error = sb_blank_check(flash, at, len, buffer);
 		}
@@ -314,11 +314,8 @@ static enum sb_error write_copy(const struct sb_preparation *preparation,
 		if (error != SB_OK) {
 			return error;
 		}
-		/*
-		 * Even with ECC, a blank piece is left out.  Nothing would show
-		 * whether it had been written.
-		 */
-		if (!sb_blank_is_value(flash, piece, len)) {
+		/* Even with ECC, a blank piece can be left out. */
+		if (!sb_blank_is_left_out(flash, piece, len)) {
 			error = cannot_repeat(
 				sb_flash_write(flash, at, piece, len));
 			if (error != SB_OK) {

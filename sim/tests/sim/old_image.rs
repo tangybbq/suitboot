@@ -132,7 +132,7 @@ fn check(system: &System, machine: &Machine) -> Result<(), String> {
 
 /// After a replace, the upgrade is over and is never reverted. The application can
 /// then do an upgrade as usual.
-fn check_over(system: &System, machine: &mut Machine, what: &str) {
+pub fn check_over(system: &System, machine: &mut Machine, what: &str) {
     check(system, machine).unwrap_or_else(|error| panic!("{what}: {error}"));
     boot(system, machine);
     check(system, machine).unwrap_or_else(|error| panic!("{what}: {error}"));

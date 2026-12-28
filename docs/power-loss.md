@@ -118,6 +118,10 @@ normal one, in both C and Rust:
   data may be wrong, may differ next time, or may give a read error. The
   simulator allows it.
 
+There is also a check for whether a range looks erased. It accepts unstable
+flash in the same way. After an interruption its answer can change with the
+next reset, and can disagree with what a read gives.
+
 An ECC failure is reported as its own error, separate from a power loss.
 Recovery treats it as a page with bad contents.
 

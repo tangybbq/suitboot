@@ -284,6 +284,10 @@ mod tests {
             self.flash.has_ecc()
         }
 
+        fn can_read_erased(&self) -> bool {
+            self.flash.can_read_erased()
+        }
+
         fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
             self.read_unstable(offset, buf)
         }

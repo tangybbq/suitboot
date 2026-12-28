@@ -157,7 +157,7 @@ impl<'a> Preparation<'a> {
             let piece = self.read_piece(devices, at, buffer)?;
             if at < from {
                 compare(flash, at, piece)?;
-            } else if at == from && blank::is_value(flash, piece) {
+            } else if at == from && blank::is_left_out(flash, piece) {
                 // This would not have been written.
                 let len = piece.len() as u32;
                 blank::check(flash, at, len, buffer.data())?;
@@ -243,9 +243,8 @@ impl<'a> Preparation<'a> {
         for at in self.pieces(buffer).filter(|&at| at >= from) {
             let piece = self.read_piece(devices, at, buffer)?;
             let flash = &mut *devices[dest.device()];
-            // Even with ECC, a blank piece is left out. Nothing would show
-            // whether it had been written.
-            if !blank::is_value(flash, piece) {
+            // Even with ECC, a blank piece can be left out.
+            if !blank::is_left_out(flash, piece) {
                 flash.write(at, piece).map_err(cannot_repeat)?;
             }
         }

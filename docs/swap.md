@@ -419,6 +419,7 @@ other places that can meet erased flash:
 | Whether "started" or "finished" had begun to be written | Use the check. |
 | How far the copy and the table got, next to the marks | Use the check. What was written before the last piece can be read. |
 | Whether cleaning up was done, when requesting an upgrade | Use the check. |
+| Whether the space for the copy and the table is blank | Use the check, both for a request and in the bootloader. |
 | The primary slot is empty, or was only partly copied | An error means that there is no image. The new one replaces it. |
 | Comparing the primary slot with the new image, after replacing | An error means that they differ. |
 | A destination whose erase was interrupted | An error means that it lost its old contents. |
@@ -1112,8 +1113,11 @@ larger one:
   so does the bootloader.
 - When there is no old image to keep, whole pages of the new one are
   copied.
-- Whether flash is blank is found by reading it. A device where that is an
-  error does not work.
+- If erased flash cannot be read, both images should fill their pages and
+  be equally long. Otherwise what is read can include something erased,
+  after the end of either image. The upgrade is then refused, and the old
+  image still starts. An image of the largest size is always refused if
+  that does not fill its last page.
 
 ## Open questions
 

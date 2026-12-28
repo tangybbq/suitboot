@@ -147,17 +147,21 @@ This records what has been decided and what has not. Paths starting with
   Several decisions depend on whether something is blank, such as whether a
   mark had begun to be written. An error alone cannot answer that, as an
   interrupted write gives one too. The operation alone is not enough
-  either. Blank data that is copied next to the table is left out now,
-  which is right only if it can be read back. The swap needs neither, as it
-  only reads what was written.
+  either. Blank data that is copied next to the table can be left out, but
+  only if it can be read back. The swap needs neither, as it only reads
+  what was written.
 
   The alternative was to leave it to the driver, which would do the check
   when a read fails, and return the erased value. The core would then need
   no change. But each driver would have to get this right, for ranges that
   are only partly erased as well.
 
-  This is not in the code yet. Which devices behave in which way still has
-  to be confirmed from their documentation, or on hardware.
+  The operation takes whole write units, and no buffer. A driver only has
+  to provide it if erased flash cannot be read. Without that, the core
+  compares the range itself, a few bytes at a time.
+
+  Which devices behave in which way still has to be confirmed from their
+  documentation, or on hardware.
   [swap.md](swap.md#flash-that-cannot-be-read-once-erased) lists every
   place that can meet erased flash.
 - **Marks have no upgrade ID**, and mean the same in every upgrade. They

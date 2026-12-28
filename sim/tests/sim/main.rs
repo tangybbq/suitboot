@@ -161,4 +161,5 @@ mod swap;
 mod test_flash;
 mod test_swap;
 mod trailers;
+mod unreadable;
 mod upgrades;

@@ -23,16 +23,17 @@ pub struct Params {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Erase {
     value: u8,
+    can_read: bool,
     rewrite_limit: u32,
 }
 
 impl Params {
     /// A device with uniform sectors or pages.
     ///
-    /// It has an erased value of `0xff` and no ECC. The rewrite limit is one
-    /// if the device is sectored, and zero if it is paged. Real limits are
-    /// rarely documented and cannot be tested, so these are what the design
-    /// assumes.
+    /// It has an erased value of `0xff`, which can be read, and no ECC. The
+    /// rewrite limit is one if the device is sectored, and zero if it is paged.
+    /// Real limits are rarely documented and cannot be tested, so these are what
+    /// the design assumes.
     pub fn new(size: u32, erase_size: u32, write_size: u32) -> Result<Self, ParamsError> {
         if size == 0 || erase_size == 0 || write_size == 0 {
             return Err(ParamsError::Zero);
@@ -50,6 +51,7 @@ impl Params {
             ecc: false,
             erase: Some(Erase {
                 value: 0xff,
+                can_read: true,
                 rewrite_limit: if write_size == erase_size { 0 } else { 1 },
             }),
         })
@@ -110,8 +112,28 @@ impl Params {
 
     /// Change whether the device has ECC. If it does, an interrupted write
     /// unit may fail to read.
+    ///
+    /// # Panics
+    ///
+    /// If this takes the ECC away from a device whose erased flash cannot be read.
     pub fn with_ecc(mut self, ecc: bool) -> Self {
+        assert!(
+            ecc || self.can_read_erased(),
+            "only a device with ECC can fail to read erased flash"
+        );
         self.ecc = ecc;
+        self
+    }
+
+    /// Make it an error to read erased flash, which also gives the device ECC. A unit
+    /// that the erased value was written to can still be read.
+    ///
+    /// # Panics
+    ///
+    /// If the device needs no erase.
+    pub fn with_unreadable_erased(mut self) -> Self {
+        self.erase_mut("erased flash").can_read = false;
+        self.ecc = true;
         self
     }
 
@@ -155,6 +177,11 @@ impl Params {
     /// Whether the device has ECC.
     pub fn has_ecc(&self) -> bool {
         self.ecc
+    }
+
+    /// Whether erased flash can be read. This is true if the device needs no erase.
+    pub fn can_read_erased(&self) -> bool {
+        self.erase.as_ref().is_none_or(|erase| erase.can_read)
     }
 
     /// How many times a write unit may be written again without an erase, or

@@ -47,6 +47,12 @@ enum Appearance {
     Hole(Draw),
 }
 
+/// Keys for [`Draw::branch`] that are past the end of any device, for choices that
+/// are about a whole range.
+const HOLE_START: u64 = u64::MAX;
+const HOLE_LEN: u64 = u64::MAX - 1;
+const CHECK: u64 = u64::MAX - 2;
+
 impl Interruption {
     pub(crate) fn new(
         operation: Operation,
@@ -81,7 +87,7 @@ impl Interruption {
     ) -> Result<(), Error> {
         match self.appearance(board) {
             Appearance::Old => self.read_old(offset, unit),
-            Appearance::New => Ok(()),
+            Appearance::New => self.read_new(params),
             Appearance::Hole(draw) if !self.is_in_hole(draw, offset, unit.len()) => {
                 self.read_old(offset, unit)
             }
@@ -93,7 +99,9 @@ impl Interruption {
                     params.erased_value(),
                 ) {
                     (0, _) => self.read_old(offset, unit),
-                    (1, _) => Ok(()),
+                    (1, _) => self.read_new(params),
+                    // Where erased flash cannot be read, this is as if the erased
+                    // value had been written.
                     (2, Some(erased)) => {
                         unit.fill(erased);
                         Ok(())
@@ -114,6 +122,32 @@ impl Interruption {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Whether the write unit at `offset` looks erased, on a device where erased
+    /// flash cannot be read. `can_read` is whether it can be read in this boot.
+    ///
+    /// The check may measure the cells in another way than a read does, so the two
+    /// need not agree, wherever the operation was interrupted. As for reading, this
+    /// is often the same for the whole range, as that is what misleads recovery.
+    pub(crate) fn looks_erased(&self, board: &Board, offset: u32, can_read: bool) -> bool {
+        let draw = board.draw(self.moment);
+        let draw = match board.varies(self.moment) {
+            Some(boot) => draw.branch(boot),
+            None => draw,
+        };
+        // Without the place and the point, one seed would give the same answer
+        // wherever power is lost.
+        let draw = draw
+            .branch(CHECK)
+            .branch(self.offset.into())
+            .branch(self.point as u64);
+        match draw.value() % 4 {
+            0 => true,
+            1 => false,
+            2 => !can_read,
+            _ => draw.branch(offset.into()).value().is_multiple_of(2),
         }
     }
 
@@ -149,14 +183,20 @@ impl Interruption {
     /// Whether a write unit is in the stretch that is damaged. It has at least
     /// one unit, so a range of only one is always in it.
     fn is_in_hole(&self, draw: Draw, offset: u32, unit_size: usize) -> bool {
-        // These keys are past the end of any device.
-        let choose =
-            |key: u64, count: usize| (draw.branch(u64::MAX - key).value() % count as u64) as usize;
+        let choose = |key: u64, count: usize| (draw.branch(key).value() % count as u64) as usize;
         let units = self.old.len() / unit_size;
-        let start = choose(0, units);
-        let len = 1 + choose(1, units - start);
+        let start = choose(HOLE_START, units);
+        let len = 1 + choose(HOLE_LEN, units - start);
         let unit = (offset - self.offset) as usize / unit_size;
         (start..start + len).contains(&unit)
+    }
+
+    /// Read what a unit has if the operation finished, which is there already.
+    fn read_new(&self, params: &Params) -> Result<(), Error> {
+        if self.operation == Operation::Erase && !params.can_read_erased() {
+            return Err(Error::Ecc);
+        }
+        Ok(())
     }
 
     fn read_old(&self, offset: u32, unit: &mut [u8]) -> Result<(), Error> {

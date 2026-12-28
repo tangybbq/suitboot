@@ -24,6 +24,8 @@ use crate::power::Point;
 /// - writing a unit again more often than its device allows
 /// - writing after an interrupted erase, without erasing again
 /// - [`read`](Flash::read) of an unstable range, even if its data is right
+/// - [`looks_erased`](Flash::looks_erased) for no bytes, or on a device that needs
+///   no erase
 /// - any operation after power was lost, until the board is restarted
 ///
 /// The three about writing do not apply to memory that needs no erase. There,
@@ -31,6 +33,10 @@ use crate::power::Point;
 /// interrupted, and does not make unstable flash stable.
 ///
 /// A write or erase of no bytes does nothing, and cannot be interrupted.
+///
+/// If [erased flash cannot be read](Params::with_unreadable_erased), both ways to
+/// read it fail with bad ECC. After an interruption, `looks_erased` can then give
+/// either answer, whatever a read gives. On other devices it compares what is read.
 #[derive(Debug)]
 pub struct SimFlash {
     board: Board,
@@ -126,7 +132,9 @@ impl SimFlash {
     /// This does not count as an operation, and works while the power is off.
     /// The range becomes stable, whatever was there before. As with most
     /// programmers, units that would be blank are left erased, so they can
-    /// still be written. If the device needs no erase, there are none.
+    /// still be written. If the device needs no erase, there are none. If erased
+    /// flash cannot be read, blank units are written as well, as the data could not
+    /// be read back. [`load_erased`](Self::load_erased) leaves them erased.
     ///
     /// # Panics
     ///
@@ -142,37 +150,66 @@ impl SimFlash {
             data.len()
         );
         self.data[range.clone()].copy_from_slice(data);
-        let erased = self.params.erased_value();
+        let left_out = self
+            .params
+            .erased_value()
+            .filter(|_| self.params.can_read_erased());
         let units = self.units_in(&range);
         for (unit, bytes) in self.units[units].iter_mut().zip(data.chunks(write_size)) {
-            let blank = bytes.iter().all(|&byte| Some(byte) == erased);
+            let blank = bytes.iter().all(|&byte| Some(byte) == left_out);
             *unit = if blank { Unit::ERASED } else { Unit::WRITTEN };
         }
     }
 
-    /// Make the unit at `offset` have bad ECC, as if it had worn out or been
-    /// interrupted long ago.
-    ///
-    /// It is stable, and always fails to read, until it is erased, or written if
-    /// the device needs no erase. As with [`load`](Self::load), this is not an
-    /// operation.
+    /// Make a range erased, as a programmer would before a test. As with
+    /// [`load`](Self::load), this is not an operation, and the range becomes stable.
     ///
     /// # Panics
     ///
-    /// If the offset is not aligned to the write size, or not within the device,
-    /// or the device has no ECC.
+    /// If the range is not aligned to the write size, or not within the device, or
+    /// the device needs no erase.
+    pub fn load_erased(&mut self, offset: u32, len: u32) {
+        let erased = self.params.erased_value();
+        let erased = erased.expect("the device should need an erase");
+        self.load(offset, &vec![erased; len as usize]);
+        let range = self.harness_range("load_erased", offset, len as usize);
+        let units = self.units_in(&range);
+        self.units[units].fill(Unit::ERASED);
+    }
+
+    /// Make the unit at `offset` have bad ECC, as if it had worn out or been
+    /// interrupted long ago. See [`damage_range`](Self::damage_range).
+    ///
+    /// # Panics
+    ///
+    /// As for that.
     pub fn damage(&mut self, offset: u32) {
+        self.damage_range(offset, self.params.write_size());
+    }
+
+    /// Make every unit in a range have bad ECC.
+    ///
+    /// It is stable, always fails to read, and does not look erased, until it is
+    /// erased, or written if the device needs no erase. As with
+    /// [`load`](Self::load), this is not an operation.
+    ///
+    /// # Panics
+    ///
+    /// If the range is not aligned to the write size, or not within the device,
+    /// or the device has no ECC.
+    pub fn damage_range(&mut self, offset: u32, len: u32) {
         let write_size = self.params.write_size();
-        let range = self.harness_range("damage", offset, write_size as usize);
+        let range = self.harness_range("damage", offset, len as usize);
         assert!(self.params.has_ecc(), "the device has no ECC");
         assert!(
-            offset.is_multiple_of(write_size),
-            "{offset:#x} is not aligned"
+            offset.is_multiple_of(write_size) && len.is_multiple_of(write_size),
+            "damage to {len} bytes at {offset:#x} is not aligned"
         );
-        self.units[range.start / write_size as usize] = Unit {
+        let units = self.units_in(&range);
+        self.units[units].fill(Unit {
             state: State::Damaged,
             rewrites: 0,
-        };
+        });
     }
 
     /// Look at contents directly, with the result that an unstable read
@@ -189,6 +226,18 @@ impl SimFlash {
         let mut data = vec![0; range.len()];
         self.fetch(range, &mut data)?;
         Ok(data)
+    }
+
+    /// Whether a range looks erased in this boot. As with
+    /// [`inspect`](Self::inspect), this does not count as an operation.
+    ///
+    /// # Panics
+    ///
+    /// If the range is not within the device.
+    pub fn inspect_erased(&self, offset: u32, len: u32) -> bool {
+        let range = self.harness_range("inspect_erased", offset, len as usize);
+        self.units_in(&range)
+            .all(|index| self.is_unit_erased(index))
     }
 
     /// The ranges that are unstable, in order, with adjacent ones combined.
@@ -329,6 +378,7 @@ impl SimFlash {
             let interruption = match &self.units[index].state {
                 State::Damaged => return Err(Error::Ecc),
                 State::Interrupted(interruption) => interruption,
+                State::Erased if !self.params.can_read_erased() => return Err(Error::Ecc),
                 State::Erased | State::Written => continue,
             };
             let start = index * write_size;
@@ -342,6 +392,25 @@ impl SimFlash {
                 .copy_from_slice(&unit[from - start..to - start]);
         }
         Ok(())
+    }
+
+    /// Whether the current boot finds that a unit looks erased.
+    fn is_unit_erased(&self, index: usize) -> bool {
+        let write_size = self.params.write_size() as usize;
+        let start = index * write_size;
+        let mut data = vec![0; write_size];
+        let read = self.fetch(start..start + write_size, &mut data);
+        if self.params.can_read_erased() {
+            let erased = self.params.erased_value();
+            return read.is_ok() && data.iter().all(|&byte| Some(byte) == erased);
+        }
+        match &self.units[index].state {
+            State::Erased => true,
+            State::Written | State::Damaged => false,
+            State::Interrupted(interruption) => {
+                interruption.looks_erased(&self.board, start as u32, read.is_ok())
+            }
+        }
     }
 
     /// Record that an operation on `range` is about to be interrupted, while
@@ -386,6 +455,10 @@ impl Flash for SimFlash {
         self.params.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.params.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let range = self.check("read", offset, buf.len(), 1)?;
         let units = self.units_in(&range);
@@ -404,6 +477,25 @@ impl Flash for SimFlash {
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let range = self.check("read_unstable", offset, buf.len(), 1)?;
         self.fetch(range, buf)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        let range = self.check(
+            "looks_erased",
+            offset,
+            len as usize,
+            self.params.write_size(),
+        )?;
+        let problem = if range.is_empty() {
+            "it is empty"
+        } else if self.params.erased_value().is_none() {
+            "the device needs no erase"
+        } else {
+            return Ok(self.inspect_erased(offset, len));
+        };
+        Err(self.board.violation(format!(
+            "looks_erased of {len} bytes at {offset:#x}: {problem}"
+        )))
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {

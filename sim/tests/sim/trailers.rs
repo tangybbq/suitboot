@@ -107,6 +107,10 @@ impl Flash for Shape {
         false
     }
 
+    fn can_read_erased(&self) -> bool {
+        true
+    }
+
     fn read(&self, _offset: u32, _buf: &mut [u8]) -> Result<(), Error> {
         Err(Error::Device)
     }

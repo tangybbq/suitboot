@@ -43,10 +43,13 @@ uint32_t sb_flash_erase_size(const struct sb_flash *);
 uint32_t sb_flash_write_size(const struct sb_flash *);
 bool sb_flash_erased_value(const struct sb_flash *, uint8_t *);
 bool sb_flash_has_ecc(const struct sb_flash *);
+bool sb_flash_can_read_erased(const struct sb_flash *);
 enum sb_error sb_flash_read(const struct sb_flash *, uint32_t, uint8_t *,
 			    size_t);
 enum sb_error sb_flash_read_unstable(const struct sb_flash *, uint32_t,
 				     uint8_t *, size_t);
+enum sb_error sb_flash_looks_erased(const struct sb_flash *, uint32_t, uint32_t,
+				    bool *);
 enum sb_error sb_flash_write(struct sb_flash *, uint32_t, const uint8_t *,
 			     size_t);
 enum sb_error sb_flash_erase(struct sb_flash *, uint32_t, uint32_t);
@@ -140,6 +143,7 @@ void sb_check_callbacks(const struct sb_flash *flash)
 	bool (*optional_byte)(void *, uint8_t *);
 	bool (*flag)(void *);
 	enum sb_error (*read)(void *, uint32_t, uint8_t *, size_t);
+	enum sb_error (*check)(void *, uint32_t, uint32_t, bool *);
 	enum sb_error (*write)(void *, uint32_t, const uint8_t *, size_t);
 	enum sb_error (*erase)(void *, uint32_t, uint32_t);
 
@@ -148,14 +152,17 @@ void sb_check_callbacks(const struct sb_flash *flash)
 	number = flash->write_size;
 	optional_byte = flash->erased_value;
 	flag = flash->has_ecc;
+	flag = flash->can_read_erased;
 	read = flash->read;
 	read = flash->read_unstable;
+	check = flash->looks_erased;
 	write = flash->write;
 	erase = flash->erase;
 	(void)number;
 	(void)optional_byte;
 	(void)flag;
 	(void)read;
+	(void)check;
 	(void)write;
 	(void)erase;
 }
@@ -257,8 +264,10 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_flash, write_size),
 		FIELD(struct sb_flash, erased_value),
 		FIELD(struct sb_flash, has_ecc),
+		FIELD(struct sb_flash, can_read_erased),
 		FIELD(struct sb_flash, read),
 		FIELD(struct sb_flash, read_unstable),
+		FIELD(struct sb_flash, looks_erased),
 		FIELD(struct sb_flash, write),
 		FIELD(struct sb_flash, erase),
 		TYPE(struct sb_slot),

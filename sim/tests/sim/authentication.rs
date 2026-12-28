@@ -559,12 +559,20 @@ impl Flash for Watched<'_> {
         self.flash.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.flash.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read(offset, buf)
     }
 
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read_unstable(offset, buf)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        self.flash.looks_erased(offset, len)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
@@ -815,6 +823,10 @@ impl Flash for Faulty<'_> {
         self.flash.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.flash.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.call(false)?;
         self.flash.read(offset, buf)
@@ -823,6 +835,15 @@ impl Flash for Faulty<'_> {
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.call(false)?;
         self.flash.read_unstable(offset, buf)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        match self.call(false) {
+            // This is how the check says that something cannot be read.
+            Err(Error::Ecc) => return Ok(false),
+            result => result?,
+        }
+        self.flash.looks_erased(offset, len)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {

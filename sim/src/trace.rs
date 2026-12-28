@@ -130,12 +130,20 @@ impl Flash for Traced {
         self.flash.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.flash.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read(offset, buf)
     }
 
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.flash.read_unstable(offset, buf)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        self.flash.looks_erased(offset, len)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {

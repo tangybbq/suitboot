@@ -17,7 +17,8 @@ pub use crate::error::Error;
 ///   sectors of varying sizes is presented as uniform, with the size of its
 ///   largest sector.
 /// - Writes are aligned to the write size, and erases to the erase size, in
-///   both offset and length. Reads need no alignment.
+///   both offset and length. So is a check for erased flash, to the write size.
+///   Reads need no alignment.
 /// - Every operation is within the device.
 /// - A location is erased before it is written. Some devices allow the same
 ///   data to be written again without an erase, a limited number of times.
@@ -56,6 +57,16 @@ pub trait Flash {
     /// same as one that is erased, so blank pages are handled differently.
     fn has_ecc(&self) -> bool;
 
+    /// Whether erased flash can be read, which then gives the erased value.
+    ///
+    /// Only a device with ECC can say that it cannot. Reading any range with an
+    /// erased unit in it then fails with [`Error::Ecc`], in both of the read
+    /// operations. A unit that the erased value was written to can still be read,
+    /// and [`looks_erased`](Self::looks_erased) has to tell the two apart.
+    ///
+    /// This is true if the device needs no erase, as none of it is ever erased.
+    fn can_read_erased(&self) -> bool;
+
     /// Read data that the caller claims is stable.
     ///
     /// Use [`read_unstable`](Self::read_unstable) for anything that may have
@@ -71,6 +82,50 @@ pub trait Flash {
     /// There should be very few uses of this. If it fails, the contents of
     /// `buf` are unspecified.
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error>;
+
+    /// Check whether a range looks erased, so that it could be written.
+    ///
+    /// Both `offset` and `len` are aligned to the write size, and `len` is not
+    /// zero. The device has to have an erased value. If it needs no erase, there is
+    /// nothing to look for, and this is never called.
+    ///
+    /// The result is only true if all of the range looks erased. What cannot be
+    /// read, and is not erased either, gives false and not [`Error::Ecc`]. Any
+    /// error is a failure of the device, and says nothing about the range.
+    ///
+    /// **This does not show that an erase completed**, or that nothing was written.
+    /// The range may be unstable, as for [`read_unstable`](Self::read_unstable).
+    /// After an interrupted erase or write, the result can be either, and it can
+    /// differ after the next reset. It can also disagree with what a read gives:
+    /// something that looks erased may still read as data, and something that does
+    /// not may read as the erased value, or fail to.
+    ///
+    /// If the erased value was written to a unit, and that completed, this may only
+    /// be true if [erased flash can be read](Self::can_read_erased).
+    ///
+    /// This compares the range with the erased value, a few bytes at a time. That
+    /// is all that is needed if erased flash can be read, though a device may have a
+    /// faster way. If it cannot be read, the driver has to replace this, and until
+    /// then it fails with [`Error::Device`].
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        let Some(erased) = self.erased_value().filter(|_| self.can_read_erased()) else {
+            return Err(Error::Device);
+        };
+        let mut buf = [0; 32];
+        let mut done = 0;
+        while done < len {
+            let piece = &mut buf[..(len - done).min(32) as usize];
+            match self.read_unstable(offset + done, piece) {
+                Err(Error::Ecc) => return Ok(false),
+                result => result?,
+            }
+            if piece.iter().any(|&byte| byte != erased) {
+                return Ok(false);
+            }
+            done += piece.len() as u32;
+        }
+        Ok(true)
+    }
 
     /// Write `data`, returning once the write has completed.
     ///

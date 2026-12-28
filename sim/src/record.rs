@@ -14,6 +14,8 @@ pub enum Call {
     Read(usize, u32, usize),
     /// The offset and the length.
     ReadUnstable(usize, u32, usize),
+    /// The offset and the length, and whether it looked erased.
+    LooksErased(usize, u32, u32, bool),
     /// The offset and the data.
     Write(usize, u32, Vec<u8>),
     /// The offset and the length.
@@ -24,7 +26,8 @@ pub enum Call {
 pub type Calls = Vec<(Call, Result<(), Error>)>;
 
 /// Which call fails without reaching the device, counting from zero, and how.
-/// If it is not a read, bad ECC does not apply.
+/// Bad ECC does not apply to a change. A check for erased flash does not fail with
+/// it either, but finds that the range is not erased.
 pub type Fault = Option<(usize, Error)>;
 
 /// A device that records the calls to it.
@@ -75,6 +78,10 @@ impl Flash for Recorded<'_> {
         self.flash.has_ecc()
     }
 
+    fn can_read_erased(&self) -> bool {
+        self.flash.can_read_erased()
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let result = self.fault(true).and_then(|()| self.flash.read(offset, buf));
         self.record(Call::Read(self.device, offset, buf.len()), result)
@@ -85,6 +92,18 @@ impl Flash for Recorded<'_> {
             .fault(true)
             .and_then(|()| self.flash.read_unstable(offset, buf));
         self.record(Call::ReadUnstable(self.device, offset, buf.len()), result)
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        let result = match self.fault(true) {
+            Err(Error::Ecc) => Ok(false),
+            Err(error) => Err(error),
+            Ok(()) => self.flash.looks_erased(offset, len),
+        };
+        let found = result.unwrap_or(false);
+        let call = Call::LooksErased(self.device, offset, len, found);
+        self.record(call, result.map(|_| ()))?;
+        Ok(found)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {

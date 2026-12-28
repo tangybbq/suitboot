@@ -481,7 +481,7 @@ impl Lifetime {
 }
 
 /// The images of several upgrades: the first one, and then the [`steps`].
-type Images = (&'static str, &'static str);
+pub type Images = (&'static str, &'static str);
 
 /// Images of one page. These confirm, start again with the marks of that,
 /// revert, and ask for the same upgrade again. The
@@ -513,7 +513,7 @@ fn configs(count: u32) -> Vec<Config> {
 
 /// Search every combination of configurations, images and seeds that is in one
 /// part of the work.
-fn exhaustive(
+pub fn exhaustive(
     code: Code,
     configs: &[Config],
     images: &[Images],
@@ -579,15 +579,21 @@ fn one_upgrade_survives_three_losses(code: Code, index: usize) {
 /// An interrupted erase can leave any of the table and the marks intact, so
 /// this tries many seeds. An exhaustive search has the same few at every point.
 fn many_ways_to_be_interrupted(code: Code, index: usize) {
+    sample_images(code, &configs(1), &SHORT, seeds(code, SAMPLES), index);
+}
+
+/// Sample every combination of configurations and images that is in one part of the
+/// work, with `count` seeds for each search.
+pub fn sample_images(code: Code, configs: &[Config], images: &[Images], count: u64, index: usize) {
     let mut total = Stats::default();
-    let work = configs(1)
-        .into_iter()
-        .flat_map(|config| SHORT.map(|images| (config.clone(), images)));
+    let work = configs
+        .iter()
+        .flat_map(|config| images.iter().map(move |images| (config, images)));
     for (config, (first, text)) in part(work, index) {
-        let lifetime = Lifetime::new(code, &config, first, steps(text));
-        let most = most_losses(&config);
+        let lifetime = Lifetime::new(code, config, first, steps(text));
+        let most = most_losses(config);
         for search in [Search::single_loss(2), Search::further_losses(most, 2)] {
-            match search.sample(&lifetime.scenario(), 0..seeds(code, SAMPLES)) {
+            match search.sample(&lifetime.scenario(), 0..count) {
                 Ok(stats) => total.add(stats),
                 Err(failure) => panic!("{failure}"),
             }

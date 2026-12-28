@@ -5,16 +5,6 @@
 #include "buffer.h"
 #include "pages.h"
 
-bool sb_blank_is_value(const struct sb_flash *flash, const uint8_t *data,
-		       size_t len)
-{
-	uint8_t blank;
-	if (!sb_flash_erased_value(flash, &blank)) {
-		blank = 0;
-	}
-	return sb_all_equal(data, len, blank);
-}
-
 /* Make memory that needs no erase blank. */
 static enum sb_error overwrite(struct sb_flash *flash, uint32_t offset,
 			       uint32_t size, const struct sb_buffer *buffer)
@@ -47,18 +37,23 @@ enum sb_error sb_blank_wipe(struct sb_flash *flash, uint32_t offset,
 	return overwrite(flash, offset, size, buffer);
 }
 
-enum sb_error sb_blank_is_blank(const struct sb_flash *flash, uint32_t offset,
-				uint32_t size, const struct sb_buffer *buffer,
-				bool *blank)
+bool sb_blank_is_left_out(const struct sb_flash *flash, const uint8_t *data,
+			  size_t len)
 {
-	enum sb_error error = sb_blank_check(flash, offset, size, buffer);
-	*blank = error == SB_OK;
-	return error == SB_ERROR_NOT_ERASED ? SB_OK : error;
+	uint8_t blank;
+	if (!sb_flash_erased_value(flash, &blank)) {
+		blank = 0;
+	}
+	return sb_flash_can_read_erased(flash) &&
+	       sb_all_equal(data, len, blank);
 }
 
-enum sb_error sb_blank_check(const struct sb_flash *flash, uint32_t offset,
-			     uint32_t size, const struct sb_buffer *buffer)
+/* The same as sb_blank_is_blank(), for memory that needs no erase. */
+static enum sb_error is_zero(const struct sb_flash *flash, uint32_t offset,
+			     uint32_t size, const struct sb_buffer *buffer,
+			     bool *zero)
 {
+	*zero = false;
 	uint8_t *buf = sb_buffer_data(buffer);
 	uint32_t done = 0;
 	while (done < size) {
@@ -67,13 +62,44 @@ enum sb_error sb_blank_check(const struct sb_flash *flash, uint32_t offset,
 		enum sb_error error =
 			sb_flash_read_unstable(flash, offset + done, buf, len);
 		if (error != SB_OK) {
-			return error == SB_ERROR_ECC ? SB_ERROR_NOT_ERASED :
-						       error;
+			return error == SB_ERROR_ECC ? SB_OK : error;
 		}
-		if (!sb_blank_is_value(flash, buf, len)) {
-			return SB_ERROR_NOT_ERASED;
+		if (!sb_all_equal(buf, len, 0)) {
+			return SB_OK;
 		}
 		done += (uint32_t)len;
 	}
+	*zero = true;
 	return SB_OK;
+}
+
+enum sb_error sb_blank_is_blank(const struct sb_flash *flash, uint32_t offset,
+				uint32_t size, const struct sb_buffer *buffer,
+				bool *blank)
+{
+	*blank = true;
+	if (size == 0) {
+		return SB_OK;
+	}
+	uint8_t erased;
+	if (sb_flash_erased_value(flash, &erased)) {
+		/*
+		 * A read may fail for flash that is erased, so it cannot show
+		 * this.
+		 */
+		return sb_flash_looks_erased(flash, offset, size, blank);
+	}
+	return is_zero(flash, offset, size, buffer, blank);
+}
+
+enum sb_error sb_blank_check(const struct sb_flash *flash, uint32_t offset,
+			     uint32_t size, const struct sb_buffer *buffer)
+{
+	bool blank;
+	enum sb_error error =
+		sb_blank_is_blank(flash, offset, size, buffer, &blank);
+	if (error != SB_OK) {
+		return error;
+	}
+	return blank ? SB_OK : SB_ERROR_NOT_ERASED;
 }

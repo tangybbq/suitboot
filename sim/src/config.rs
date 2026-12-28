@@ -233,6 +233,24 @@ impl Config {
         self
     }
 
+    /// The same, but erased flash cannot be read, on every device that has to be
+    /// erased. These have ECC.
+    pub fn with_unreadable_erased(mut self) -> Self {
+        for index in 0..self.devices.len() {
+            self = self.with_unreadable_erased_on(index);
+        }
+        self
+    }
+
+    /// The same, but only on one device.
+    pub fn with_unreadable_erased_on(mut self, device: usize) -> Self {
+        let params = &mut self.devices[device];
+        if params.erased_value().is_some() {
+            *params = params.clone().with_unreadable_erased();
+        }
+        self
+    }
+
     /// The parameters of each device.
     pub fn devices(&self) -> &[Params] {
         &self.devices
@@ -313,12 +331,17 @@ impl fmt::Display for Config {
         for (index, device) in self.devices.iter().enumerate() {
             write!(
                 f,
-                "; device {index}: size {:#x}, erase {}, write {}, erased value {:x?}, {}ECC, \
+                "; device {index}: size {:#x}, erase {}, write {}, erased value {:x?}{}, {}ECC, \
                  rewrite limit {:?}",
                 device.size(),
                 device.erase_size(),
                 device.write_size(),
                 device.erased_value(),
+                if device.can_read_erased() {
+                    ""
+                } else {
+                    " that cannot be read"
+                },
                 if device.has_ecc() { "" } else { "no " },
                 device.rewrite_limit(),
             )?;

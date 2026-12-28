@@ -24,6 +24,7 @@ upgrade_on_both! {
     a_reset_after_every_write_ends_the_request,
     what_was_not_written_by_the_bootloader_is_refused,
     only_the_last_piece_is_written_again,
+    a_blank_copy_next_to_the_table_is_not_written,
     the_old_image_need_not_be_good,
     the_table_covers_the_larger_image,
     the_rest_of_the_last_page_has_to_be_blank_if_it_is_used,
@@ -50,6 +51,15 @@ fn requested(system: &System, seed: u64) -> Machine {
     system.load(&mut machine);
     ask(system, &mut machine);
     machine
+}
+
+/// Nothing would show later whether a blank piece had been written, so it is left out
+/// if erased flash can be read. Otherwise it is written, as `unreadable` tests.
+fn a_blank_copy_next_to_the_table_is_not_written(code: Code) {
+    for config in [Config::tiny_shared(1), Config::tiny_shared_pair(1)] {
+        let [blank, other] = ["_", "a"].map(|old| points(&System::new(code, &config, old, "b")));
+        assert!(blank < other, "{blank} and {other} points: {config}");
+    }
 }
 
 /// Everything that the application does to ask for the new image.

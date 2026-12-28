@@ -239,18 +239,25 @@ What is in flash, and the application's part:
       and whether it still shows that the rule is needed.
 
 Images of different sizes, and flash that cannot be read. The design is in
-`docs/swap.md`, and both models have it. The code does not do it yet:
+`docs/swap.md`, and both models have it. The code only has some of it yet:
 
 - [x] Work out the design, and change the models.
 - [x] **Decide** how a device shows that erased flash cannot be read: a
       property, and an operation that checks for erased flash.
 - [x] **Decide** whether a revert repairs the end of a longer old image, if
       the new one wrote over it. It does, and both models have it.
-- [ ] **The flash interface**, in both languages: the property, and the
+- [x] **The flash interface**, in both languages: the property, and the
       check for erased flash. Use the check wherever something has to be
       blank.
-- [ ] **The simulator**: parts where reading erased flash is an error. Also
+- [x] **The simulator**: parts where reading erased flash is an error. Also
       a way to make any range unreadable without a power loss.
+- [ ] **Decide** when the tests of several upgrades end the assumption
+      about interrupted flash. `lifetimes.rs` ends it on every boot that
+      finds the upgrade over. `docs/swap.md` and the model keep it until
+      cleaning up is done, so those tests are harsher than the design
+      promises. One seed in some hundreds then fails on sectored flash, if
+      the erase of the marks is interrupted and a reset comes before
+      "closed" is written.
 - [ ] **Rust**: the sizes in the table, with a new version of its format,
       hashes and copies that end with the image, the copies in advance, the
       new recovery, the repair at the end of a revert, and replacing an

@@ -51,8 +51,12 @@ mod c {
         pub write_size: unsafe extern "C" fn(*mut c_void) -> u32,
         pub erased_value: unsafe extern "C" fn(*mut c_void, *mut u8) -> bool,
         pub has_ecc: unsafe extern "C" fn(*mut c_void) -> bool,
+        pub can_read_erased: unsafe extern "C" fn(*mut c_void) -> bool,
         pub read: unsafe extern "C" fn(*mut c_void, u32, *mut u8, usize) -> sb_error,
         pub read_unstable: unsafe extern "C" fn(*mut c_void, u32, *mut u8, usize) -> sb_error,
+        /// This can be null.
+        pub looks_erased:
+            Option<unsafe extern "C" fn(*mut c_void, u32, u32, *mut bool) -> sb_error>,
         pub write: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> sb_error,
         pub erase: unsafe extern "C" fn(*mut c_void, u32, u32) -> sb_error,
     }
@@ -209,6 +213,7 @@ mod c {
         pub fn sb_flash_write_size(flash: *const sb_flash) -> u32;
         pub fn sb_flash_erased_value(flash: *const sb_flash, value: *mut u8) -> bool;
         pub fn sb_flash_has_ecc(flash: *const sb_flash) -> bool;
+        pub fn sb_flash_can_read_erased(flash: *const sb_flash) -> bool;
         pub fn sb_flash_read(
             flash: *const sb_flash,
             offset: u32,
@@ -220,6 +225,12 @@ mod c {
             offset: u32,
             buf: *mut u8,
             len: usize,
+        ) -> sb_error;
+        pub fn sb_flash_looks_erased(
+            flash: *const sb_flash,
+            offset: u32,
+            len: u32,
+            erased: *mut bool,
         ) -> sb_error;
         pub fn sb_flash_write(
             flash: *mut sb_flash,
@@ -513,6 +524,10 @@ unsafe extern "C" fn has_ecc(context: *mut c_void) -> bool {
     unsafe { with_context(context, |context| context.flash.has_ecc()) }
 }
 
+unsafe extern "C" fn can_read_erased(context: *mut c_void) -> bool {
+    unsafe { with_context(context, |context| context.flash.can_read_erased()) }
+}
+
 unsafe extern "C" fn read(
     context: *mut c_void,
     offset: u32,
@@ -535,6 +550,21 @@ unsafe extern "C" fn read_unstable(
         context.read("read_unstable", buf, len, |flash, data| {
             flash.read_unstable(offset, data)
         })
+    };
+    result_to_c(unsafe { with_context(context, call) })
+}
+
+unsafe extern "C" fn looks_erased(
+    context: *mut c_void,
+    offset: u32,
+    len: u32,
+    erased: *mut bool,
+) -> c::sb_error {
+    let call = |context: &mut Context<'_>| {
+        context.check_buffer("looks_erased", erased.cast(), 1)?;
+        let found = context.flash.looks_erased(offset, len)?;
+        unsafe { erased.write(found) };
+        Ok(())
     };
     result_to_c(unsafe { with_context(context, call) })
 }
@@ -594,8 +624,10 @@ fn with_devices<R>(
             write_size,
             erased_value,
             has_ecc,
+            can_read_erased,
             read,
             read_unstable,
+            looks_erased: Some(looks_erased),
             write,
             erase,
         })
@@ -980,6 +1012,10 @@ impl Flash for Remote {
         unsafe { c::sb_flash_has_ecc(self.0) }
     }
 
+    fn can_read_erased(&self) -> bool {
+        unsafe { c::sb_flash_can_read_erased(self.0) }
+    }
+
     fn read(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let (data, len) = (buf.as_mut_ptr(), buf.len());
         result_from_c(unsafe { c::sb_flash_read(self.0, offset, data, len) })
@@ -988,6 +1024,12 @@ impl Flash for Remote {
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let (data, len) = (buf.as_mut_ptr(), buf.len());
         result_from_c(unsafe { c::sb_flash_read_unstable(self.0, offset, data, len) })
+    }
+
+    fn looks_erased(&self, offset: u32, len: u32) -> Result<bool, Error> {
+        let mut erased = false;
+        result_from_c(unsafe { c::sb_flash_looks_erased(self.0, offset, len, &mut erased) })?;
+        Ok(erased)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Error> {
@@ -1001,6 +1043,7 @@ impl Flash for Remote {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::mem::{align_of, offset_of, size_of};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -1045,8 +1088,10 @@ mod tests {
             write_size,
             erased_value,
             has_ecc,
+            can_read_erased,
             read,
             read_unstable,
+            looks_erased,
             write,
             erase
         );
@@ -1170,6 +1215,10 @@ mod tests {
                 "null pointer to write",
             );
             assert_fault(
+                |f| c::sb_flash_looks_erased(f, 0, 8, ptr::null_mut()),
+                "null pointer to looks_erased",
+            );
+            assert_fault(
                 |f| c::sb_flash_read(f, 0, buf, usize::MAX),
                 "greater than the device to read",
             );
@@ -1202,11 +1251,13 @@ mod tests {
         let params = Params::new(256, 64, 8)
             .unwrap()
             .with_erased_value(0xa5)
-            .with_ecc(true);
+            .with_unreadable_erased();
         let mut first = device(&board);
         let mut second = SimFlash::new(params, &board);
         through_c(&mut [&mut first, &mut second], |devices| {
             assert!(!devices[0].has_ecc());
+            assert!(devices[0].can_read_erased());
+            assert_eq!(devices[0].looks_erased(0, 128), Ok(true));
             let flash = &mut *devices[1];
             assert_eq!(flash.size(), 256);
             assert_eq!(flash.erase_size(), 64);
@@ -1218,12 +1269,124 @@ mod tests {
             let mut buf = [0; 4];
             flash.read(10, &mut buf).unwrap();
             assert_eq!(buf, [3, 4, 5, 6]);
+            flash.read_unstable(12, &mut buf).unwrap();
+            assert_eq!(buf, [5, 6, 7, 8]);
+            assert!(!flash.can_read_erased());
+            assert_eq!(flash.looks_erased(0, 16), Ok(false));
             flash.erase(0, 64).unwrap();
-            flash.read_unstable(10, &mut buf).unwrap();
-            assert_eq!(buf, [0xa5; 4]);
+            assert_eq!(flash.read_unstable(10, &mut buf), Err(Error::Ecc));
+            assert_eq!(flash.looks_erased(0, 16), Ok(true));
         });
         assert_eq!(first.inspect(0, 128), Ok(vec![0xff; 128]));
         assert_eq!(board.first_violation(), None);
+    }
+
+    /// A driver that only says whether erased flash can be read, and leaves the check
+    /// to the library. It keeps the reads, and one of them can fail.
+    struct Plain {
+        flash: SimFlash,
+        can_read: bool,
+        reads: RefCell<Vec<(u32, usize)>>,
+        fault: Option<(usize, Error)>,
+    }
+
+    impl Flash for Plain {
+        fn size(&self) -> u32 {
+            self.flash.size()
+        }
+
+        fn erase_size(&self) -> u32 {
+            self.flash.erase_size()
+        }
+
+        fn write_size(&self) -> u32 {
+            self.flash.write_size()
+        }
+
+        fn erased_value(&self) -> Option<u8> {
+            self.flash.erased_value()
+        }
+
+        fn has_ecc(&self) -> bool {
+            self.flash.has_ecc()
+        }
+
+        fn can_read_erased(&self) -> bool {
+            self.can_read
+        }
+
+        fn read(&self, _offset: u32, _buf: &mut [u8]) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+
+        fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
+            let mut reads = self.reads.borrow_mut();
+            reads.push((offset, buf.len()));
+            match self.fault {
+                Some((number, error)) if number + 1 == reads.len() => Err(error),
+                _ => self.flash.read_unstable(offset, buf),
+            }
+        }
+
+        fn write(&mut self, _offset: u32, _data: &[u8]) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+
+        fn erase(&mut self, _offset: u32, _len: u32) -> Result<(), Error> {
+            Err(Error::Device)
+        }
+    }
+
+    /// Both languages have the same check for a driver without its own.
+    #[test]
+    fn the_check_can_be_left_to_the_library() {
+        let check = |params: &Params, can_read, fault, (offset, len): (u32, u32), expected| {
+            let mut plain = Plain {
+                flash: SimFlash::new(params.clone(), &board()),
+                can_read,
+                reads: RefCell::default(),
+                fault,
+            };
+            // The units before this one are blank.
+            plain.flash.load(96, &[7; 8]);
+            let rust = plain.looks_erased(offset, len);
+            let reads = plain.reads.take();
+            let c = with_devices(&mut [&mut plain], |array, _| {
+                // SAFETY: the array has one device, and the result has room.
+                unsafe {
+                    (*array).looks_erased = None;
+                    let mut erased = false;
+                    result_from_c(c::sb_flash_looks_erased(array, offset, len, &mut erased))
+                        .map(|()| erased)
+                }
+            });
+            let what = format!("{offset}, {len}, {fault:?}");
+            assert_eq!(rust, expected, "{what}");
+            assert_eq!(c, expected, "{what}");
+            assert_eq!(plain.reads.take(), reads, "{what}");
+            reads
+        };
+        for erased in [0, 0xff] {
+            let params = Params::new(128, 64, 8).unwrap().with_erased_value(erased);
+            let reads = check(&params, true, None, (8, 80), Ok(true));
+            assert_eq!(reads, [(8, 32), (40, 32), (72, 16)]);
+            check(&params, true, None, (0, 96), Ok(true));
+            check(&params, true, None, (0, 104), Ok(false));
+            check(&params, true, None, (96, 8), Ok(false));
+            check(&params, true, None, (104, 24), Ok(true));
+            // Bad ECC is not erased, but any other error is passed up.
+            for number in 0..3 {
+                let bad = Some((number, Error::Ecc));
+                check(&params, true, bad, (8, 80), Ok(false));
+                let failed = Some((number, Error::Device));
+                check(&params, true, failed, (8, 80), Err(Error::Device));
+            }
+            // This driver has to do it, as a read cannot.
+            let reads = check(&params, false, None, (8, 80), Err(Error::Device));
+            assert_eq!(reads, []);
+        }
+        let no_erase = Params::without_erase(128, 64, 8).unwrap();
+        check(&no_erase, true, None, (8, 80), Err(Error::Device));
     }
 
     #[test]
