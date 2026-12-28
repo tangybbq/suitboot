@@ -82,7 +82,7 @@ impl<'a> Buffer<'a> {
 
     /// All of it, for metadata that has to be read in one piece. This is at
     /// least [`LONGEST_READ`] bytes, even if a page is not.
-    #[cfg(feature = "front-end-mcuboot")]
+    #[cfg(any(feature = "front-end-mcuboot", feature = "front-end-suit"))]
     pub(crate) fn whole(&mut self) -> &mut [u8] {
         self.data
     }

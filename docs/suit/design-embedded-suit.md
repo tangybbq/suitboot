@@ -144,6 +144,10 @@ identity.
 
 ## Processing order
 
+suitboot does this in a slightly different order, as in
+[../commands.md](../commands.md#the-suit-format).  It checks `sh_hdr_size`
+once it has found the key, as the value is configured with that.
+
 1. Read the header.  Check the magic, that `sh_hdr_size` is the
    configured value, and that `sh_hdr_size + sh_img_size + 8` lies
    inside the slot, short of the trailer.

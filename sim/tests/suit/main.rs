@@ -4,7 +4,8 @@
 //! the one in C here. Then the two are compared, also with a third that uses a
 //! library.
 //!
-//! No image format uses it yet, so this is a test of its own.
+//! The front end that uses it has tests of its own, in `suit_image`. These run with
+//! the default features.
 
 use sim::internals::{Command, Parameters, Sequence, SuitRange, read_suit};
 use sim::{Rng, Slots};

@@ -154,12 +154,12 @@ mod c {
         pub hash: sb_digest,
     }
 
-    /// Without an image format, C never defines this.
+    /// Without an image format, C never defines this. It has none for SUIT yet.
     #[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct sb_trust_anchor {
-        unused: u8,
+        pub unused: u8,
     }
 
     #[repr(C)]
@@ -679,7 +679,23 @@ impl TrustAnchor {
     }
 }
 
-#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+/// C has no front end for SUIT yet, so it is built without one, and accepts nothing.
+/// It never looks at this.
+#[cfg(all(
+    feature = "front-end-suit",
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+))]
+impl TrustAnchor {
+    fn to_c(&self) -> c::sb_trust_anchor {
+        c::sb_trust_anchor { unused: 0 }
+    }
+}
+
+#[cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 impl TrustAnchor {
     fn to_c(&self) -> c::sb_trust_anchor {
         match *self {}

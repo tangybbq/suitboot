@@ -71,7 +71,9 @@ This records what has been decided and what has not. Paths starting with
   [suit/design-embedded-suit.md](suit/design-embedded-suit.md).
 - **The offset of the body is configured, and any other is refused.** It is
   not signed, and a signed image that was moved could otherwise run code
-  from the padding. See [security.md](security.md#moving-a-signed-image).
+  from the padding. The caller gives it as part of each trust anchor, along
+  with the key, so that nothing else has to know about it. See
+  [security.md](security.md#moving-a-signed-image).
 - **Any sequence of supported commands is accepted** in a manifest. The
   executor's own checks are what is relied on. This may be looked at again
   if an analysis finds an attack.

@@ -13,7 +13,8 @@ It will have closely matched implementations in C and Rust.
 
 There is no working bootloader yet. Upgrades work in both languages, with
 signed images in the MCUboot format and ECDSA P-256, but have only been
-tested against simulated flash. See
+tested against simulated flash. The Rust can also read images with a SUIT
+manifest, and the C will follow. See
 [docs/design.md](docs/design.md) for scope and open questions, and
 [docs/constrained-c.md](docs/constrained-c.md) for the C subset the project
 uses. [docs/suit](docs/suit/README.md) is the part of the design that

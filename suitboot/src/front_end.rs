@@ -33,25 +33,60 @@
 //!   used to locate things. A value that needs this, such as a version, can be
 //!   read then, and put in a command that comes after the match.
 
-#[cfg(all(feature = "front-end-test", feature = "front-end-mcuboot"))]
-compile_error!("more than one image format is selected: `front-end-test` and `front-end-mcuboot`");
+#[cfg(any(
+    all(feature = "front-end-test", feature = "front-end-mcuboot"),
+    all(feature = "front-end-test", feature = "front-end-suit"),
+    all(feature = "front-end-mcuboot", feature = "front-end-suit"),
+))]
+compile_error!(
+    "more than one image format is selected, with a feature that starts with `front-end-`"
+);
 
 #[cfg(feature = "front-end-test")]
 mod accept_list;
 #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
 mod mcuboot;
-#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#[cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 mod none;
-// This only has a decoder so far, which nothing but its tests uses.
-#[cfg(test)]
+#[cfg(all(
+    feature = "front-end-suit",
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+))]
 mod suit;
+// The decoder needs no keys, so every build can test it.
+#[cfg(all(
+    test,
+    any(
+        not(feature = "front-end-suit"),
+        feature = "front-end-test",
+        feature = "front-end-mcuboot"
+    )
+))]
+mod suit {
+    mod cbor;
+    mod metadata;
+    mod tests;
+}
 
 #[cfg(feature = "front-end-test")]
 use accept_list as selected;
 #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
 use mcuboot as selected;
-#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#[cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 use none as selected;
+#[cfg(all(
+    feature = "front-end-suit",
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+))]
+use suit as selected;
 
 pub use selected::TrustAnchor;
 pub(crate) use selected::{FrontEnd, LONGEST_READ};

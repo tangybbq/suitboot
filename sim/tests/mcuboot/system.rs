@@ -56,7 +56,7 @@ impl System {
         self.boot_on(self.code, &mut machine.devices())
     }
 
-    fn boot_on(&self, code: Code, devices: &mut [&mut dyn Flash]) -> Result<u32, Error> {
+    pub fn boot_on(&self, code: Code, devices: &mut [&mut dyn Flash]) -> Result<u32, Error> {
         let slots = self.config.slots();
         let start = code.boot(devices, slots, &self.anchors, &mut self.buffer())?;
         assert_eq!(start.device(), slots.primary().device());
@@ -65,7 +65,8 @@ impl System {
 
     /// Boot the same system on both implementations, check that they make the
     /// same calls to the flash, and give the result. If there is an upgrade, that
-    /// depends on `C_UPGRADES` in `build.rs`.
+    /// depends on `C_UPGRADES` in `build.rs`. It only uses the Rust if the C does
+    /// not have the image format.
     pub fn boot_both(
         &self,
         is_upgrade: bool,
@@ -85,7 +86,7 @@ impl System {
             (machine, result, calls)
         };
         let (machine, result, calls) = boot(&RustCode);
-        if cfg!(c_upgrades) || !is_upgrade {
+        if cfg!(c_front_end) && (cfg!(c_upgrades) || !is_upgrade) {
             let (_, result_in_c, calls_in_c) = boot(&CCode);
             assert_eq!(result, result_in_c, "the results differ");
             assert!(!cfg!(c_upgrades) || calls == calls_in_c, "the calls differ");

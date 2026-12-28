@@ -31,11 +31,11 @@ const KEY_ID: u64 = 4;
 const ESP256: Head = Head::Negative(8);
 /// SHA-256, which is -16.
 const SHA256: Head = Head::Negative(15);
-const SHA256_SIZE: u32 = 32;
+pub(crate) const SHA256_SIZE: u32 = 32;
 /// The key ID is the SHA-256 of the key.
-const KEY_ID_SIZE: u32 = 32;
+pub(crate) const KEY_ID_SIZE: u32 = 32;
 /// The two numbers of a signature with P-256.
-const SIGNATURE_SIZE: u32 = 64;
+pub(crate) const SIGNATURE_SIZE: u32 = 64;
 
 /// The members of a manifest.
 const MANIFEST_VERSION: u64 = 1;
@@ -206,11 +206,16 @@ impl Manifest {
     }
 
     /// The number that is higher in a newer manifest.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "there is no rollback protection yet")
+    )]
     pub(crate) fn sequence_number(&self) -> u64 {
         self.sequence_number
     }
 
     /// How many components it has.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests need this"))]
     pub(crate) fn components(&self) -> u32 {
         self.components
     }

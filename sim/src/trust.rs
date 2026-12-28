@@ -46,12 +46,47 @@ impl TrustAnchor {
     }
 }
 
+/// A public key, and where the images that it signs have their body.
+#[cfg(all(
+    feature = "front-end-suit",
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustAnchor {
+    /// The SPKI structure, in DER.
+    pub spki: Vec<u8>,
+    /// The size of the header, with its padding.
+    pub header_size: u32,
+}
+
+#[cfg(all(
+    feature = "front-end-suit",
+    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+))]
+impl TrustAnchor {
+    /// # Panics
+    ///
+    /// If the key or the size is not valid.
+    pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
+        front_end::TrustAnchor::from_spki(&self.spki, self.header_size)
+            .expect("the key should be valid")
+    }
+}
+
 /// There are none without an image format.
-#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#[cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 #[derive(Clone, Debug)]
 pub enum TrustAnchor {}
 
-#[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#[cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 impl TrustAnchor {
     pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
         match *self {}

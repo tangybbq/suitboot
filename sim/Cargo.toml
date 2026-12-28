@@ -15,6 +15,8 @@ default = ["front-end-test"]
 front-end-test = ["suitboot/front-end-test"]
 # For this one, use `--no-default-features`.
 front-end-mcuboot = ["suitboot/front-end-mcuboot", "suitboot/sig-ecdsa-p256", "dep:p256"]
+# The same goes for this one. C does not have it yet.
+front-end-suit = ["suitboot/front-end-suit", "suitboot/sig-ecdsa-p256", "dep:p256"]
 
 [dependencies]
 # Only the tests use this, to sign images. A dev-dependency cannot be optional,
@@ -47,6 +49,10 @@ required-features = ["front-end-test"]
 [[test]]
 name = "mcuboot"
 required-features = ["front-end-mcuboot"]
+
+[[test]]
+name = "suit_image"
+required-features = ["front-end-suit"]
 
 # As for the workspace, except that `ffi` has to be able to allow unsafe
 # code, which `forbid` would prevent.

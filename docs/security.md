@@ -38,10 +38,11 @@ depends on it, and an application must not either. A swap does not copy
 anything from past the end of the new image, so what someone puts there
 does not get into the primary slot.
 
-These assume that the primary slot cannot be changed between the check and
-the code running. If it is in external flash and is executed in place,
-someone who can control that flash while the device runs can defeat the
-check. That is outside what this design can prevent.
+These assume that the primary slot does not change from the beginning of
+the check until the code runs. If it is in external flash and is executed
+in place, someone who can control that flash while the device runs can
+defeat the check. That is outside what this design can prevent. With SUIT,
+a change during the check is enough, as [commands.md](commands.md) says.
 
 ## What is not guaranteed
 
@@ -167,6 +168,9 @@ the SUIT front end refuses any other.** It is the size of the header with
 its padding. It follows from the alignment that the vector table needs,
 which depends on how many interrupts the SoC has. It is not enough to check
 the alignment, as an image can be moved by a multiple of it.
+
+The caller gives the offset along with each key, and it applies to the
+images that this key signed. It is normally the same for all of the keys.
 
 The same value has to be used to link the firmware and to sign it. All the
 images for a device then have the same offset, including the old one that a

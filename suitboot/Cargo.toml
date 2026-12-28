@@ -26,6 +26,9 @@ digest-sha256 = ["dep:sha2"]
 front-end-test = ["digest-sha256"]
 # The header and TLVs of MCUboot. It needs at least one of the algorithms below.
 front-end-mcuboot = []
+# A SUIT manifest, in an envelope after the body. This needs `sig-ecdsa-p256`,
+# which is the only algorithm that it has so far.
+front-end-suit = ["digest-sha256"]
 # The algorithms that an image can be signed with. A trust anchor is a key for
 # one of them.
 sig-ecdsa-p256 = ["digest-sha256", "dep:p256"]

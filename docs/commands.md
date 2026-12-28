@@ -123,6 +123,13 @@ change a command after the signature was checked. What
 [security.md](security.md) says of that applies here too: the check before
 starting the image does not depend on the upgrade slot.
 
+**For the primary slot, this relies on what it has not changing during the
+check.** If it could give other data after the signature was checked, it
+could give commands with the digest of another body, and that would be
+started. For the MCUboot format the digest stays in RAM, so the body that
+is hashed is always the one that was signed. In either format, nothing
+helps if the slot changes after the check.
+
 **A revert needs the old image to have an install sequence.** If it has
 none, it cannot be put back. An upgrade is not refused for that, as it
 takes a mistake by whoever signed the old image, and not an attack. If the
@@ -205,8 +212,8 @@ copies from is still good.
   out of range is refused in both.
 - **A signature is read whole into the caller's buffer**, so the smallest
   size of the buffer depends on the algorithms that are built in. For P-256
-  that is 72 bytes, which only matters if the pages are smaller. The
-  application's calls have the same minimum.
+  that is 72 bytes in DER and 64 in COSE, which only matters if the pages
+  are smaller. The application's calls have the same minimum.
 
 LMS follows [MCUboot pull request
 2707](https://github.com/mcu-tools/mcuboot/pull/2707), which is still open.
@@ -252,10 +259,31 @@ point. The code computes the key's hash itself.
 
 ## The SUIT format
 
-So far this has only the decoder, which finds the parts of an envelope and
-gives the commands of its manifest. Nothing uses it yet, apart from its
-tests. [design.md](design.md) has the decisions about the format, and why
-the decoder is our own.
+The front end is there in Rust, and is selected with `front-end-suit`. C
+has only its decoder so far, which finds the parts of an envelope and gives
+the commands of its manifest. [design.md](design.md) has the decisions
+about the format, and why the decoder is our own.
+
+To open an image, the front end does this, and refuses it if anything is
+wrong:
+
+1. Read the header. It needs its magic number, and a body that is not
+   empty.
+2. Find the envelope from the sizes in the header and the envelope info,
+   and then the parts of it.
+3. Select the key by the `kid`. The size of the header has to be the one
+   that is configured with that key. See
+   [security.md](security.md#moving-a-signed-image).
+4. Check the signature. What was signed is put together from the 32 bytes
+   of the manifest's digest and constants, as everything else in it is
+   always the same. The digest is read once, and then only used from RAM.
+5. Hash the manifest, and compare that with the digest.
+6. Read the manifest, apart from its sequences.
+
+The content is the body, and starts at its beginning. The size of the image
+goes up to the end of the envelope, as a swap moves that too. Only the
+padding, and what comes after the envelope, can change without the image
+being refused.
 
 **Everything that is not listed here is refused.** Nothing is skipped
 because it is not known, as the loader would then not do what the manifest
@@ -307,6 +335,12 @@ the ones before it have been given by then. An error in the validate
 sequence does not stop an install. The signature shows that this is a
 mistake by whoever signed the image, as for one that leaves out a check.
 
+**If the install sequence has a mistake after the swap, the upgrade never
+ends.** The new image is there by then, and is started if it authenticates.
+But "testing" is never written, so the image cannot be confirmed or
+reverted, and the application cannot clean up for another one. Each boot
+runs the sequence again, and finds the same mistake.
+
 Everything that is wrong with the data gives the same error as a bad
 signature. An error from reading is passed up as it is, and is never taken
 to say something about the data.
@@ -316,20 +350,26 @@ to say something about the data.
 Each sample directory has the same image in both formats:
 `mcuboot-signed.bin` and `suit.cbor`. Synthesizing commands from the first
 and decoding them from the second should give the same sequences, apart
-from known differences such as the digests. That tests the interface
-against SUIT during the first step, before there is a SUIT front end in the
-bootloader.
+from known differences such as the digests. The unit tests of the SUIT
+front end compare the two, and the tests of both formats boot and install
+the same samples.
 
 Most tests of upgrades use images of a few very small pages, which have no
 room for a header and a signature. The tests with signed images are fewer,
-and are built separately, as a build has only one format. For the others
-there is a front end used only by the tests, where the keys are the digests
-of the images to accept. It must not be possible to select it for a
+and are built separately for each format, as a build has only one. For the
+others there is a front end used only by the tests, where the keys are the
+digests of the images to accept. It must not be possible to select it for a
 bootloader, so it does not compile for a bare metal target. If no front end
 is selected, no image is accepted.
 
 ## Open questions
 
+- Whether to find a mistake in the install sequence before the swap starts,
+  as the upgrade otherwise never ends.
+- Whether to protect the commands in the primary slot against flash that
+  gives other data later. Each read of the manifest could hash all of it
+  again, and only use what went into a hash that is right. That needs no
+  copy, but more time.
 - Whether to support try-each and run-sequence for SUIT. The draft's own
   template for A/B images uses them.
 - What to do on a revert if the conditions in the old image's manifest

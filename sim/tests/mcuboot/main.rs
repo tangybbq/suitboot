@@ -80,8 +80,27 @@ mod crypto;
 mod front_end;
 mod image;
 mod raw_signature;
+mod samples;
 mod signature;
 mod sizes;
 mod system;
 mod tampering;
 mod upgrades;
+
+/// What is in the samples that `samples` uses.
+mod format {
+    use sim::TrustAnchor;
+
+    pub const BOOT_ONLY: &[u8] =
+        include_bytes!("../../../docs/suit/samples/02-ecdsa-p256/mcuboot-signed.bin");
+    pub const SWAP: &[u8] = include_bytes!("../../../docs/suit/samples/21-swap/mcuboot-signed.bin");
+
+    /// How to install an image is not in its metadata.
+    pub const CAN_INSTALL_BOOT_ONLY: bool = true;
+
+    pub fn anchor(spki: &[u8]) -> TrustAnchor {
+        TrustAnchor {
+            spki: spki.to_vec(),
+        }
+    }
+}

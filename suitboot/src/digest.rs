@@ -23,7 +23,7 @@ pub enum Digest {
 
 impl Digest {
     /// The bytes of the digest, whichever function it is from.
-    #[cfg(feature = "front-end-mcuboot")]
+    #[cfg(any(feature = "front-end-mcuboot", feature = "front-end-suit"))]
     pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
             #[cfg(feature = "digest-sha256")]

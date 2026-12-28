@@ -6,7 +6,11 @@
 //! cargo test -p sim --no-default-features
 //! ```
 
-#![cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+#![cfg(not(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+)))]
 
 use sim::{CCode, Config, Image, Implementation, Machine, RustCode};
 use simflash::Unstable;

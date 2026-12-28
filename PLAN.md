@@ -305,7 +305,7 @@ works, so that the rest can be built for both image formats together.
   - [x] Prepare the interface: a command for all components, reading from
         an image that moves, and raw signatures.
   - [x] The decoder in Rust and C, with malformed input as tests.
-  - [ ] The front end in Rust.
+  - [x] The front end in Rust, with images that suitsign signed as tests.
   - [ ] The same in C.
   - [ ] Whole upgrades with signed SUIT images, and power loss.
   - [ ] Compare the code size and stack with the MCUboot format.

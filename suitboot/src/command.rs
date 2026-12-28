@@ -60,8 +60,8 @@ pub(crate) enum Command {
     SetComponentIndex(u32),
     /// Choose all of the components.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the front end for SUIT will give this")
+        not(any(test, feature = "front-end-suit")),
+        expect(dead_code, reason = "only the front end for SUIT gives this")
     )]
     SetAllComponents,
     /// Set parameters of the current component, or of all of them.
@@ -78,6 +78,7 @@ pub(crate) enum Command {
 ///
 /// These are the ones that a SUIT manifest for the same image would have. The
 /// metadata does not say how to install it, so that is always a swap.
+#[cfg(any(test, not(feature = "front-end-suit")))]
 #[derive(Clone, Debug)]
 pub(crate) struct Synthesized {
     sequence: Sequence,
@@ -87,6 +88,7 @@ pub(crate) struct Synthesized {
     given: u32,
 }
 
+#[cfg(any(test, not(feature = "front-end-suit")))]
 impl Synthesized {
     /// Start a sequence, for an image with this content.
     pub(crate) fn new(sequence: Sequence, digest: Digest, size: u32) -> Self {

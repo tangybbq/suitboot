@@ -15,6 +15,11 @@ use minijinja_contrib::pycompat::unknown_method_callback;
 /// The other tests always run on both.
 const C_UPGRADES: bool = true;
 
+/// Whether the C has the image format for SUIT. Until it does, it is built without
+/// a format then, and the tests of that format are ignored for the C, but always
+/// compiled.
+const C_SUIT: bool = false;
+
 /// The submodule. Nothing here may change it.
 const PSA: &str = "../third_party/tf-psa-crypto";
 
@@ -67,6 +72,10 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(c_upgrades)");
     if C_UPGRADES {
         println!("cargo::rustc-cfg=c_upgrades");
+    }
+    println!("cargo::rustc-check-cfg=cfg(c_front_end)");
+    if C_SUIT || !has_feature("FRONT_END_SUIT") {
+        println!("cargo::rustc-cfg=c_front_end");
     }
 
     let psa = Path::new(PSA);
