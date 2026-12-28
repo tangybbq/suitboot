@@ -306,7 +306,7 @@ works, so that the rest can be built for both image formats together.
         an image that moves, and raw signatures.
   - [x] The decoder in Rust and C, with malformed input as tests.
   - [x] The front end in Rust, with images that suitsign signed as tests.
-  - [ ] The same in C.
+  - [x] The same in C.
   - [ ] Whole upgrades with signed SUIT images, and power loss.
   - [ ] Compare the code size and stack with the MCUboot format.
 - [ ] Rollback protection, as in `docs/security.md`. The level is chosen at

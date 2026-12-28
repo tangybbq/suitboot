@@ -2,6 +2,9 @@
 
 //! What a signature has to be, and which key it is for.
 
+use sim::{CCode, Implementation, Machine, RustCode};
+use simflash::Unstable;
+
 use crate::check::{assert_accepted, assert_refused, starts, system};
 use crate::image::{
     Envelope, Item, Key, Manifest, PROTECTED, body, map, sha256, to_be_signed, with_envelope,
@@ -191,4 +194,22 @@ fn the_digest_has_to_be_that_of_the_manifest() {
         wrong[bit / 8] ^= 1 << (bit % 8);
         assert!(!starts(&system, &with_digest(wrong)), "bit {bit}");
     }
+}
+
+/// It is read in one piece, even if a page is smaller.
+#[test]
+fn a_signature_fits_in_the_smallest_buffer() {
+    let mut sizes = Vec::new();
+    for config in configs() {
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        let both: [&dyn Implementation; 2] = [&RustCode, &CCode];
+        let [rust, c] = both.map(|code| {
+            let size = code.minimum_buffer(&mut machine.devices(), config.slots());
+            size.unwrap()
+        });
+        assert_eq!(rust, c, "{config}");
+        assert!(rust >= 64, "{config}");
+        sizes.push(rust);
+    }
+    assert!(sizes.contains(&64));
 }

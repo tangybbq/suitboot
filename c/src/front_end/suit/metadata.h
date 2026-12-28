@@ -13,8 +13,6 @@
  *
  * Everything here is a plain value, which refers to nothing.  It may be copied,
  * and needs no deinit.
- *
- * Nothing uses this yet, apart from the tests.
  */
 
 #ifndef SB_SRC_FRONT_END_SUIT_METADATA_H
@@ -28,6 +26,12 @@
 #include "cbor.h"
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
+
+/* The key ID is the SHA-256 of the key. */
+#define SB_SUIT_KEY_ID_SIZE 32
+
+/* The two numbers of a signature with P-256. */
+#define SB_SUIT_SIGNATURE_SIZE 64
 
 /* Where the parts of an envelope are. */
 struct sb_suit_envelope {

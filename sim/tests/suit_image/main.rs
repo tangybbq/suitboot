@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tests of the front end for SUIT, with images from suitsign and others that are
-//! signed here. To run these:
+//! signed here. They run on both implementations. To run these:
 //!
 //! ```text
 //! cargo test -p sim --no-default-features --features front-end-suit
 //! ```
-//!
-//! The C does not have this format yet. Its tests are compiled, but ignored until
-//! `C_SUIT` in `build.rs` says that it does. Tests that boot on both, with
-//! `System::boot_both`, only use the Rust until then.
 
 /// Make a test for each implementation out of functions that take one.
 macro_rules! on_both {
@@ -30,7 +26,6 @@ macro_rules! on_both {
     (@c $($test:ident),*) => {
         $(
             #[test]
-            #[cfg_attr(not(c_front_end), ignore = "see `C_SUIT`")]
             fn $test() {
                 super::$test(&sim::CCode);
             }
@@ -39,9 +34,14 @@ macro_rules! on_both {
 }
 
 mod check;
+mod compare;
+mod crypto;
+mod faults;
+mod front_end;
 mod image;
 mod manifests;
 mod moved;
+mod reader;
 #[path = "../mcuboot/samples.rs"]
 mod samples;
 mod second_read;

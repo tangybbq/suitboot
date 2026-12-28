@@ -352,7 +352,10 @@ pub fn with_crypto_failure<R>(
 }
 
 /// Run `call` without any failure, and without counting its calls to PSA.
-#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+#[cfg(all(
+    any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+    not(feature = "front-end-test")
+))]
 pub fn without_failure<R>(call: impl FnOnce() -> R) -> R {
     let plan = STATE.with_borrow_mut(|state| state.plan.take());
     let result = call();

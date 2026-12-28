@@ -5,12 +5,19 @@
 use sim::Machine;
 use simflash::Unstable;
 
-use crate::check::{assert_accepted, assert_refused, installs, starts, system};
+use crate::check::{assert_accepted, assert_refused, installs, starts, system, system_on};
 use crate::image::{
     HEADER, Item, Key, Manifest, body, image_match, invoke, set_content, set_index, set_source,
     sha256, signed, swap, swap_image,
 };
+use crate::system::Code;
 use crate::{configs, sectored};
+
+on_both! {
+    an_old_image_that_cannot_be_installed_does_not_stop_an_upgrade,
+    an_old_image_that_can_be_installed_comes_back,
+    a_mistake_after_the_swap_is_found_too_late,
+}
 
 const BODY: usize = 45;
 
@@ -24,15 +31,14 @@ fn changed(change: impl FnOnce(&mut Manifest)) -> Vec<u8> {
 
 /// That is a mistake by whoever signed the old one. The new one stays, though it was
 /// not confirmed.
-#[test]
-fn an_old_image_that_cannot_be_installed_does_not_stop_an_upgrade() {
+fn an_old_image_that_cannot_be_installed_does_not_stop_an_upgrade(code: Code) {
     let key = Key::new(1);
     let (old, new) = (body(1, BODY), body(2, BODY + 5));
     let mut no_install = Manifest::swap(&old);
     no_install.install = None;
     let new = swap_image(&new, &key);
     for config in configs() {
-        let system = system(config);
+        let system = system_on(code, config);
         for manifest in [&no_install, &Manifest::boot_only(&old)] {
             let old = signed(&old, manifest, &key);
             assert!(starts(&system, &old));
@@ -50,14 +56,13 @@ fn an_old_image_that_cannot_be_installed_does_not_stop_an_upgrade() {
 }
 
 /// With an install sequence, it comes back.
-#[test]
-fn an_old_image_that_can_be_installed_comes_back() {
+fn an_old_image_that_can_be_installed_comes_back(code: Code) {
     let key = Key::new(1);
     let old = swap_image(&body(1, BODY), &key);
     // The manifest is in other places in this one.
     let new = swap_image(&body(2, BODY + 70), &key);
     for config in configs() {
-        let system = system(config);
+        let system = system_on(code, config);
         for (old, new) in [(&old, &new), (&new, &old)] {
             let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
             system.load(&mut machine, old);
@@ -140,9 +145,8 @@ fn a_manifest_that_leaves_out_a_check_is_refused() {
 
 /// This is only found once the pages were swapped. The image is signed, and is
 /// started. But the upgrade never ends, as `docs/commands.md` says.
-#[test]
-fn a_mistake_after_the_swap_is_found_too_late() {
-    let system = system(sectored());
+fn a_mistake_after_the_swap_is_found_too_late(code: Code) {
+    let system = system_on(code, sectored());
     let old = swap_image(&body(9, 30), &Key::new(1));
     for extra in [invoke(), vec![Item::Uint(99), Item::Uint(0)]] {
         let new = changed(|it| it.install.as_mut().unwrap().extend(extra.clone()));

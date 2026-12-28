@@ -185,6 +185,11 @@ This records what has been decided and what has not. Paths starting with
   accepts exactly what the `p256` crate does. It also checks the range of
   both numbers before PSA sees them, in a signature that was raw as well,
   so that a hostile one cannot look like a failure of PSA.
+- **In C, what a front end keeps is a union** with a value for each kind of
+  format, as the format is selected by which file is built and not by a
+  macro. In Rust it only has what the selected format needs. So in C, a
+  build for the MCUboot format reserves memory for the ranges of a SUIT
+  manifest, but has none of the code.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

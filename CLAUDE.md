@@ -5,9 +5,9 @@ manifests. The first step is a new swap algorithm with the current MCUboot
 image format, and SUIT comes after that. The hash table, the swap, the
 state marks, the boot decision, the commands and the authentication of
 images work in Rust and C, and are tested against simulated flash. Both
-have two front ends: the MCUboot format with ECDSA P-256, and one that is
-only for tests. Rust also has one for SUIT, which C still needs. `PLAN.md`
-has the order of the work.
+have three front ends: the MCUboot format and SUIT manifests, each with
+ECDSA P-256, and one that is only for tests. `PLAN.md` has the order of the
+work.
 
 ## Read first
 
@@ -50,8 +50,8 @@ has the order of the work.
 A build has only one image format, so the tests take four commands. The
 first uses the front end for tests, and takes about 5 minutes. The second
 uses signed MCUboot images, and takes about 75 seconds. The third uses
-signed SUIT images, only in Rust so far, and takes about 7 seconds. The
-fourth has no image format, and checks that nothing is started.
+signed SUIT images, and takes about 95 seconds. The fourth has no image
+format, and checks that nothing is started.
 
 ```
 cargo test

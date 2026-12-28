@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The decoder for SUIT. No image format uses it yet, so every build has it.
+//! The decoder for SUIT. It needs no keys, so every build has it.
 
 use suitboot::flash::{Error, Flash};
 

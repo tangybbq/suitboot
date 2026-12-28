@@ -2,7 +2,8 @@
 
 /*
  * The image format, which is selected by which file in c/src/front_end is
- * built.  Exactly one of them has to be, and this is the interface to it.
+ * built.  Exactly one of them has to be, and this is the interface to it.  The
+ * one for SUIT also needs the files in c/src/front_end/suit.
  *
  * A front end finds the metadata of an image and checks its signature, and
  * then gives the commands that the metadata has or stands for.  Everything
@@ -30,6 +31,7 @@
 #include <stdint.h>
 
 #include "command.h"
+#include "front_end/suit/metadata.h"
 #include "image.h"
 #include "suitboot/boot.h"
 #include "suitboot/buffer.h"
@@ -54,11 +56,16 @@ struct sb_content {
 };
 
 /*
- * An image that was accepted.  This has all that any of the front ends keeps so
- * far, so that they can share it.
+ * An image that was accepted.  Each front end keeps one of the values in the
+ * union, and nothing else uses that.
  */
 struct sb_front_end {
-	struct sb_digest digest;
+	union {
+		/* For metadata without commands: the digest of the content. */
+		struct sb_digest digest;
+		/* For SUIT. */
+		struct sb_suit_manifest manifest;
+	};
 	struct sb_content content;
 	/* How much of a slot the image takes. */
 	uint32_t size;
@@ -92,12 +99,14 @@ struct sb_content sb_front_end_content(const struct sb_front_end *front_end);
  */
 uint32_t sb_front_end_size(const struct sb_front_end *front_end);
 
-/*
- * The place in a sequence.  All of the front ends so far have metadata without
- * commands.
- */
+/* The place in a sequence, with one value for each kind of front end. */
 struct sb_commands {
-	struct sb_synthesized synthesized;
+	union {
+		/* For metadata without commands. */
+		struct sb_synthesized synthesized;
+		/* For SUIT. */
+		struct sb_suit_commands suit;
+	};
 };
 
 /* Start a sequence. */

@@ -15,11 +15,6 @@ use minijinja_contrib::pycompat::unknown_method_callback;
 /// The other tests always run on both.
 const C_UPGRADES: bool = true;
 
-/// Whether the C has the image format for SUIT. Until it does, it is built without
-/// a format then, and the tests of that format are ignored for the C, but always
-/// compiled.
-const C_SUIT: bool = false;
-
 /// The submodule. Nothing here may change it.
 const PSA: &str = "../third_party/tf-psa-crypto";
 
@@ -72,10 +67,6 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(c_upgrades)");
     if C_UPGRADES {
         println!("cargo::rustc-cfg=c_upgrades");
-    }
-    println!("cargo::rustc-check-cfg=cfg(c_front_end)");
-    if C_SUIT || !has_feature("FRONT_END_SUIT") {
-        println!("cargo::rustc-cfg=c_front_end");
     }
 
     let psa = Path::new(PSA);
@@ -133,6 +124,14 @@ fn has_feature(name: &str) -> bool {
     env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
 }
 
+/// The image formats: the feature, the file in `c/src/front_end`, and whether it has
+/// signatures. At most one can be selected.
+const FRONT_ENDS: [(&str, &str, bool); 3] = [
+    ("FRONT_END_TEST", "accept_list", false),
+    ("FRONT_END_MCUBOOT", "mcuboot", true),
+    ("FRONT_END_SUIT", "suit", true),
+];
+
 /// The C is built with the same image format as the Rust.
 fn build_suitboot(psa: &Path) {
     let sources = fs::read_dir("../c/src").expect("the C sources should be in ../c/src");
@@ -144,22 +143,28 @@ fn build_suitboot(psa: &Path) {
     assert!(files.contains(&signature));
 
     let mut build = ours(psa);
-    let front_end = if has_feature("FRONT_END_MCUBOOT") {
-        build.define("SUITBOOT_SIG_ECDSA_P256", "1");
-        build.define("SIM_FRONT_END_MCUBOOT", "1");
-        "mcuboot"
-    } else {
-        // Only that one has signatures.
-        files.retain(|path| *path != signature);
-        if has_feature("FRONT_END_TEST") {
-            build.define("SIM_FRONT_END_TEST", "1");
-            "accept_list"
-        } else {
-            "none"
+    let selected: Vec<_> = (FRONT_ENDS.into_iter())
+        .filter(|(feature, ..)| has_feature(feature))
+        .collect();
+    assert!(
+        selected.len() <= 1,
+        "more than one image format is selected"
+    );
+    let (front_end, has_signatures) = match selected.first() {
+        Some((feature, front_end, has_signatures)) => {
+            build.define(&format!("SIM_{feature}"), "1");
+            (*front_end, *has_signatures)
         }
+        None => ("none", false),
     };
+    if has_signatures {
+        build.define("SUITBOOT_SIG_ECDSA_P256", "1");
+    } else {
+        files.retain(|path| *path != signature);
+    }
     files.push(format!("../c/src/front_end/{front_end}.c").into());
-    // This is not a front end yet, and only its own tests use it.
+    // This is for the front end for SUIT. It needs no keys, so every build can test
+    // it.
     files.extend(
         ["cbor", "metadata"].map(|name| format!("../c/src/front_end/suit/{name}.c").into()),
     );

@@ -293,217 +293,17 @@ unsafe extern "C" fn sim_watch(contents: *const u8, len: usize, matches: bool) {
     }
 }
 
-#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
-pub use mcuboot::*;
+#[cfg(all(
+    any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+    not(feature = "front-end-test")
+))]
+mod signed;
 
-/// What only the image format of MCUboot has.
-#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
-mod mcuboot {
-    use super::*;
-    use crate::ffi::psa;
-
-    /// `struct sb_front_end`.
-    #[repr(C)]
-    #[derive(Default)]
-    pub(super) struct RawFrontEnd {
-        pub(super) digest: c::sb_digest,
-        pub(super) content: Content,
-        pub(super) size: u32,
-    }
-
-    unsafe extern "C" {
-        fn sim_open(
-            devices: *mut c::sb_flash,
-            layout: *const c::sb_layout,
-            buffer: *mut c::sb_buffer,
-            anchors: *const c::sb_trust_anchor,
-            count: usize,
-            front_end: *mut RawFrontEnd,
-        ) -> c::sb_error;
-        fn sim_commands(
-            front_end: *const RawFrontEnd,
-            devices: *const c::sb_flash,
-            buffer: *const c::sb_buffer,
-            sequence: u32,
-            commands: *mut RawCommand,
-        ) -> usize;
-        fn sb_p256_signature_from_der(raw: *mut u8, der: *const u8, len: usize) -> bool;
-        fn sb_public_key_verifies(
-            key: *const c::sb_public_key,
-            digest: *const c::sb_digest,
-            signature: *const u8,
-            len: usize,
-            verified: *mut bool,
-        ) -> c::sb_error;
-        fn sb_public_key_verifies_raw(
-            key: *const c::sb_public_key,
-            digest: *const c::sb_digest,
-            signature: *const u8,
-            len: usize,
-            verified: *mut bool,
-        ) -> c::sb_error;
-    }
-
-    /// A trust anchor that C made.
-    pub struct AnchorInC {
-        pub(in crate::ffi) anchor: c::sb_trust_anchor,
-    }
-
-    impl AnchorInC {
-        /// Have C read the key in this SPKI structure. It is `None` if C says that
-        /// it is not valid.
-        pub fn from_spki(der: &[u8]) -> Result<Option<Self>, Error> {
-            // What was there before must not matter.
-            let mut anchor = c::sb_trust_anchor {
-                key: c::sb_public_key {
-                    algorithm: 1,
-                    ecdsa_p256: [4; 65],
-                },
-                hash: c::sb_digest {
-                    function: 1,
-                    sha256: [0; 32],
-                },
-            };
-            let mut valid = true;
-            psa::start_call();
-            // SAFETY: the pointer is valid for the length, and the others are to
-            // somewhere for the results.
-            let result = result_from_c(unsafe {
-                c::sb_trust_anchor_from_spki(&mut anchor, der.as_ptr(), der.len(), &mut valid)
-            });
-            psa::check_call();
-            if result.is_err() || !valid {
-                assert!(!valid, "it failed, but is valid");
-                let is_empty = anchor.key.algorithm == 0 && anchor.hash.function == 0;
-                assert!(is_empty, "there is something to trust");
-            }
-            result.map(|()| valid.then_some(AnchorInC { anchor }))
-        }
-
-        /// What an image has to have to select it.
-        pub fn hash(&self) -> Digest {
-            assert_eq!(self.anchor.hash.function, 1);
-            Digest::Sha256(self.anchor.hash.sha256)
-        }
-
-        /// Whether the key made this signature, which is in DER, or raw.
-        pub fn verifies(
-            &self,
-            digest: &Digest,
-            signature: &[u8],
-            is_raw: bool,
-        ) -> Result<bool, Error> {
-            let Digest::Sha256(sha256) = *digest;
-            let digest = c::sb_digest {
-                function: 1,
-                sha256,
-            };
-            // For a sanitizer, this has just the right size.
-            let signature = signature.to_vec().into_boxed_slice();
-            let verify = if is_raw {
-                sb_public_key_verifies_raw
-            } else {
-                sb_public_key_verifies
-            };
-            let mut verified = true;
-            psa::start_call();
-            // SAFETY: the key is initialized, and the signature is valid for its
-            // length. The others are values with the right types.
-            let result = result_from_c(unsafe {
-                verify(
-                    &self.anchor.key,
-                    &digest,
-                    signature.as_ptr(),
-                    signature.len(),
-                    &mut verified,
-                )
-            });
-            psa::check_call();
-            assert!(result.is_ok() || !verified, "it failed, but is verified");
-            result.map(|()| verified)
-        }
-    }
-
-    impl Drop for AnchorInC {
-        fn drop(&mut self) {
-            // SAFETY: it is initialized, and not used again.
-            unsafe { c::sb_trust_anchor_deinit(&mut self.anchor) };
-        }
-    }
-
-    /// An image that the front end in C accepted.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct Opened {
-        /// Where the parts of it are.
-        pub content: Content,
-        /// The digest that was signed.
-        pub digest: Digest,
-        sequences: [Vec<Command>; 3],
-    }
-
-    impl Opened {
-        /// The commands of a sequence.
-        pub fn sequence(&self, sequence: Sequence) -> Vec<Command> {
-            self.sequences[sequence.to_c() as usize].clone()
-        }
-    }
-
-    /// Have the front end in C open the image in the primary slot. This does not
-    /// compare it with its digest.
-    pub fn open(
-        devices: &mut [&mut dyn Flash],
-        slots: &Slots,
-        anchors: &[&AnchorInC],
-        buffer: &mut [u8],
-    ) -> Result<Opened, Error> {
-        let anchors: Vec<_> = anchors.iter().map(|anchor| anchor.anchor).collect();
-        let mut front_end = RawFrontEnd::default();
-        let mut sequences = [const { Vec::new() }; 3];
-        CCode::with_buffer(devices, slots, buffer, |array, layout, buffer| {
-            // SAFETY: the devices are those of the layout, which is initialized,
-            // as are the buffer and the anchors.
-            result_from_c(unsafe {
-                sim_open(
-                    array,
-                    layout,
-                    buffer,
-                    anchors.as_ptr(),
-                    anchors.len(),
-                    &mut front_end,
-                )
-            })?;
-            for sequence in [Sequence::Install, Sequence::Validate, Sequence::Invoke] {
-                let mut commands = [RawCommand::default(); MOST_COMMANDS];
-                let number = sequence.to_c();
-                // SAFETY: the front end was opened, and there is room for as many
-                // commands as C can give.
-                let count = unsafe {
-                    sim_commands(&front_end, array, buffer, number, commands.as_mut_ptr())
-                };
-                let commands = commands[..count].iter().map(Command::from_c);
-                sequences[number as usize] = commands.collect();
-            }
-            Ok(())
-        })??;
-        Ok(Opened {
-            content: front_end.content,
-            digest: Digest::Sha256(front_end.digest.sha256),
-            sequences,
-        })
-    }
-
-    /// Have C convert a signature from DER to r and s. The result is `None` if it
-    /// refuses it.
-    pub fn signature_from_der(der: &[u8]) -> Option<[u8; 64]> {
-        // This is a separate allocation of just the right size, so that a
-        // sanitizer sees a read that is outside of it.
-        let der = der.to_vec().into_boxed_slice();
-        let mut raw = [0; 64];
-        // SAFETY: both pointers are valid for the lengths that C uses.
-        unsafe { sb_p256_signature_from_der(raw.as_mut_ptr(), der.as_ptr(), der.len()) }
-            .then_some(raw)
-    }
-}
+#[cfg(all(
+    any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+    not(feature = "front-end-test")
+))]
+pub use signed::*;
 
 /// Add the numbers for the test that compares this with the headers, in the
 /// order of `c/check.c`.
@@ -574,8 +374,9 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
         components,
         counts
     );
-    #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
-    {
-        add_type!(mcuboot::RawFrontEnd, digest, content, size);
-    }
+    #[cfg(all(
+        any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+        not(feature = "front-end-test")
+    ))]
+    add_type!(signed::RawFrontEnd, metadata, content, size);
 }

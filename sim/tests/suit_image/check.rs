@@ -8,11 +8,16 @@ use simflash::Unstable;
 use suitboot::flash::Error;
 
 use crate::image::{Key, body, swap_image};
-use crate::system::System;
+use crate::system::{Code, System};
 
-/// A system that trusts one key.
+/// A system that trusts one key, for tests that boot on both.
 pub fn system(config: sim::Config) -> System {
-    System::new(&RustCode, config, vec![Key::new(1).anchor()])
+    system_on(&RustCode, config)
+}
+
+/// The same, for tests that use one implementation at a time.
+pub fn system_on(code: Code, config: sim::Config) -> System {
+    System::new(code, config, vec![Key::new(1).anchor()])
 }
 
 /// Where a system starts any image.

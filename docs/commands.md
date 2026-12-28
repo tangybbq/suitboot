@@ -259,9 +259,8 @@ point. The code computes the key's hash itself.
 
 ## The SUIT format
 
-The front end is there in Rust, and is selected with `front-end-suit`. C
-has only its decoder so far, which finds the parts of an envelope and gives
-the commands of its manifest. [design.md](design.md) has the decisions
+The front end is selected with `front-end-suit` in Rust, and by building
+`c/src/front_end/suit.c` in C. [design.md](design.md) has the decisions
 about the format, and why the decoder is our own.
 
 To open an image, the front end does this, and refuses it if anything is
@@ -353,6 +352,18 @@ and decoding them from the second should give the same sequences, apart
 from known differences such as the digests. The unit tests of the SUIT
 front end compare the two, and the tests of both formats boot and install
 the same samples.
+
+**The SUIT front ends are compared with a third reader**, which only the
+tests have. It uses a library for CBOR, and is written from the drafts. The
+tests change images at random, and most of them are signed after that, so
+that the signature does not hide what the other checks do. All three have
+to agree on which images start and which are installed, and C and Rust have
+to make the same calls to the flash. The third reader has the limits above
+built in, as the drafts allow more. The most important are:
+
+- A sequence is only read as far as it is run. The commands before a
+  mistake count, and nothing is looked at once the image is started.
+- The number of items in a sequence has at most 32 bits.
 
 Most tests of upgrades use images of a few very small pages, which have no
 room for a header and a signature. The tests with signed images are fewer,

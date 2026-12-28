@@ -120,7 +120,11 @@ mod c {
     }
 
     /// The part of `struct sb_digest` that is a union has only one member.
-    #[cfg(any(feature = "front-end-test", feature = "front-end-mcuboot"))]
+    #[cfg(any(
+        feature = "front-end-test",
+        feature = "front-end-mcuboot",
+        feature = "front-end-suit"
+    ))]
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     pub struct sb_digest {
@@ -138,7 +142,10 @@ mod c {
     }
 
     /// The same goes for the union in this.
-    #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+    #[cfg(all(
+        any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+        not(feature = "front-end-test")
+    ))]
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct sb_public_key {
@@ -154,8 +161,24 @@ mod c {
         pub hash: sb_digest,
     }
 
-    /// Without an image format, C never defines this. It has none for SUIT yet.
-    #[cfg(not(any(feature = "front-end-test", feature = "front-end-mcuboot")))]
+    #[cfg(all(
+        feature = "front-end-suit",
+        not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+    ))]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct sb_trust_anchor {
+        pub key: sb_public_key,
+        pub key_id: sb_digest,
+        pub header_size: u32,
+    }
+
+    /// Without an image format, C never defines this.
+    #[cfg(not(any(
+        feature = "front-end-test",
+        feature = "front-end-mcuboot",
+        feature = "front-end-suit"
+    )))]
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct sb_trust_anchor {
@@ -321,7 +344,21 @@ mod c {
             len: usize,
             valid: *mut bool,
         ) -> sb_error;
-        #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+        #[cfg(all(
+            feature = "front-end-suit",
+            not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+        ))]
+        pub fn sb_trust_anchor_from_spki(
+            anchor: *mut sb_trust_anchor,
+            der: *const u8,
+            len: usize,
+            header_size: u32,
+            valid: *mut bool,
+        ) -> sb_error;
+        #[cfg(all(
+            any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+            not(feature = "front-end-test")
+        ))]
         pub fn sb_trust_anchor_deinit(anchor: *mut sb_trust_anchor);
         pub fn sb_clean_up(
             devices: *mut sb_flash,
@@ -664,30 +701,21 @@ impl TrustAnchor {
     }
 }
 
-#[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
+#[cfg(all(
+    any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+    not(feature = "front-end-test")
+))]
 impl TrustAnchor {
     /// Give C its own form of this. The key has to be valid.
     fn to_c(&self) -> c::sb_trust_anchor {
         // This is not part of what the caller does with C, so it does not fail
         // along with that.
         psa::without_failure(|| {
-            internals::AnchorInC::from_spki(&self.spki)
+            internals::AnchorInC::new(self)
                 .expect("PSA should not fail")
                 .expect("the key should be valid")
                 .anchor
         })
-    }
-}
-
-/// C has no front end for SUIT yet, so it is built without one, and accepts nothing.
-/// It never looks at this.
-#[cfg(all(
-    feature = "front-end-suit",
-    not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
-))]
-impl TrustAnchor {
-    fn to_c(&self) -> c::sb_trust_anchor {
-        c::sb_trust_anchor { unused: 0 }
     }
 }
 
@@ -1142,15 +1170,26 @@ mod tests {
         add_type!(c::sb_buffer, data, len, used, piece);
         add_type!(c::sb_start, device, offset);
         internals::add_types(&mut list);
-        #[cfg(any(feature = "front-end-test", feature = "front-end-mcuboot"))]
+        #[cfg(any(
+            feature = "front-end-test",
+            feature = "front-end-mcuboot",
+            feature = "front-end-suit"
+        ))]
         add_type!(c::sb_digest, function, sha256);
         #[cfg(feature = "front-end-test")]
         add_type!(c::sb_trust_anchor, digest, size, start);
+        #[cfg(all(
+            any(feature = "front-end-mcuboot", feature = "front-end-suit"),
+            not(feature = "front-end-test")
+        ))]
+        add_type!(c::sb_public_key, algorithm, ecdsa_p256);
         #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
-        {
-            add_type!(c::sb_public_key, algorithm, ecdsa_p256);
-            add_type!(c::sb_trust_anchor, key, hash);
-        }
+        add_type!(c::sb_trust_anchor, key, hash);
+        #[cfg(all(
+            feature = "front-end-suit",
+            not(any(feature = "front-end-test", feature = "front-end-mcuboot"))
+        ))]
+        add_type!(c::sb_trust_anchor, key, key_id, header_size);
         add_type!(
             c::sb_pages,
             primary,

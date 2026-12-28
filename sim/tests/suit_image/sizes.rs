@@ -10,10 +10,15 @@ use sim::{Config, Image, Machine, Past};
 use simflash::Unstable;
 use suitboot::table::Sizes;
 
-use crate::check::system;
+use crate::check::{system, system_on};
 use crate::configs;
 use crate::image::{HEADER, Key, body, swap_image};
-use crate::system::System;
+use crate::system::{Code, System};
+
+on_both! {
+    nothing_past_the_end_of_an_image_is_read,
+    an_old_image_with_another_size_than_in_the_table_does_not_come_back,
+}
 
 /// What happens to the new image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,12 +115,11 @@ fn image(config: &Config, seed: u8, size: usize) -> Image {
     Image::from_data(config, data.expect("there should be an image of this size"))
 }
 
-#[test]
-fn nothing_past_the_end_of_an_image_is_read() {
+fn nothing_past_the_end_of_an_image_is_read(code: Code) {
     for config in configs() {
         let unreadable = config.clone().with_unreadable_erased();
         for config in [config.clone().with_ecc(), unreadable] {
-            let system = system(config);
+            let system = system_on(code, config);
             let page = system.config.page_size() as usize;
             let smallest = swap_image(&[1], &Key::new(1)).len();
             let largest = system.largest as usize;
@@ -151,10 +155,9 @@ fn nothing_past_the_end_of_an_image_is_read() {
 
 /// The hashes in the table are right, but it says that the old image is a byte longer
 /// than its metadata does. A revert would end with something else than was started.
-#[test]
-fn an_old_image_with_another_size_than_in_the_table_does_not_come_back() {
+fn an_old_image_with_another_size_than_in_the_table_does_not_come_back(code: Code) {
     for config in configs() {
-        let system = system(config);
+        let system = system_on(code, config);
         let slots = *system.config.slots();
         let page = system.config.page_size() as usize;
         let smallest = swap_image(&[1], &Key::new(1)).len();

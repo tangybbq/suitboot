@@ -10,6 +10,11 @@
 #ifndef SUITBOOT_FRONT_END_MCUBOOT_H
 #define SUITBOOT_FRONT_END_MCUBOOT_H
 
+#ifdef SUITBOOT_FRONT_END_SELECTED
+#error "more than one image format is selected, from suitboot/front_end"
+#endif
+#define SUITBOOT_FRONT_END_SELECTED
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

@@ -68,11 +68,16 @@ enum sb_error sim_open(struct sb_flash *devices, const struct sb_layout *layout,
 		       const struct sb_trust_anchor *anchors, size_t count,
 		       struct sb_front_end *front_end);
 
-/* The same as sim_synthesize(), for an image that was opened. */
-size_t sim_commands(const struct sb_front_end *front_end,
-		    const struct sb_flash *devices,
-		    const struct sb_buffer *buffer, uint32_t sequence,
-		    struct sim_command *commands);
+/*
+ * Give the commands of a sequence of that image, up to the first mistake.  This
+ * sets `count` in any case.
+ */
+enum sb_error sim_commands(const struct sb_flash *devices,
+			   const struct sb_layout *layout,
+			   const struct sb_buffer *buffer,
+			   const struct sb_front_end *front_end,
+			   uint32_t sequence, struct sim_command *commands,
+			   size_t room, size_t *count);
 
 /* What was read of a SUIT envelope before the first error. */
 struct sim_suit {

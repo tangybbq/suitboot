@@ -13,6 +13,11 @@
 #ifndef SUITBOOT_FRONT_END_ACCEPT_LIST_H
 #define SUITBOOT_FRONT_END_ACCEPT_LIST_H
 
+#ifdef SUITBOOT_FRONT_END_SELECTED
+#error "more than one image format is selected, from suitboot/front_end"
+#endif
+#define SUITBOOT_FRONT_END_SELECTED
+
 #include <stdint.h>
 
 #include "suitboot/digest.h"

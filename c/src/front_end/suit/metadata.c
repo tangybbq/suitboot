@@ -19,10 +19,6 @@
 #define ESP256 8
 /* SHA-256, which is -16. */
 #define SHA256 15
-/* The key ID is the SHA-256 of the key. */
-#define KEY_ID_SIZE 32
-/* The two numbers of a signature with P-256. */
-#define SIGNATURE_SIZE 64
 
 /* The members of a manifest. */
 #define MANIFEST_VERSION 1
@@ -129,7 +125,7 @@ static enum sb_error open_sign1(const struct sb_cbor *outer,
 	if (error != SB_OK) {
 		return error;
 	}
-	error = sb_cbor_bytes_of(&cbor, KEY_ID_SIZE, &envelope->key_id);
+	error = sb_cbor_bytes_of(&cbor, SB_SUIT_KEY_ID_SIZE, &envelope->key_id);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -137,7 +133,8 @@ static enum sb_error open_sign1(const struct sb_cbor *outer,
 	if (error != SB_OK) {
 		return error;
 	}
-	error = sb_cbor_bytes_of(&cbor, SIGNATURE_SIZE, &envelope->signature);
+	error = sb_cbor_bytes_of(&cbor, SB_SUIT_SIGNATURE_SIZE,
+				 &envelope->signature);
 	if (error != SB_OK) {
 		return error;
 	}

@@ -15,7 +15,7 @@ default = ["front-end-test"]
 front-end-test = ["suitboot/front-end-test"]
 # For this one, use `--no-default-features`.
 front-end-mcuboot = ["suitboot/front-end-mcuboot", "suitboot/sig-ecdsa-p256", "dep:p256"]
-# The same goes for this one. C does not have it yet.
+# The same goes for this one.
 front-end-suit = ["suitboot/front-end-suit", "suitboot/sig-ecdsa-p256", "dep:p256"]
 
 [dependencies]

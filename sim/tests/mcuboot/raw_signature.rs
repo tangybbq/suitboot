@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The unit tests of signatures in Rust, on the C, and what that does if PSA
-//! fails. There is no front end that uses raw signatures yet.
+//! fails. Only the front end for SUIT uses raw signatures, but the C is the same.
 
 use sim::internals::AnchorInC;
 use sim::{CryptoFailure, with_crypto_failure};

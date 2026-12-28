@@ -17,6 +17,7 @@ use suitboot::{digest, error, flash};
 
 #[path = "../../../suitboot/src/front_end/suit/tests/cases.rs"]
 mod cases;
+mod change;
 mod compare;
 mod image;
 mod reference;

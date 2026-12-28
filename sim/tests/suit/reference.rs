@@ -12,7 +12,11 @@
 //! which is from draft-ietf-suit-update-management-17, and those of COSE,
 //! which are from RFC 9052 and RFC 9864.
 //!
-//! It does not calculate the digest or check the signature.
+//! There is one exception. Reading a sequence up to its first mistake was added when
+//! the decoders were known, as that is how the loader does it.
+//!
+//! It does not calculate the digest or check the signature. `reader.rs` in
+//! `suit_image` does that, for whole images.
 
 use minicbor::data::{Int, Tag, Type};
 use minicbor::{Decoder, Encoder};
@@ -66,10 +70,49 @@ pub(crate) enum Command {
     Invoke,
 }
 
+/// What a manifest contains, apart from what is in its sequences. Positions are in
+/// the envelope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Manifest {
+    pub(crate) sequence_number: u64,
+    pub(crate) components: usize,
+    pub(crate) shared: Range<usize>,
+    pub(crate) validate: Option<Range<usize>>,
+    pub(crate) invoke: Option<Range<usize>>,
+    pub(crate) install: Option<Range<usize>>,
+}
+
 /// Read an envelope and its manifest. `None` if anything at all is refused.
+///
+/// This also refuses a mistake in the shared sequence if no other one is there.
 pub(crate) fn read(envelope: &[u8]) -> Option<Reference> {
     let outer = read_envelope(envelope)?;
-    let Value::Map(fields) = item(envelope, outer.manifest.clone())? else {
+    let manifest = read_manifest(envelope, outer.manifest.clone())?;
+    let whole = |own: &Option<Range<usize>>| {
+        let (commands, is_whole) = commands(envelope, &manifest, own);
+        is_whole.then_some(commands)
+    };
+    whole(&Some(manifest.shared.clone()))?;
+    Some(Reference {
+        sequence_number: manifest.sequence_number,
+        components: manifest.components,
+        validate: whole(&manifest.validate)?,
+        invoke: whole(&manifest.invoke)?,
+        install: whole(&manifest.install)?,
+        digest: outer.digest,
+        digest_bytes: outer.digest_bytes,
+        protected: outer.protected,
+        kid: outer.kid,
+        signature: outer.signature,
+        wrapped: outer.wrapped,
+        manifest: outer.manifest,
+    })
+}
+
+/// Read the manifest at this place in an envelope. What is in its sequences is not
+/// looked at, but an empty string cannot have one.
+pub(crate) fn read_manifest(envelope: &[u8], manifest: Range<usize>) -> Option<Manifest> {
+    let Value::Map(fields) = item(envelope, manifest)? else {
         return None;
     };
 
@@ -88,11 +131,11 @@ pub(crate) fn read(envelope: &[u8]) -> Option<Reference> {
             }
             (Value::Integer(3), Value::Bytes(b)) => common = Some(b),
             (Value::Integer(6), Value::Bytes(b)) => check_version(envelope, b)?,
-            (Value::Integer(7), Value::Bytes(b)) => validate = Some(b),
-            (Value::Integer(9), Value::Bytes(b)) => invoke = Some(b),
+            (Value::Integer(7), Value::Bytes(b)) if !b.data.is_empty() => validate = Some(b),
+            (Value::Integer(9), Value::Bytes(b)) if !b.data.is_empty() => invoke = Some(b),
             // Payload-fetch. What is in it does not matter.
             (Value::Integer(16), Value::Bytes(b)) if !b.data.is_empty() => {}
-            (Value::Integer(20), Value::Bytes(b)) => install = Some(b),
+            (Value::Integer(20), Value::Bytes(b)) if !b.data.is_empty() => install = Some(b),
             _ => return None,
         }
     }
@@ -108,37 +151,35 @@ pub(crate) fn read(envelope: &[u8]) -> Option<Reference> {
     else {
         return None;
     };
-    let components = component_count(components)?;
-    let shared = sequence(envelope, shared, components)?;
-
-    // The whole list for a sequence, which is empty if it is not there.
-    let whole = |own: Option<&Bytes>| -> Option<Vec<Command>> {
-        let Some(own) = own else {
-            return Some(Vec::new());
-        };
-        let mut commands = Vec::new();
-        if components == 1 {
-            commands.push(Command::SetComponentIndex(0));
-        }
-        commands.extend(shared.iter().cloned());
-        commands.extend(sequence(envelope, own, components)?);
-        Some(commands)
-    };
-
-    Some(Reference {
+    Some(Manifest {
         sequence_number: sequence_number?,
-        components,
-        validate: whole(validate)?,
-        invoke: whole(invoke)?,
-        install: whole(install)?,
-        digest: outer.digest,
-        digest_bytes: outer.digest_bytes,
-        protected: outer.protected,
-        kid: outer.kid,
-        signature: outer.signature,
-        wrapped: outer.wrapped,
-        manifest: outer.manifest,
+        components: component_count(components)?,
+        shared: shared.contents(),
+        validate: validate.map(Bytes::contents),
+        invoke: invoke.map(Bytes::contents),
+        install: install.map(Bytes::contents),
     })
+}
+
+/// The commands to run for one of the sequences, which start with the shared one. If
+/// there is a mistake, these are those before it, and the result also has `false`.
+/// Without the sequence, there are none.
+pub(crate) fn commands(
+    envelope: &[u8],
+    manifest: &Manifest,
+    own: &Option<Range<usize>>,
+) -> (Vec<Command>, bool) {
+    let mut commands = Vec::new();
+    let Some(own) = own else {
+        return (commands, true);
+    };
+    if manifest.components == 1 {
+        commands.push(Command::SetComponentIndex(0));
+    }
+    let is_whole = [&manifest.shared, own]
+        .into_iter()
+        .all(|part| sequence(envelope, part, manifest.components, &mut commands).is_some());
+    (commands, is_whole)
 }
 
 /// Read the envelope alone. The manifest has to be a byte string, but what is
@@ -246,24 +287,49 @@ fn component_count(components: &[Value]) -> Option<usize> {
     Some(components.len())
 }
 
-/// Read the commands that one sequence has itself.
-fn sequence(envelope: &[u8], bytes: &Bytes, components: usize) -> Option<Vec<Command>> {
-    let Value::Array(items) = item(envelope, bytes.contents())? else {
+/// Read the commands that one sequence has itself, one after the other, up to the
+/// first mistake. That gives `None`. Whatever follows the last command is a mistake in
+/// that one.
+fn sequence(
+    envelope: &[u8],
+    range: &Range<usize>,
+    components: usize,
+    commands: &mut Vec<Command>,
+) -> Option<()> {
+    let input = envelope.get(range.clone())?;
+    let mut decoder = Decoder::new(input);
+    let count = decoder.array().ok()??;
+    let mut head = Encoder::new(Vec::new());
+    head.array(count).ok()?;
+    if head.into_writer() != input[..decoder.position()] {
         return None;
-    };
+    }
+    // This is a limit of the loader. The drafts have none.
+    let count = u32::try_from(count).ok()?;
     // Each command is a code and an argument.
-    let (pairs, rest) = items.as_chunks::<2>();
-    if pairs.is_empty() || !rest.is_empty() {
+    if count == 0 || !count.is_multiple_of(2) {
         return None;
     }
-    // With more than one component, set-component-index has to be first.
-    if components > 1 && !matches!(pairs[0][0], Value::Integer(12)) {
-        return None;
+    let mut left = count / 2;
+    let mut is_first = true;
+    while left > 0 {
+        let pair = [(); 2].map(|()| next_item(&mut decoder, range.start));
+        let [Some(code), Some(argument)] = pair else {
+            return None;
+        };
+        // With more than one component, set-component-index has to be first.
+        if is_first && components > 1 && !matches!(code, Value::Integer(12)) {
+            return None;
+        }
+        let command = command(envelope, &[code, argument], components)?;
+        is_first = false;
+        left -= 1;
+        if left == 0 && decoder.position() != input.len() {
+            return None;
+        }
+        commands.push(command);
     }
-    pairs
-        .iter()
-        .map(|pair| command(envelope, pair, components))
-        .collect()
+    Some(())
 }
 
 fn command(envelope: &[u8], pair: &[Value; 2], components: usize) -> Option<Command> {
@@ -371,14 +437,22 @@ const MAX_DEPTH: usize = 8;
 ///
 /// That encoding has the shortest heads and only definite lengths, so there is
 /// only one way to write a value. It is therefore enough to encode the value
-/// again and compare. This also finds anything after the end. The order of the
-/// keys in a map is not found like this, and `decode` checks it.
+/// again and compare. The order of the keys in a map is not found like this, and
+/// `decode` checks it.
 fn item(envelope: &[u8], range: Range<usize>) -> Option<Value<'_>> {
     let input = envelope.get(range.clone())?;
-    let value = decode(&mut Decoder::new(input), range.start, MAX_DEPTH)?;
+    let mut decoder = Decoder::new(input);
+    let value = next_item(&mut decoder, range.start)?;
+    (decoder.position() == input.len()).then_some(value)
+}
+
+/// The same for the next item, which something can come after.
+fn next_item<'a>(decoder: &mut Decoder<'a>, start: usize) -> Option<Value<'a>> {
+    let from = decoder.position();
+    let value = decode(decoder, start, MAX_DEPTH)?;
     let mut encoder = Encoder::new(Vec::new());
     encode(&mut encoder, &value)?;
-    (encoder.into_writer() == input).then_some(value)
+    (encoder.into_writer() == decoder.input()[from..decoder.position()]).then_some(value)
 }
 
 /// Decode the next item. `start` is where the decoder's input is in the

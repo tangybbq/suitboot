@@ -32,6 +32,12 @@
 #ifdef SIM_FRONT_END_MCUBOOT
 #include "../../c/src/signature.h"
 #include "suitboot/front_end/mcuboot.h"
+#define SIM_HAS_SIGNATURES
+#endif
+#ifdef SIM_FRONT_END_SUIT
+#include "../../c/src/signature.h"
+#include "suitboot/front_end/suit.h"
+#define SIM_HAS_SIGNATURES
 #endif
 
 /*
@@ -99,6 +105,13 @@ void sb_trust_anchor_init(struct sb_trust_anchor *, const struct sb_digest *,
 #ifdef SIM_FRONT_END_MCUBOOT
 enum sb_error sb_trust_anchor_from_spki(struct sb_trust_anchor *,
 					const uint8_t *, size_t, bool *);
+#endif
+#ifdef SIM_FRONT_END_SUIT
+enum sb_error sb_trust_anchor_from_spki(struct sb_trust_anchor *,
+					const uint8_t *, size_t, uint32_t,
+					bool *);
+#endif
+#ifdef SIM_HAS_SIGNATURES
 void sb_trust_anchor_deinit(struct sb_trust_anchor *);
 #endif
 enum sb_error sb_clean_up(struct sb_flash *, const struct sb_layout *,
@@ -119,12 +132,14 @@ size_t sim_synthesize(uint32_t, const uint8_t[32], uint32_t,
 enum sb_error sim_suit_read(const struct sb_flash *, const struct sb_layout *,
 			    uint32_t, uint32_t, size_t, struct sim_command *,
 			    size_t, struct sim_suit *);
-#ifdef SIM_FRONT_END_MCUBOOT
+#ifdef SIM_HAS_SIGNATURES
 enum sb_error sim_open(struct sb_flash *, const struct sb_layout *,
 		       struct sb_buffer *, const struct sb_trust_anchor *,
 		       size_t, struct sb_front_end *);
-size_t sim_commands(const struct sb_front_end *, const struct sb_flash *,
-		    const struct sb_buffer *, uint32_t, struct sim_command *);
+enum sb_error sim_commands(const struct sb_flash *, const struct sb_layout *,
+			   const struct sb_buffer *,
+			   const struct sb_front_end *, uint32_t,
+			   struct sim_command *, size_t, size_t *);
 bool sb_p256_signature_from_der(uint8_t[SB_P256_RAW_SIGNATURE_SIZE],
 				const uint8_t *, size_t);
 enum sb_error sb_public_key_verifies(const struct sb_public_key *,
@@ -362,9 +377,10 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_trust_anchor, size),
 		FIELD(struct sb_trust_anchor, start),
 #endif
-#ifdef SIM_FRONT_END_MCUBOOT
+#ifdef SIM_HAS_SIGNATURES
 		TYPE(struct sb_front_end),
-		FIELD(struct sb_front_end, digest),
+		/* The larger one of the union. */
+		FIELD(struct sb_front_end, manifest),
 		FIELD(struct sb_front_end, content),
 		FIELD(struct sb_front_end, size),
 		TYPE(struct sb_digest),
@@ -373,9 +389,17 @@ size_t sb_check_abi(size_t index, size_t *value)
 		TYPE(struct sb_public_key),
 		FIELD(struct sb_public_key, algorithm),
 		FIELD(struct sb_public_key, ecdsa_p256),
+#endif
+#ifdef SIM_FRONT_END_MCUBOOT
 		TYPE(struct sb_trust_anchor),
 		FIELD(struct sb_trust_anchor, key),
 		FIELD(struct sb_trust_anchor, hash),
+#endif
+#ifdef SIM_FRONT_END_SUIT
+		TYPE(struct sb_trust_anchor),
+		FIELD(struct sb_trust_anchor, key),
+		FIELD(struct sb_trust_anchor, key_id),
+		FIELD(struct sb_trust_anchor, header_size),
 #endif
 		TYPE(struct sb_pages),
 		FIELD(struct sb_pages, primary),

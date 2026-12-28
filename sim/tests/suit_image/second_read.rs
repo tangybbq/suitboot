@@ -17,10 +17,15 @@ use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
-use crate::check::system;
+use crate::check::system_on;
 use crate::configs;
 use crate::image::{Envelope, HEADER, Key, Manifest, body, swap_image, with_envelope};
-use crate::system::System;
+use crate::system::{Code, System};
+
+on_both! {
+    an_upgrade_slot_that_changes_does_not_get_anything_started,
+    one_wrong_read_of_the_primary_slot_starts_nothing_else,
+}
 
 /// How the flash behaves.
 #[derive(Clone, Copy, Debug)]
@@ -239,11 +244,10 @@ fn machine(system: &System, images: &Images, is_testing: bool) -> Machine {
 
 /// Every read of the image that is to be installed, or put back, can be wrong, or be
 /// the first one that gives the forged image.
-#[test]
-fn an_upgrade_slot_that_changes_does_not_get_anything_started() {
+fn an_upgrade_slot_that_changes_does_not_get_anything_started(code: Code) {
     let images = Images::new();
     for config in configs() {
-        let system = system(config);
+        let system = system_on(code, config);
         let slot = system.config.slots().upgrade();
         let page_size = system.config.page_size();
         for is_testing in [false, true] {
@@ -286,11 +290,10 @@ fn an_upgrade_slot_that_changes_does_not_get_anything_started() {
 
 /// A read of the primary slot goes wrong. That can stop it from starting, or be in
 /// something that does not matter.
-#[test]
-fn one_wrong_read_of_the_primary_slot_starts_nothing_else() {
+fn one_wrong_read_of_the_primary_slot_starts_nothing_else(code: Code) {
     let images = Images::new();
     for config in configs() {
-        let system = system(config);
+        let system = system_on(code, config);
         let slot = system.config.slots().primary();
         for has_request in [false, true] {
             let mut started = 0;

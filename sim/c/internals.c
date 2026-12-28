@@ -171,28 +171,39 @@ enum sb_error sim_open(struct sb_flash *devices, const struct sb_layout *layout,
 	return error;
 }
 
-size_t sim_commands(const struct sb_front_end *front_end,
-		    const struct sb_flash *devices,
-		    const struct sb_buffer *buffer, uint32_t sequence,
-		    struct sim_command *commands)
+enum sb_error sim_commands(const struct sb_flash *devices,
+			   const struct sb_layout *layout,
+			   const struct sb_buffer *buffer,
+			   const struct sb_front_end *front_end,
+			   uint32_t sequence, struct sim_command *commands,
+			   size_t room, size_t *count)
 {
-	/* It has no pages, as nothing is to be read from it. */
-	const struct sb_image_view image = { 0 };
+	*count = 0;
+	struct sb_pages pages;
+	enum sb_error error =
+		sb_pages_init_from_layout(&pages, layout);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_image_view image;
+	sb_image_view_init_primary(&image, &pages, SB_READING_STABLE);
 	struct sb_commands place;
 	sb_front_end_commands(front_end, (enum sb_sequence)sequence, &place);
-	size_t count = 0;
-	while (count < SIM_MOST_COMMANDS) {
+	bool found = true;
+	while (error == SB_OK && found) {
 		struct sb_command command;
-		bool found = false;
-		enum sb_error error =
-			sb_front_end_next(front_end, &place, devices, &image,
+		error = sb_front_end_next(front_end, &place, devices, &image,
 					  false, buffer, &command, &found);
-		if (error != SB_OK || !found) {
-			break;
+		if (error == SB_OK && found) {
+			if (*count == room) {
+				error = SB_ERROR_BUFFER_TOO_SMALL;
+			} else {
+				commands[(*count)++] = from_command(&command);
+			}
 		}
-		commands[count++] = from_command(&command);
 	}
-	return count;
+	sb_pages_deinit(&pages);
+	return error;
 }
 
 /* Read the commands of one sequence. */
