@@ -62,6 +62,20 @@ cargo test -p sim -p suitboot --no-default-features \
 cargo test -p sim --no-default-features
 ```
 
+While working, use a quick run instead: the first quarter of each of the
+long tests, and all of the others. It takes about 80 seconds. Add the
+second or the third command if the change is about that format.
+
+```
+cargo test -p sim --test sim -- --skip _1 --skip _2 --skip _3
+```
+
+Run all four commands once before each commit that changes code or tests.
+The tests of the first one do not depend on the image format, so a search
+of the swap or the recovery belongs there. A new format or algorithm gets
+tests of its own, and only a few whole upgrades with a power loss. Test
+options one at a time, and not in every combination.
+
 Also check these. Run clippy with the options of the second and third
 commands too. Run the build with
 `--features front-end-mcuboot,sig-ecdsa-p256` and
