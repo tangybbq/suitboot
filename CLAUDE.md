@@ -49,8 +49,8 @@ work.
 
 A build has only one image format, so the tests take four commands. The
 first uses the front end for tests, and takes about 5 minutes. The second
-uses signed MCUboot images, and takes about 90 seconds. The third uses
-signed SUIT images, and takes about 3.5 minutes. The fourth has no image
+uses signed MCUboot images, and takes about 20 seconds. The third uses
+signed SUIT images, and takes about 35 seconds. The fourth has no image
 format, and checks that nothing is started.
 
 ```

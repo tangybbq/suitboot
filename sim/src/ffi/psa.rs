@@ -7,9 +7,14 @@
 //! every key destroyed, as leaking one can use up a resource of the hardware,
 //! and it can make a call fail.
 //!
+//! Checking a signature takes far longer than anything else that a boot does, and most
+//! tests boot the same images over and over. So each one is only checked once, and the
+//! result is then used again for the same key, digest and signature.
+//!
 //! All of the state is per thread, as each test has its own.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Once;
 
@@ -105,7 +110,8 @@ struct Plan {
 
 struct State {
     open: Vec<Operation>,
-    keys: Vec<KeyId>,
+    /// Each key that is there, and what it was imported from.
+    keys: Vec<(KeyId, Vec<u8>)>,
     plan: Option<Plan>,
     /// Whether a call has failed because of it.
     has_failed: bool,
@@ -113,6 +119,15 @@ struct State {
     has_failed_in_call: bool,
     /// The first mistake that C made.
     fault: Option<String>,
+}
+
+/// Everything that the result of checking a signature depends on.
+#[derive(PartialEq, Eq, Hash)]
+struct Verification {
+    key: Vec<u8>,
+    algorithm: u32,
+    hash: Vec<u8>,
+    signature: Vec<u8>,
 }
 
 impl State {
@@ -172,6 +187,9 @@ thread_local! {
             fault: None,
         })
     };
+
+    /// What PSA said about each signature.
+    static VERIFIED: RefCell<HashMap<Verification, Status>> = RefCell::default();
 }
 
 // What the C calls instead of PSA. None of them panics.
@@ -250,7 +268,8 @@ unsafe extern "C" fn sim_psa_import_key(
         }
         let status = unsafe { psa_import_key(attributes, data, len, key) };
         if status == SUCCESS {
-            state.keys.push(unsafe { key.read() });
+            let data = unsafe { std::slice::from_raw_parts(data, len) };
+            state.keys.push((unsafe { key.read() }, data.to_vec()));
         }
         status
     })
@@ -266,11 +285,23 @@ unsafe extern "C" fn sim_psa_verify_hash(
     signature_len: usize,
 ) -> Status {
     STATE.with_borrow_mut(|state| {
-        if !state.keys.contains(&key) {
-            state.fault("used a key that it did not import");
+        if let Some(status) = state.failure() {
+            return status;
         }
-        state.failure().unwrap_or_else(|| unsafe {
-            psa_verify_hash(key, algorithm, hash, hash_len, signature, signature_len)
+        let Some((_, data)) = state.keys.iter().find(|(id, _)| *id == key) else {
+            state.fault("used a key that it did not import");
+            return ERROR_INVALID_ARGUMENT;
+        };
+        let verification = Verification {
+            key: data.clone(),
+            algorithm,
+            hash: unsafe { std::slice::from_raw_parts(hash, hash_len) }.to_vec(),
+            signature: unsafe { std::slice::from_raw_parts(signature, signature_len) }.to_vec(),
+        };
+        VERIFIED.with_borrow_mut(|verified| {
+            *verified.entry(verification).or_insert_with(|| unsafe {
+                psa_verify_hash(key, algorithm, hash, hash_len, signature, signature_len)
+            })
         })
     })
 }
@@ -280,11 +311,11 @@ unsafe extern "C" fn sim_psa_verify_hash(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sim_psa_destroy_key(key: KeyId) -> Status {
     STATE.with_borrow_mut(|state| {
-        if !state.keys.contains(&key) {
+        if !state.keys.iter().any(|(id, _)| *id == key) {
             state.fault("destroyed a key that it did not import");
             return ERROR_INVALID_ARGUMENT;
         }
-        state.keys.retain(|open| *open != key);
+        state.keys.retain(|(id, _)| *id != key);
         let status = unsafe { psa_destroy_key(key) };
         state.failure().unwrap_or(status)
     })
