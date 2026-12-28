@@ -203,6 +203,9 @@ pub struct Lifetime {
     pub has_limits: bool,
     /// Whether to also check that what is not allowed is refused.
     pub probe: bool,
+    /// The security counter of each of the images.
+    #[cfg(feature = "rollback-counter")]
+    pub counters: Vec<u64>,
     pub record: RefCell<Option<Record>>,
 }
 
@@ -308,7 +311,7 @@ impl Lifetime {
     fn counter(&self, image: &Image) -> u64 {
         let is_it = |other: &Image| other.data() == image.data();
         let index = self.images.iter().position(is_it).unwrap();
-        self.anchors[index].counter.unwrap()
+        self.counters[index]
     }
 
     /// After a loss while confirming, look at the marks to find out whether that counts. If

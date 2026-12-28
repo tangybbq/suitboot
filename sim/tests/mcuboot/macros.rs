@@ -35,6 +35,10 @@ macro_rules! on_both {
 /// The same as [`on_both`], for functions that also take the number of one of the
 /// configurations, as each of them takes a while. All of these are of whole
 /// upgrades.
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(unused_macros)
+)]
 macro_rules! on_both_and_each_config {
     ($($test:ident),* $(,)?) => {
         $(

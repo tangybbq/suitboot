@@ -48,12 +48,14 @@ work.
   change anything in it. After cloning, run `git submodule update --init`.
 
 A build has only one image format and one level of rollback protection, so
-the tests take six commands. The first uses the front end for tests, and
+the tests take seven commands. The first uses the front end for tests, and
 takes about 5 minutes. The second uses signed MCUboot images, and takes
 about 20 seconds. The third uses signed SUIT images, and takes about 35
 seconds. The fourth has no image format, and checks that nothing is
-started. The last two are for the two levels of rollback protection, and
-take about 5 and 15 seconds. The others have no rollback protection.
+started. The next two are for the two levels of rollback protection, and
+take about 5 and 15 seconds. The last one has signed images at each level,
+and takes about 5 seconds for each of the four combinations. The others
+have no rollback protection.
 
 ```
 cargo test
@@ -65,6 +67,10 @@ cargo test -p sim --no-default-features
 cargo test -p sim --features rollback-comparison \
     --test rollback_comparison
 cargo test -p sim --features rollback-counter --test rollback_counter
+for format in mcuboot suit; do for level in comparison counter; do
+    cargo test -p sim --no-default-features \
+        --features sim/front-end-$format,sim/rollback-$level
+done; done
 ```
 
 While working, use a quick run instead: the first quarter of each of the
@@ -75,16 +81,16 @@ second or the third command if the change is about that format.
 cargo test -p sim --test sim -- --skip _1 --skip _2 --skip _3
 ```
 
-Run all six commands once before each commit that changes code or tests.
+Run all seven commands once before each commit that changes code or tests.
 The tests of the first one do not depend on the image format, so a search
 of the swap or the recovery belongs there. A new format or algorithm gets
 tests of its own, and only a few whole upgrades with a power loss. Test
 options one at a time, and not in every combination.
 
 Also check these. Run clippy with the options of the second and third
-commands too, and with `--features sim/rollback-comparison` and
-`--features sim/rollback-counter`. Run the build with
-`--features front-end-mcuboot,sig-ecdsa-p256` and
+commands too, with those of the last one, and with
+`--features sim/rollback-comparison` and `--features sim/rollback-counter`.
+Run the build with `--features front-end-mcuboot,sig-ecdsa-p256` and
 `--features front-end-suit,sig-ecdsa-p256` too, each without rollback
 protection, with `rollback-comparison` and with `rollback-counter`.
 

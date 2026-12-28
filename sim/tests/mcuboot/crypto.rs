@@ -13,8 +13,8 @@ use simflash::Unstable;
 use suitboot::flash::Error;
 
 use crate::image::Key;
+use crate::setup::Setup;
 use crate::system::configs;
-use crate::upgrades::Setup;
 
 /// Making a trust anchor imports the key, and destroys it again.
 #[test]

@@ -9,8 +9,8 @@
 use sim::{CCode, Config, Implementation, Machine, Past, Scenario, Search, Stats};
 use suitboot::flash::Error;
 
+use crate::setup::Setup;
 use crate::system::Code;
-use crate::upgrades::Setup;
 use crate::{configs, format, watched};
 
 on_both_and_each_config! {

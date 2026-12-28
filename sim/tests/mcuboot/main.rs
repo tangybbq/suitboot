@@ -9,34 +9,67 @@
 //! ```text
 //! cargo test -p sim --no-default-features --features front-end-mcuboot
 //! ```
-
-// The images here have no regard for the counters. `rollback_comparison` has tests for that
-// level.
-#![cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
+//!
+//! With a level of rollback protection, only the tests in `rollback` run, as the images of
+//! the others have no regard for the counters. Add `sim/rollback-comparison` or
+//! `sim/rollback-counter` to the features, as `sim/front-end-mcuboot,sim/rollback-counter`.
 
 #[macro_use]
 mod macros;
 
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod crypto;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod front_end;
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
 mod image;
+#[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+// The tests for SUIT have more uses for this.
+#[allow(dead_code)]
+mod liar;
 #[path = "../sim/lifetime.rs"]
 mod lifetime;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod raw_signature;
+#[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+mod rollback;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod samples;
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
+mod setup;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod signature;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod sizes;
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
 mod system;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod tampering;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod upgrades;
 mod watched;
 
 use system::configs;
 
 /// What differs from the tests for SUIT, in the files that both have.
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
 mod format {
     use sim::TrustAnchor;
 
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    use crate::image::KEY_HASH;
     use crate::image::{COUNTER, Content, Key, tlv};
 
     pub const BOOT_ONLY: &[u8] =
@@ -73,6 +106,30 @@ mod format {
             content.protected = tlv(COUNTER, &[1, 0, 0, 0]);
         }
         content.signed(&keys()[key])
+    }
+
+    /// The same, with this security counter.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn counted(seed: u8, key: usize, len: usize, counter: u8) -> Vec<u8> {
+        let mut content = Content::new(seed, STARTS[key] as u16, len);
+        content.protected = counter_bytes(counter);
+        content.signed(&keys()[key])
+    }
+
+    /// The TLV with a counter.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn counter_bytes(counter: u8) -> Vec<u8> {
+        tlv(COUNTER, &[counter, 0, 0, 0])
+    }
+
+    /// The same bytes, when what is around the number is wrong: another size, and a kind that
+    /// is not allowed among the protected ones.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn malformed_counters(counter: u8) -> Vec<Vec<u8>> {
+        let kind = |kind| tlv(kind, &[counter, 0, 0, 0]);
+        let mut short = kind(COUNTER);
+        short[2] = 3;
+        vec![short, kind(KEY_HASH)]
     }
 
     /// The sizes of the bodies of an old and a new image, for `sizes`. The metadata of the

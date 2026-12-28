@@ -4,6 +4,7 @@
 
 use sim::{Call, Machine};
 use simflash::Unstable;
+use suitboot::counter::SecurityCounter;
 use suitboot::flash::Error;
 
 use crate::checks::boot;
@@ -13,6 +14,7 @@ use crate::system::Code;
 upgrade_on_both! {
     each_upgrade_raises_the_counter_once,
     a_raise_that_fails_is_tried_again,
+    a_raise_can_fail_after_it_was_stored,
     a_counter_that_is_too_high_is_never_stored,
     a_device_that_fails_does_not_raise_the_counter,
     forged_marks_cannot_start_an_older_image,
@@ -96,6 +98,51 @@ fn a_raise_that_fails_is_tried_again(code: Code) {
             let (start, _) = boot(&setup, &mut machine);
             assert_eq!(start.unwrap().counter_error(), None);
             assert_eq!(counter.inspect(), 5);
+        }
+    }
+}
+
+/// A counter that stores the value, and then says that it failed.
+struct Unsure(sim::Counter);
+
+impl SecurityCounter for Unsure {
+    fn read(&mut self) -> Result<u64, Error> {
+        self.0.read()
+    }
+
+    fn raise(&mut self, value: u64) -> Result<(), Error> {
+        self.0.raise(value)?;
+        Err(Error::Device)
+    }
+
+    fn highest(&self) -> u64 {
+        self.0.highest()
+    }
+}
+
+/// The caller is told, and the next boot finds that there is nothing left to do.
+fn a_raise_can_fail_after_it_was_stored(code: Code) {
+    for config in configs() {
+        let setup = Setup::new(code, &config, [Ok(5), Ok(7)]);
+        let system = &setup.system;
+        let mut machine = Machine::new(&config, 1, Unstable::Varying);
+        system.load(&mut machine, setup.old.data());
+        for error in [Some(Error::Device), None, None] {
+            let mut counter = Unsure(machine.counter().clone());
+            let (devices, buffer) = (&mut machine.devices(), &mut system.buffer());
+            let start = code
+                .boot_with_counter(
+                    devices,
+                    config.slots(),
+                    &system.anchors,
+                    &mut counter,
+                    buffer,
+                )
+                .unwrap();
+            assert_eq!(system.offset(&start), setup.old.start());
+            assert_eq!(start.counter_error(), error);
+            let counter = machine.counter().sim();
+            assert_eq!((counter.inspect(), counter.raises()), (5, 1));
         }
     }
 }

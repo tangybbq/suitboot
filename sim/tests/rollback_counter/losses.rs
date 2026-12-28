@@ -61,6 +61,9 @@ fn upgrades(code: Code, index: usize, search: Search, seeds: u64, steps: &[(u64,
                 .collect(),
             has_limits: false,
             probe: false,
+            counters: (std::iter::once(5))
+                .chain(steps.iter().map(|&(counter, _)| counter))
+                .collect(),
             record: RefCell::new(None),
         };
         let result = search.exhaustive(&lifetime.scenario(), 0..seeds);

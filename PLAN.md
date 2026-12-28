@@ -258,6 +258,9 @@ Images of different sizes, and flash that cannot be read. The design is in
       again once the erase of the marks may have started. Several upgrades
       in a row do not fail without it. It may only matter once interrupted
       flash changes, or not be needed at all. The model may show which.
+- [ ] Find a test for the check, when the counter of an MCUboot image is
+      read, that the header and the end of the content are still the same.
+      Nothing fails without it.
 - [x] **Rust**: the sizes in the table, with a new version of its format,
       hashes and copies that end with the image, the copies in advance, the
       new recovery, the repair at the end of a revert, and replacing an
@@ -309,7 +312,7 @@ works, so that the rest can be built for both image formats together.
   - [x] The same in C.
   - [x] Whole upgrades with signed SUIT images, and power loss.
   - [x] Compare the code size and stack with the MCUboot format.
-- [ ] Rollback protection, as in `docs/security.md`. The level is chosen at
+- [x] Rollback protection, as in `docs/security.md`. The level is chosen at
       compile time: none, a comparison with the current image, or a device
       counter. The last includes counters with a limited number of updates.
       Locking one is left to the caller.
@@ -318,7 +321,7 @@ works, so that the rest can be built for both image formats together.
   - [x] Read the number in both front ends.
   - [x] The comparison, in Rust and C.
   - [x] The device counter, in Rust and C.
-  - [ ] Whole upgrades with signed images, and the code size.
+  - [x] Whole upgrades with signed images, and the code size.
 - [ ] Encryption, including AES-256, and the ways to transport a key.
 - [ ] Permanent upgrades, cancelling a request, and asking what state an
       upgrade is in.

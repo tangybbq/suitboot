@@ -6,40 +6,73 @@
 //! ```text
 //! cargo test -p sim --no-default-features --features front-end-suit
 //! ```
-
-// The images here have no regard for the counters. `rollback_comparison` has tests for that
-// level.
-#![cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
+//!
+//! With a level of rollback protection, only the tests in `rollback` run, as the images of
+//! the others have no regard for the counters. Add `sim/rollback-comparison` or
+//! `sim/rollback-counter` to the features, as `sim/front-end-suit,sim/rollback-counter`.
 
 #[macro_use]
 #[path = "../mcuboot/macros.rs"]
 mod macros;
 
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod check;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod compare;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod components;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod crypto;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod faults;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod front_end;
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
 mod image;
+#[allow(dead_code)]
+#[path = "../mcuboot/liar.rs"]
+mod liar;
 #[path = "../sim/lifetime.rs"]
 mod lifetime;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod manifests;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod moved;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod reader;
+#[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+#[path = "../mcuboot/rollback.rs"]
+mod rollback;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 #[path = "../mcuboot/samples.rs"]
 mod samples;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod second_read;
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
+#[path = "../mcuboot/setup.rs"]
+mod setup;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod signature;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod sizes;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 #[path = "../mcuboot/sizes.rs"]
 mod sizes_with_losses;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod suitsign;
 // The configurations there have no room for an envelope, apart from one.
 #[allow(dead_code)]
 #[path = "../mcuboot/system.rs"]
 mod system;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 mod tampering;
+#[cfg(not(any(feature = "rollback-comparison", feature = "rollback-counter")))]
 #[path = "../mcuboot/upgrades.rs"]
 mod upgrades;
 #[path = "../mcuboot/watched.rs"]
@@ -49,6 +82,10 @@ use sim::Config;
 use simflash::Params;
 
 /// What differs from the tests for the MCUboot format, in the files that both have.
+#[cfg_attr(
+    any(feature = "rollback-comparison", feature = "rollback-counter"),
+    allow(dead_code)
+)]
 mod format {
     use sim::TrustAnchor;
 
@@ -87,6 +124,29 @@ mod format {
     pub fn image(seed: u8, key: usize, len: usize) -> Vec<u8> {
         let body = body(seed, len);
         signed_at(STARTS[key], &body, &Manifest::swap(&body), &keys()[key])
+    }
+
+    /// The same, with this sequence number.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn counted(seed: u8, key: usize, len: usize, counter: u8) -> Vec<u8> {
+        let body = body(seed, len);
+        let mut manifest = Manifest::swap(&body);
+        manifest.number = counter.into();
+        signed_at(STARTS[key], &body, &manifest, &keys()[key])
+    }
+
+    /// The start of what a manifest has: the version, and the sequence number.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn counter_bytes(counter: u8) -> Vec<u8> {
+        // Larger ones take more bytes.
+        assert!(counter < 24);
+        vec![1, 1, 2, counter]
+    }
+
+    /// The same bytes, when they are wrong: a number that is negative, and none.
+    #[cfg(any(feature = "rollback-comparison", feature = "rollback-counter"))]
+    pub fn malformed_counters(counter: u8) -> Vec<Vec<u8>> {
+        vec![vec![1, 1, 2, 0x20], vec![1, 1, 3, counter]]
     }
 
     /// The sizes of the bodies of an old and a new image, for `sizes`. The header of the

@@ -14,8 +14,8 @@ use crate::image::{
     Manifest, body, image_match, set_content, set_index, set_source, sha256, signed_at, swap,
 };
 use crate::lifetime::End;
+use crate::setup::{Setup, Steps};
 use crate::system::Code;
-use crate::upgrades::{Setup, Steps};
 
 on_both_and_each_config! {
     an_old_image_with_one_component_can_be_upgraded,
