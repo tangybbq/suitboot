@@ -62,4 +62,15 @@ impl FrontEnd {
     ) -> Result<Option<Command>, Error> {
         Ok(None)
     }
+
+    /// This always fails, as no image matches.
+    #[expect(dead_code, reason = "nothing compares the counters yet")]
+    pub(crate) fn counter(
+        &self,
+        _devices: &[&mut dyn Flash],
+        _image: &ImageView<'_>,
+        _matches: bool,
+    ) -> Result<u64, Error> {
+        Err(Error::CommandRefused)
+    }
 }

@@ -276,6 +276,32 @@ fn a_changed_body_needs_a_new_signature() {
     }
 }
 
+/// The same goes for its security counter, if another reader could find another one.
+#[test]
+fn a_signed_image_needs_a_clear_counter() {
+    let signed = Signed::new();
+    let system = signed.system();
+    let counter = tlv(COUNTER, &[1, 0, 0, 0]);
+    for (protected, is_good) in [
+        (vec![], true),
+        (counter.clone(), true),
+        (counter.repeat(2), false),
+        (tlv(COUNTER, &[]), false),
+        (tlv(COUNTER, &[1, 0, 0]), false),
+        (tlv(COUNTER, &[1, 0, 0, 0, 0]), false),
+        (tlv(COUNTER, &[1, 0, 0, 0, 0, 0, 0, 0]), false),
+    ] {
+        let mut content = signed.content.clone();
+        content.protected = protected;
+        let image = content.signed(&signed.key);
+        assert_eq!(starts(&system, &image), is_good, "{:x?}", content.protected);
+    }
+    let covered = signed.content.build();
+    let tlvs = signature_tlvs(&sha256(&covered), &signed.key);
+    let unprotected = signed.content.with_tlvs(&[tlvs, counter].concat());
+    assert!(!starts(&system, &unprotected));
+}
+
 /// An image is refused because of its flags even if they are signed.
 #[test]
 fn no_flag_is_supported() {

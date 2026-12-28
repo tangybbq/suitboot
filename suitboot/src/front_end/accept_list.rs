@@ -6,6 +6,9 @@
 //! signature. The trust anchors here are the digests of whole images, so
 //! nothing has to be in the images themselves.
 
+#[cfg(test)]
+mod tests;
+
 use crate::buffer::Buffer;
 use crate::command::{Command, Sequence, Synthesized};
 use crate::digest::{Digest, DigestHasher};
@@ -28,17 +31,24 @@ pub struct TrustAnchor {
     digest: Digest,
     size: u32,
     start: u32,
+    counter: u64,
 }
 
 impl TrustAnchor {
     /// The image that has this digest and size. It says that it starts at
-    /// `start`.
+    /// `start`, and its security counter is 0.
     pub fn new(digest: Digest, size: u32, start: u32) -> Self {
         TrustAnchor {
             digest,
             size,
             start,
+            counter: 0,
         }
+    }
+
+    /// The same image, with this security counter.
+    pub fn with_counter(self, counter: u64) -> Self {
+        TrustAnchor { counter, ..self }
     }
 
     /// Whether this is the image, or what comes first in it.
@@ -114,5 +124,22 @@ impl FrontEnd {
         #[cfg(not(test))]
         let _ = (devices, image, matches);
         Ok(commands.next())
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing compares the counters yet")
+    )]
+    pub(crate) fn counter(
+        &self,
+        _devices: &[&mut dyn Flash],
+        _image: &ImageView<'_>,
+        matches: bool,
+    ) -> Result<u64, Error> {
+        // The list can be trusted, so this is only for the other formats.
+        if !matches {
+            return Err(Error::CommandRefused);
+        }
+        Ok(self.accepted.counter)
     }
 }

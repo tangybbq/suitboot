@@ -357,3 +357,18 @@ enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 	return sb_suit_commands_next(&commands->suit, devices, image, command,
 				     found);
 }
+
+enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
+				   const struct sb_flash *devices,
+				   const struct sb_image_view *image,
+				   bool matches, uint64_t *counter)
+{
+	(void)devices;
+	(void)image;
+	/* The manifest is signed, so this is only for the other formats. */
+	if (!matches) {
+		return SB_ERROR_COMMAND_REFUSED;
+	}
+	*counter = sb_suit_manifest_sequence_number(&front_end->manifest);
+	return SB_OK;
+}

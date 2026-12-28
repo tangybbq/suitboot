@@ -11,6 +11,16 @@ void sb_trust_anchor_init(struct sb_trust_anchor *anchor,
 	anchor->digest = *digest;
 	anchor->size = size;
 	anchor->start = start;
+	anchor->counter = 0;
+}
+
+struct sb_trust_anchor
+sb_trust_anchor_with_counter(const struct sb_trust_anchor *anchor,
+			     uint64_t counter)
+{
+	struct sb_trust_anchor changed = *anchor;
+	changed.counter = counter;
+	return changed;
 }
 
 /* Find whether this is the image, or what comes first in it. */
@@ -67,7 +77,8 @@ enum sb_error sb_front_end_open(struct sb_front_end *front_end,
 			return error;
 		}
 		if (is_match) {
-			front_end->digest = anchors[i].digest;
+			front_end->listed.digest = anchors[i].digest;
+			front_end->listed.counter = anchors[i].counter;
 			front_end->content = (struct sb_content){
 				.offset = 0,
 				.size = anchors[i].size,
@@ -100,7 +111,8 @@ void sb_front_end_commands(const struct sb_front_end *front_end,
 			   struct sb_commands *commands)
 {
 	sb_synthesized_init(&commands->synthesized, sequence,
-			    &front_end->digest, front_end->content.size);
+			    &front_end->listed.digest,
+			    front_end->content.size);
 }
 
 enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
@@ -116,5 +128,20 @@ enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 	(void)matches;
 	(void)buffer;
 	*found = sb_synthesized_next(&commands->synthesized, command);
+	return SB_OK;
+}
+
+enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
+				   const struct sb_flash *devices,
+				   const struct sb_image_view *image,
+				   bool matches, uint64_t *counter)
+{
+	(void)devices;
+	(void)image;
+	/* The list can be trusted, so this is only for the other formats. */
+	if (!matches) {
+		return SB_ERROR_COMMAND_REFUSED;
+	}
+	*counter = front_end->listed.counter;
 	return SB_OK;
 }

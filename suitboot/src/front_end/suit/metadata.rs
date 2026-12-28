@@ -206,10 +206,6 @@ impl Manifest {
     }
 
     /// The number that is higher in a newer manifest.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "there is no rollback protection yet")
-    )]
     pub(crate) fn sequence_number(&self) -> u64 {
         self.sequence_number
     }

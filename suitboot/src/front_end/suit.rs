@@ -177,6 +177,23 @@ impl FrontEnd {
         // The manifest is signed, so it does not matter whether the body matches.
         commands.next(devices, image)
     }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing compares the counters yet")
+    )]
+    pub(crate) fn counter(
+        &self,
+        _devices: &[&mut dyn Flash],
+        _image: &ImageView<'_>,
+        matches: bool,
+    ) -> Result<u64, Error> {
+        // The manifest is signed, so this is only for the other formats.
+        if !matches {
+            return Err(Error::CommandRefused);
+        }
+        Ok(self.manifest.sequence_number())
+    }
 }
 
 /// What an image starts with.

@@ -139,6 +139,7 @@ mod c {
         pub digest: sb_digest,
         pub size: u32,
         pub start: u32,
+        pub counter: u64,
     }
 
     /// The same goes for the union in this.
@@ -337,6 +338,11 @@ mod c {
             size: u32,
             start: u32,
         );
+        #[cfg(feature = "front-end-test")]
+        pub fn sb_trust_anchor_with_counter(
+            anchor: *const sb_trust_anchor,
+            counter: u64,
+        ) -> sb_trust_anchor;
         #[cfg(all(feature = "front-end-mcuboot", not(feature = "front-end-test")))]
         pub fn sb_trust_anchor_from_spki(
             anchor: *mut sb_trust_anchor,
@@ -690,12 +696,20 @@ impl TrustAnchor {
     fn to_c(&self) -> c::sb_trust_anchor {
         let suitboot::digest::Digest::Sha256(bytes) = self.digest;
         let mut digest = c::sb_digest::default();
-        let mut anchor = c::sb_trust_anchor::default();
+        // What was there before must not matter.
+        let mut anchor = c::sb_trust_anchor {
+            counter: u64::MAX,
+            ..Default::default()
+        };
         // SAFETY: the pointers are to a digest of the right size, and to
         // somewhere for each result.
         unsafe {
             c::sb_digest_init_sha256(&mut digest, bytes.as_ptr());
             c::sb_trust_anchor_init(&mut anchor, &digest, self.size, self.start);
+            // Otherwise this is what C says that it is.
+            if self.counter != 0 {
+                anchor = c::sb_trust_anchor_with_counter(&anchor, self.counter);
+            }
         }
         anchor
     }
@@ -1177,7 +1191,7 @@ mod tests {
         ))]
         add_type!(c::sb_digest, function, sha256);
         #[cfg(feature = "front-end-test")]
-        add_type!(c::sb_trust_anchor, digest, size, start);
+        add_type!(c::sb_trust_anchor, digest, size, start, counter);
         #[cfg(all(
             any(feature = "front-end-mcuboot", feature = "front-end-suit"),
             not(feature = "front-end-test")

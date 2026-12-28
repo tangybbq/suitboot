@@ -293,6 +293,20 @@ unsafe extern "C" fn sim_watch(contents: *const u8, len: usize, matches: bool) {
     }
 }
 
+#[cfg(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+))]
+mod opened;
+
+#[cfg(any(
+    feature = "front-end-test",
+    feature = "front-end-mcuboot",
+    feature = "front-end-suit"
+))]
+pub use opened::*;
+
 #[cfg(all(
     any(feature = "front-end-mcuboot", feature = "front-end-suit"),
     not(feature = "front-end-test")
@@ -374,9 +388,10 @@ pub(super) fn add_types(list: &mut Vec<(String, usize)>) {
         components,
         counts
     );
-    #[cfg(all(
-        any(feature = "front-end-mcuboot", feature = "front-end-suit"),
-        not(feature = "front-end-test")
+    #[cfg(any(
+        feature = "front-end-test",
+        feature = "front-end-mcuboot",
+        feature = "front-end-suit"
     ))]
-    add_type!(signed::RawFrontEnd, metadata, content, size);
+    add_type!(opened::RawFrontEnd, metadata, content, size);
 }

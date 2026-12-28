@@ -128,6 +128,8 @@ impl Comparison {
         };
         assert_eq!(opened.content, content, "{image:02x?}");
         assert_eq!(opened.size, read.size, "{image:02x?}");
+        let counter = opened.counter(&mut machine.devices(), slots, true);
+        assert_eq!(counter, Ok(read.sequence_number), "{image:02x?}");
         for (sequence, (expected, is_whole)) in [
             (Sequence::Install, &read.install),
             (Sequence::Validate, &read.validate),
@@ -301,6 +303,8 @@ fn random_manifest(rng: &mut Rng, body: &[u8]) -> Manifest {
         0 => Manifest::boot_only(body),
         _ => Manifest::swap(body),
     };
+    // One for each size that it can have.
+    manifest.number = rng.next_u64() >> [0, 32, 48, 56, 60][rng.below(5)];
     if rng.below(8) == 0 {
         manifest.payload_fetch = Some(set_index(1));
     }

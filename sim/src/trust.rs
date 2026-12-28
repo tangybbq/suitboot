@@ -19,12 +19,20 @@ pub struct TrustAnchor {
     pub size: u32,
     /// Where it says that it starts.
     pub start: u32,
+    /// Its security counter.
+    pub counter: u64,
 }
 
 #[cfg(feature = "front-end-test")]
 impl TrustAnchor {
     pub(crate) fn to_rust(&self) -> front_end::TrustAnchor {
-        front_end::TrustAnchor::new(self.digest, self.size, self.start)
+        let anchor = front_end::TrustAnchor::new(self.digest, self.size, self.start);
+        // Otherwise this is what the implementation says that it is.
+        if self.counter != 0 {
+            anchor.with_counter(self.counter)
+        } else {
+            anchor
+        }
     }
 }
 

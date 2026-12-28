@@ -20,6 +20,11 @@
 //!   one before it has succeeded by then. It is given the image, wherever that
 //!   is now, as a swap moves it. It is also told whether image-match has
 //!   succeeded on the current component, and still counts.
+//! - `FrontEnd::counter`, which gives the security counter of the image. It is
+//!   higher in a newer image that must not be replaced by an older one, and 0 if
+//!   the image has none. It is given the image and whether that matches, like
+//!   `next`. If it does not match, this fails with `Error::CommandRefused` in
+//!   every format, even in one where the signature covers the counter.
 //! - `LONGEST_READ`, which is how much it has to read into the buffer in one
 //!   piece. The buffer is never smaller than this.
 //!

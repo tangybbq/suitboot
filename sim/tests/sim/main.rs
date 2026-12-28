@@ -145,6 +145,7 @@ mod compare;
 mod config;
 mod damage;
 mod executor;
+mod front_end;
 mod hash_swap;
 mod hash_table;
 mod image;

@@ -65,6 +65,11 @@ struct sb_front_end {
 		struct sb_digest digest;
 		/* For SUIT. */
 		struct sb_suit_manifest manifest;
+		/* Only for tests: what the list has for the image. */
+		struct {
+			struct sb_digest digest;
+			uint64_t counter;
+		} listed;
 	};
 	struct sb_content content;
 	/* How much of a slot the image takes. */
@@ -128,5 +133,19 @@ enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 				const struct sb_image_view *image, bool matches,
 				const struct sb_buffer *buffer,
 				struct sb_command *command, bool *found);
+
+/*
+ * Give the security counter of the image.  It is higher in a newer image that
+ * must not be replaced by an older one, and 0 if the image has none.
+ *
+ * `image` and `matches` are as for sb_front_end_next().  If the image does not
+ * match, this fails with SB_ERROR_COMMAND_REFUSED in every format, even in one
+ * where the signature covers the counter.  If it fails, it leaves `counter`
+ * alone.
+ */
+enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
+				   const struct sb_flash *devices,
+				   const struct sb_image_view *image,
+				   bool matches, uint64_t *counter);
 
 #endif

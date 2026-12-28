@@ -5,7 +5,8 @@
 //! The signature is over the digest of the image, which is in a TLV. This only
 //! checks the signature. The executor compares the image with the digest, which
 //! covers the header, the body and the protected TLVs. Until then, those are
-//! only used to locate things, and to refuse the image.
+//! only used to locate things, and to refuse the image. The security counter is a
+//! protected TLV, so it is only read after that.
 //!
 //! Refusing is safe before the digest has matched. If something was changed to
 //! hide a reason to refuse, the digest does not match, so the image is refused
@@ -49,6 +50,10 @@ const SHA384: u16 = 0x11;
 const SHA512: u16 = 0x12;
 const ECDSA_SIGNATURE: u16 = 0x22;
 const DEPENDENCY: u16 = 0x40;
+const COUNTER: u16 = 0x50;
+
+/// The size of the security counter.
+const COUNTER_SIZE: u32 = 4;
 
 /// How many signatures are tried. Each one takes a long time, and there is room
 /// in the TLVs for more than a thousand that are wrong.
@@ -96,20 +101,8 @@ impl FrontEnd {
         buffer: &mut Buffer<'_>,
     ) -> Result<Self, Error> {
         let header = Header::read(devices, image)?;
-        let body_end = header
-            .size
-            .checked_add(header.body_size)
-            .ok_or(Error::ImageBounds)?;
-        let content_end = if header.protected_size == 0 {
-            body_end
-        } else {
-            let protected = Tlvs::open(devices, image, body_end, PROTECTED_MAGIC)?;
-            if protected.end - body_end != header.protected_size {
-                return Err(Error::NotAuthenticated);
-            }
-            check_protected(devices, image, protected)?;
-            protected.end
-        };
+        // Where the counter is does not count until the image matches.
+        let (content_end, _) = find_content_end(devices, image, &header)?;
         let unprotected = Tlvs::open(devices, image, content_end, UNPROTECTED_MAGIC)?;
         let digest = find_digest(devices, image, unprotected)?;
         check_signature(devices, image, unprotected, &digest, anchors, buffer)?;
@@ -145,6 +138,36 @@ impl FrontEnd {
         _buffer: &mut Buffer<'_>,
     ) -> Result<Option<Command>, Error> {
         Ok(commands.next())
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing compares the counters yet")
+    )]
+    pub(crate) fn counter(
+        &self,
+        devices: &[&mut dyn Flash],
+        image: &ImageView<'_>,
+        matches: bool,
+    ) -> Result<u64, Error> {
+        // Only the digest of the image covers the counter.
+        if !matches {
+            return Err(Error::CommandRefused);
+        }
+        // What `open` read was not authenticated then. Flash may also give
+        // something else now, so all of the checks are done again.
+        let header = Header::read(devices, image)?;
+        let (content_end, counter) = find_content_end(devices, image, &header)?;
+        // The digest covers nothing after this.
+        if header.size != self.content.start || content_end != self.content.size {
+            return Err(Error::NotAuthenticated);
+        }
+        let Some(counter) = counter else {
+            return Ok(0);
+        };
+        let mut data = [0; COUNTER_SIZE as usize];
+        image.read(devices, counter.offset, &mut data)?;
+        Ok(u32::from_le_bytes(data).into())
     }
 }
 
@@ -270,8 +293,31 @@ impl Tlvs {
     }
 }
 
+/// Find where the part that the digest covers ends, and the security counter in
+/// it, if there is one. This checks the protected TLVs.
+fn find_content_end(
+    devices: &[&mut dyn Flash],
+    image: &ImageView<'_>,
+    header: &Header,
+) -> Result<(u32, Option<Tlv>), Error> {
+    let body_end = header
+        .size
+        .checked_add(header.body_size)
+        .ok_or(Error::ImageBounds)?;
+    if header.protected_size == 0 {
+        return Ok((body_end, None));
+    }
+    let protected = Tlvs::open(devices, image, body_end, PROTECTED_MAGIC)?;
+    if protected.end - body_end != header.protected_size {
+        return Err(Error::NotAuthenticated);
+    }
+    let counter = check_protected(devices, image, protected)?;
+    Ok((protected.end, counter))
+}
+
 /// Check that the protected TLVs are well formed, and have nothing that is
-/// refused.
+/// refused. The result is the security counter, if there is one, which has the
+/// right size. Its value is not read.
 ///
 /// What belongs in the other area is refused here, instead of being ignored. No
 /// proper image has it. Something else that reads the image could find the wrong
@@ -280,19 +326,27 @@ fn check_protected(
     devices: &[&mut dyn Flash],
     image: &ImageView<'_>,
     mut tlvs: Tlvs,
-) -> Result<(), Error> {
+) -> Result<Option<Tlv>, Error> {
+    let mut counter = None;
     while let Some(tlv) = tlvs.next(devices, image)? {
         match tlv.kind {
+            COUNTER => {
+                if counter.is_some() || tlv.len != COUNTER_SIZE {
+                    return Err(Error::NotAuthenticated);
+                }
+                counter = Some(tlv);
+            }
             KEY_HASH | SHA256 | SHA384 | SHA512 | ECDSA_SIGNATURE | DEPENDENCY => {
                 return Err(Error::NotAuthenticated);
             }
             _ => (),
         }
     }
-    Ok(())
+    Ok(counter)
 }
 
-/// Check that the unprotected TLVs are well formed, and find the only digest.
+/// Check that the unprotected TLVs are well formed, and find the only digest. A
+/// security counter is refused here, as nothing covers it.
 fn find_digest(
     devices: &[&mut dyn Flash],
     image: &ImageView<'_>,
@@ -310,8 +364,9 @@ fn find_digest(
                 image.read(devices, tlv.offset, &mut bytes)?;
                 digest = Some(Digest::Sha256(bytes));
             }
-            // This is a second one, or not one that is supported.
-            SHA256 | SHA384 | SHA512 | DEPENDENCY => return Err(Error::NotAuthenticated),
+            // This is a second one, or not one that is supported, or it does not
+            // belong here.
+            SHA256 | SHA384 | SHA512 | DEPENDENCY | COUNTER => return Err(Error::NotAuthenticated),
             _ => (),
         }
     }

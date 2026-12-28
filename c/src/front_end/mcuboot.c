@@ -6,7 +6,8 @@
  * The signature is over the digest of the image, which is in a TLV.  This only
  * checks the signature.  The executor compares the image with the digest, which
  * covers the header, the body and the protected TLVs.  Until then, those are
- * only used to locate things, and to refuse the image.
+ * only used to locate things, and to refuse the image.  The security counter is
+ * a protected TLV, so it is only read after that.
  *
  * Refusing is safe before the digest has matched.  If something was changed to
  * hide a reason to refuse, the digest does not match, so the image is refused
@@ -44,6 +45,10 @@
 #define SHA512 0x12
 #define ECDSA_SIGNATURE 0x22
 #define DEPENDENCY 0x40
+#define COUNTER 0x50
+
+/* The size of the security counter. */
+#define COUNTER_SIZE UINT32_C(4)
 
 /*
  * How many signatures are tried.  Each one takes a long time, and there is room
@@ -213,7 +218,8 @@ static enum sb_error next_tlv(struct tlvs *tlvs,
 
 /*
  * Check that the protected TLVs are well formed, and have nothing that is
- * refused.
+ * refused.  This sets `has_counter` to whether there is a security counter.  If
+ * so, `counter` is that, and it has the right size.  Its value is not read.
  *
  * What belongs in the other area is refused here, instead of being ignored.
  * No proper image has it.  Something else that reads the image could find the
@@ -221,13 +227,22 @@ static enum sb_error next_tlv(struct tlvs *tlvs,
  */
 static enum sb_error check_protected(const struct sb_flash *devices,
 				     const struct sb_image_view *image,
-				     struct tlvs tlvs)
+				     struct tlvs tlvs, struct tlv *counter,
+				     bool *has_counter)
 {
+	*has_counter = false;
 	struct tlv tlv;
 	bool found;
 	enum sb_error error = next_tlv(&tlvs, devices, image, &tlv, &found);
 	while (error == SB_OK && found) {
 		switch (tlv.kind) {
+		case COUNTER:
+			if (*has_counter || tlv.len != COUNTER_SIZE) {
+				return SB_ERROR_NOT_AUTHENTICATED;
+			}
+			*counter = tlv;
+			*has_counter = true;
+			break;
 		case KEY_HASH:
 		case SHA256:
 		case SHA384:
@@ -261,7 +276,10 @@ static enum sb_error read_sha256(const struct sb_flash *devices,
 	return error;
 }
 
-/* Check that the unprotected TLVs are well formed, and find the only digest. */
+/*
+ * Check that the unprotected TLVs are well formed, and find the only digest.  A
+ * security counter is refused here, as nothing covers it.
+ */
 static enum sb_error find_digest(const struct sb_flash *devices,
 				 const struct sb_image_view *image,
 				 struct tlvs tlvs, struct sb_digest *digest)
@@ -285,6 +303,7 @@ static enum sb_error find_digest(const struct sb_flash *devices,
 		case SHA384:
 		case SHA512:
 		case DEPENDENCY:
+		case COUNTER:
 			return SB_ERROR_NOT_AUTHENTICATED;
 		default:
 			break;
@@ -401,12 +420,17 @@ static enum sb_error check_signature(const struct sb_flash *devices,
 	return error != SB_OK ? error : SB_ERROR_NOT_AUTHENTICATED;
 }
 
-/* Find where the part that the digest covers ends. */
+/*
+ * Find where the part that the digest covers ends, and the security counter in
+ * it, if there is one.  This checks the protected TLVs.
+ */
 static enum sb_error find_content_end(const struct sb_flash *devices,
 				      const struct sb_image_view *image,
 				      const struct header *header,
-				      uint32_t *end)
+				      uint32_t *end, struct tlv *counter,
+				      bool *has_counter)
 {
+	*has_counter = false;
 	if (header->body_size > UINT32_MAX - header->size) {
 		return SB_ERROR_IMAGE_BOUNDS;
 	}
@@ -425,7 +449,7 @@ static enum sb_error find_content_end(const struct sb_flash *devices,
 		return SB_ERROR_NOT_AUTHENTICATED;
 	}
 	*end = tlvs.end;
-	return check_protected(devices, image, tlvs);
+	return check_protected(devices, image, tlvs, counter, has_counter);
 }
 
 uint32_t sb_front_end_longest_read(void)
@@ -446,7 +470,11 @@ enum sb_error sb_front_end_open(struct sb_front_end *front_end,
 		return error;
 	}
 	uint32_t content_end;
-	error = find_content_end(devices, image, &header, &content_end);
+	/* Where the counter is does not count until the image matches. */
+	struct tlv counter;
+	bool has_counter;
+	error = find_content_end(devices, image, &header, &content_end,
+				 &counter, &has_counter);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -513,5 +541,50 @@ enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 	(void)matches;
 	(void)buffer;
 	*found = sb_synthesized_next(&commands->synthesized, command);
+	return SB_OK;
+}
+
+enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
+				   const struct sb_flash *devices,
+				   const struct sb_image_view *image,
+				   bool matches, uint64_t *counter)
+{
+	/* Only the digest of the image covers the counter. */
+	if (!matches) {
+		return SB_ERROR_COMMAND_REFUSED;
+	}
+	/*
+	 * What sb_front_end_open() read was not authenticated then.  Flash may
+	 * also give something else now, so all of the checks are done again.
+	 */
+	struct header header;
+	enum sb_error error = read_header(&header, devices, image);
+	if (error != SB_OK) {
+		return error;
+	}
+	uint32_t content_end;
+	struct tlv tlv;
+	bool has_counter;
+	error = find_content_end(devices, image, &header, &content_end, &tlv,
+				 &has_counter);
+	if (error != SB_OK) {
+		return error;
+	}
+	/* The digest covers nothing after this. */
+	if (header.size != front_end->content.start ||
+	    content_end != front_end->content.size) {
+		return SB_ERROR_NOT_AUTHENTICATED;
+	}
+	if (!has_counter) {
+		*counter = 0;
+		return SB_OK;
+	}
+	uint8_t data[COUNTER_SIZE];
+	error = sb_image_view_read(image, devices, tlv.offset, data,
+				   sizeof(data));
+	if (error != SB_OK) {
+		return error;
+	}
+	*counter = u32_at(data, 0);
 	return SB_OK;
 }

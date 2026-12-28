@@ -12,7 +12,7 @@
 //! can be changed in any way without signing it again, as long as the digest
 //! stays what it was.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use super::*;
 
@@ -25,7 +25,8 @@ pub(crate) struct Rom {
     pub(crate) limit: usize,
     /// How many reads succeed before one fails, and what with.
     fails: Option<(usize, Error)>,
-    reads: Cell<usize>,
+    /// The offset and the length of each read.
+    reads: RefCell<Vec<(usize, usize)>>,
 }
 
 impl Flash for Rom {
@@ -60,9 +61,11 @@ impl Flash for Rom {
     fn read_unstable(&self, offset: u32, buf: &mut [u8]) -> Result<(), Error> {
         let start = offset as usize;
         assert!(start + buf.len() <= self.limit, "read outside of the image");
-        let reads = self.reads.replace(self.reads.get() + 1);
+        let mut reads = self.reads.borrow_mut();
+        let number = reads.len();
+        reads.push((start, buf.len()));
         if let Some((count, error)) = self.fails
-            && reads == count
+            && number == count
         {
             return Err(error);
         }
@@ -92,7 +95,7 @@ impl Rom {
             data,
             limit,
             fails: None,
-            reads: Cell::new(0),
+            reads: RefCell::new(Vec::new()),
         }
     }
 
@@ -203,9 +206,9 @@ const SAMPLES: [(&str, &[u8], bool); 23] = [
     ("11", sample!("11-enc-ec256"), false),
     ("12", sample!("12-enc-x25519"), false),
     ("13", sample!("13-enc-rsa2048"), false),
-    // The security counter is ignored for now.
+    // Nothing compares the security counter yet.
     ("14", sample!("14-security-counter"), true),
-    // So are the other protected TLVs that only add information.
+    // The other protected TLVs that only add information are ignored.
     ("15", sample!("15-uuid-vid-cid"), true),
     ("16", sample!("16-dependency"), false),
     ("17", sample!("17-boot-record"), true),
@@ -748,7 +751,7 @@ fn an_image_that_depends_on_another_is_refused() {
     let good = &good_tlvs().concat();
     let dependency = &tlv(DEPENDENCY, &[0; 12]);
     assert!(Parts::protecting(dependency).is_refused());
-    assert!(Parts::protecting(&[&tlv(0x50, &[0; 4])[..], dependency].concat()).is_refused());
+    assert!(Parts::protecting(&[&tlv(COUNTER, &[0; 4])[..], dependency].concat()).is_refused());
     assert!(Parts::with(&[dependency, good]).is_refused());
     assert!(Parts::with(&[good, dependency]).is_refused());
 }
@@ -758,7 +761,7 @@ fn other_tlvs_are_ignored() {
     let refused = [KEY_HASH, SHA256, SHA384, SHA512, ECDSA_SIGNATURE];
     let good = &good_tlvs().concat();
     for kind in (0..0x100).chain([0x1010, 0x4000, 0xffff]) {
-        if refused.contains(&kind) || kind == DEPENDENCY {
+        if refused.contains(&kind) || [DEPENDENCY, COUNTER].contains(&kind) {
             continue;
         }
         let other = &tlv(kind, &[0x22; 9]);
@@ -773,7 +776,7 @@ fn a_failed_read_is_passed_up() {
     let image = Parts::protecting(&tlv(0xa0, &[0; 70])).build();
     let mut system = System::new(&image);
     system.open(&[trusted()]).unwrap();
-    let reads = system.rom.reads.get();
+    let reads = system.rom.reads.take().len();
     assert!(reads > 10);
     for count in 0..reads {
         for (error, expected) in [
@@ -782,9 +785,206 @@ fn a_failed_read_is_passed_up() {
             // This is bad contents, which cannot be trusted.
             (Error::Ecc, Error::NotAuthenticated),
         ] {
-            system.rom.reads.set(0);
             system.rom.fails = Some((count, error));
             assert_eq!(system.open(&[trusted()]).unwrap_err(), expected, "{count}");
+            assert_eq!(system.rom.reads.take().len(), count + 1);
+        }
+    }
+}
+
+/// A security counter with this value.
+fn counter(value: u32) -> Vec<u8> {
+    tlv(COUNTER, &value.to_le_bytes())
+}
+
+/// The counter of an image, once it matches.
+fn counter_of(image: &[u8]) -> Result<u64, Error> {
+    let mut system = System::new(image);
+    let opened = system.open(&[trusted()]).unwrap();
+    system.counter(&opened, true)
+}
+
+#[test]
+fn an_image_has_a_counter() {
+    assert_eq!(counter_of(sample!("14-security-counter")), Ok(3));
+    // There is no protected area, or none in it.
+    assert_eq!(counter_of(sample!("02-ecdsa-p256")), Ok(0));
+    assert_eq!(counter_of(&Parts::new().build()), Ok(0));
+    let other = &tlv(0xa0, &[7; 4])[..];
+    for tlvs in [&[][..], other] {
+        assert_eq!(counter_of(&Parts::protecting(tlvs).build()), Ok(0));
+    }
+    for value in [0, 1, 0x0102_0304, 1 << 31, u32::MAX] {
+        let counter = &counter(value)[..];
+        for tlvs in [
+            &[counter][..],
+            &[counter, other],
+            &[other, counter],
+            // This one and the next are in two pages.
+            &[&tlv(0xa0, &[7; 6]), counter],
+            &[&tlv(0xa0, &[7; 2]), counter, other],
+        ] {
+            let image = Parts::protecting(&tlvs.concat()).build();
+            assert_eq!(counter_of(&image), Ok(value.into()), "{tlvs:x?}");
+        }
+    }
+}
+
+#[test]
+fn the_counter_needs_a_match() {
+    for image in [Parts::new(), Parts::protecting(&counter(5))] {
+        let mut system = System::new(&image.build());
+        let opened = system.open(&[trusted()]).unwrap();
+        system.rom.reads.take();
+        let result = system.counter(&opened, false);
+        assert_eq!(result, Err(Error::CommandRefused));
+        assert_eq!(system.rom.reads.take(), []);
+    }
+}
+
+/// Another reader of the image could take another one of them, or make something
+/// else of it.
+#[test]
+fn a_counter_that_is_not_clear_is_refused() {
+    let refuses = |parts: Parts| {
+        let result = open(&parts.build());
+        assert_eq!(
+            result.unwrap_err(),
+            Error::NotAuthenticated,
+            "{:x?}",
+            parts.protected
+        );
+    };
+    let (one, other) = (&counter(5)[..], &tlv(0xa0, &[7; 9])[..]);
+    for second in [5, 6] {
+        let second = &counter(second)[..];
+        refuses(Parts::protecting(&[one, second].concat()));
+        refuses(Parts::protecting(&[one, other, second].concat()));
+    }
+    for len in [0, 1, 2, 3, 5, 8] {
+        let wrong = &tlv(COUNTER, &[1; 8][..len])[..];
+        for tlvs in [&[wrong][..], &[other, wrong], &[one, wrong], &[wrong, one]] {
+            refuses(Parts::protecting(&tlvs.concat()));
+        }
+    }
+    let good = &good_tlvs().concat()[..];
+    for wrong in [one, &tlv(COUNTER, &[])] {
+        for tlvs in [[wrong, good], [good, wrong]] {
+            refuses(Parts::with(&tlvs));
+            let parts = Parts {
+                protected: Some(one.to_vec()),
+                ..Parts::with(&tlvs)
+            };
+            refuses(parts);
+        }
+    }
+}
+
+/// Its value is only read when it is asked for. Everything before it is read again,
+/// and nothing else.
+#[test]
+fn the_reads_for_a_counter() {
+    let reads = |kind| {
+        let image = Parts::protecting(&[tlv(kind, &[1; 4]), tlv(0xa0, &[])].concat()).build();
+        let mut system = System::new(&image);
+        let opened = system.open(&[trusted()]).unwrap();
+        let first = system.rom.reads.take();
+        system.counter(&opened, true).unwrap();
+        (first, system.rom.reads.take())
+    };
+    let (with, reads_with) = reads(COUNTER);
+    let (without, reads_without) = reads(0xa0);
+    assert_eq!(with, without);
+    // The header, the start of the area, each TLV, and the value.
+    let area = [(0, 32), (48, 4), (52, 4), (60, 4)];
+    assert_eq!(reads_without, area);
+    assert_eq!(reads_with, [&area[..], &[(56, 4)]].concat());
+}
+
+/// Flash gives something else once the image was opened. The digest was compared by
+/// then, so nothing else would find this.
+#[test]
+fn a_counter_is_checked_when_it_is_read_again() {
+    // Each of these has 16 bytes of TLVs, so that the content ends where it did.
+    let first = Parts::protecting(&[counter(5), tlv(0xa0, &[7; 4])].concat()).build();
+    let protecting = |tlvs: &[Vec<u8>]| {
+        let image = Parts::protecting(&tlvs.concat()).build();
+        assert_eq!(image.len(), first.len());
+        image
+    };
+    let patched = |at: usize, bytes: &[u8]| {
+        let mut image = first.clone();
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+        image
+    };
+    let sized = |len: usize| protecting(&[tlv(COUNTER, &[1; 8][..len]), tlv(0xa0, &[7; 8][len..])]);
+    let mut longer = Parts::protecting(&counter(5));
+    longer.body.push(0);
+    let area = 32 + 16;
+    let refused = Err(Error::NotAuthenticated);
+    let outside = Err(Error::ImageBounds);
+    for (what, second, expected) in [
+        ("the same", first.clone(), Ok(5)),
+        ("another value", patched(area + 8, &[6]), Ok(6)),
+        ("none", protecting(&[tlv(0xa0, &[7; 12])]), Ok(0)),
+        ("two", protecting(&[counter(5), counter(5)]), refused),
+        ("0 bytes", sized(0), refused),
+        ("3 bytes", sized(3), refused),
+        ("5 bytes", sized(5), refused),
+        ("8 bytes", sized(8), refused),
+        ("past the area", patched(area + 6, &[13]), outside),
+        ("a TLV past the area", patched(area + 14, &[5]), outside),
+        ("a digest", patched(area + 12, &[SHA256 as u8]), refused),
+        ("no area", patched(area, &[0]), refused),
+        ("a longer area", patched(area + 2, &[21]), refused),
+        ("no image", patched(0, &[0]), refused),
+        ("a flag", patched(16, &[1]), refused),
+        ("a body that is too long", patched(12, &[0xff; 4]), outside),
+        // These are good, but the digest was for other ranges.
+        ("a longer body", longer.build(), refused),
+        (
+            "a shorter area",
+            Parts::protecting(&counter(5)).build(),
+            refused,
+        ),
+        ("no protected area", Parts::new().build(), refused),
+        // The header has 40 bytes, and the body 8.
+        (
+            "a longer header",
+            {
+                let mut image = patched(8, &[40]);
+                image[12] = 8;
+                assert!(open(&image).is_ok());
+                image
+            },
+            refused,
+        ),
+    ] {
+        let mut system = System::new(&first);
+        let opened = system.open(&[trusted()]).unwrap();
+        system.rom.data[..second.len()].copy_from_slice(&second);
+        assert_eq!(system.counter(&opened, true), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_failed_read_of_a_counter_is_passed_up() {
+    let mut system = System::new(&Parts::protecting(&counter(5)).build());
+    let opened = system.open(&[trusted()]).unwrap();
+    system.rom.reads.take();
+    assert_eq!(system.counter(&opened, true), Ok(5));
+    let reads = system.rom.reads.take().len();
+    assert_eq!(reads, 4);
+    for count in 0..reads {
+        for (error, expected) in [
+            (Error::Device, Error::Device),
+            (Error::PowerLoss, Error::PowerLoss),
+            (Error::Ecc, Error::NotAuthenticated),
+        ] {
+            system.rom.fails = Some((count, error));
+            let result = system.counter(&opened, true);
+            assert_eq!(result, Err(expected), "{count}");
+            assert_eq!(system.rom.reads.take().len(), count + 1);
         }
     }
 }

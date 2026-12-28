@@ -117,6 +117,7 @@ impl Image {
             digest: self.digest(),
             size: self.data.len() as u32,
             start: self.start(),
+            counter: 0,
         }
     }
 

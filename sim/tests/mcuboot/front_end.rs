@@ -9,7 +9,7 @@ use suitboot::digest::Digest;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
-use crate::image::{ECDSA_SIGNATURE, KEY_HASH, SHA256};
+use crate::image::{COUNTER, ECDSA_SIGNATURE, KEY_HASH, SHA256};
 
 #[path = "../../../suitboot/src/front_end/mcuboot/tests/cases.rs"]
 mod cases;
@@ -90,6 +90,11 @@ impl System {
             content: in_c.content,
             in_c,
         })
+    }
+
+    /// The security counter of the image that was opened.
+    fn counter(&mut self, opened: &Opened, matches: bool) -> Result<u64, Error> {
+        (opened.in_c).counter(&mut [&mut self.rom], &self.slots, matches)
     }
 
     /// Boot, and give where in the image it starts.

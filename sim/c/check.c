@@ -28,15 +28,18 @@
 
 #ifdef SIM_FRONT_END_TEST
 #include "suitboot/front_end/accept_list.h"
+#define SIM_HAS_FRONT_END
 #endif
 #ifdef SIM_FRONT_END_MCUBOOT
 #include "../../c/src/signature.h"
 #include "suitboot/front_end/mcuboot.h"
+#define SIM_HAS_FRONT_END
 #define SIM_HAS_SIGNATURES
 #endif
 #ifdef SIM_FRONT_END_SUIT
 #include "../../c/src/signature.h"
 #include "suitboot/front_end/suit.h"
+#define SIM_HAS_FRONT_END
 #define SIM_HAS_SIGNATURES
 #endif
 
@@ -101,6 +104,8 @@ void sb_digest_init_sha256(struct sb_digest *,
 #ifdef SIM_FRONT_END_TEST
 void sb_trust_anchor_init(struct sb_trust_anchor *, const struct sb_digest *,
 			  uint32_t, uint32_t);
+struct sb_trust_anchor
+sb_trust_anchor_with_counter(const struct sb_trust_anchor *, uint64_t);
 #endif
 #ifdef SIM_FRONT_END_MCUBOOT
 enum sb_error sb_trust_anchor_from_spki(struct sb_trust_anchor *,
@@ -132,7 +137,7 @@ size_t sim_synthesize(uint32_t, const uint8_t[32], uint32_t,
 enum sb_error sim_suit_read(const struct sb_flash *, const struct sb_layout *,
 			    uint32_t, uint32_t, size_t, struct sim_command *,
 			    size_t, struct sim_suit *);
-#ifdef SIM_HAS_SIGNATURES
+#ifdef SIM_HAS_FRONT_END
 enum sb_error sim_open(struct sb_flash *, const struct sb_layout *,
 		       struct sb_buffer *, const struct sb_trust_anchor *,
 		       size_t, struct sb_front_end *);
@@ -140,6 +145,10 @@ enum sb_error sim_commands(const struct sb_flash *, const struct sb_layout *,
 			   const struct sb_buffer *,
 			   const struct sb_front_end *, uint32_t,
 			   struct sim_command *, size_t, size_t *);
+enum sb_error sim_counter(const struct sb_flash *, const struct sb_layout *,
+			  const struct sb_front_end *, bool, uint64_t *);
+#endif
+#ifdef SIM_HAS_SIGNATURES
 bool sb_p256_signature_from_der(uint8_t[SB_P256_RAW_SIGNATURE_SIZE],
 				const uint8_t *, size_t);
 enum sb_error sb_public_key_verifies(const struct sb_public_key *,
@@ -368,6 +377,13 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sim_suit, sequence_number),
 		FIELD(struct sim_suit, components),
 		FIELD(struct sim_suit, counts),
+#ifdef SIM_HAS_FRONT_END
+		TYPE(struct sb_front_end),
+		/* The largest one of the union. */
+		FIELD(struct sb_front_end, manifest),
+		FIELD(struct sb_front_end, content),
+		FIELD(struct sb_front_end, size),
+#endif
 #ifdef SIM_FRONT_END_TEST
 		TYPE(struct sb_digest),
 		FIELD(struct sb_digest, function),
@@ -376,13 +392,9 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_trust_anchor, digest),
 		FIELD(struct sb_trust_anchor, size),
 		FIELD(struct sb_trust_anchor, start),
+		FIELD(struct sb_trust_anchor, counter),
 #endif
 #ifdef SIM_HAS_SIGNATURES
-		TYPE(struct sb_front_end),
-		/* The larger one of the union. */
-		FIELD(struct sb_front_end, manifest),
-		FIELD(struct sb_front_end, content),
-		FIELD(struct sb_front_end, size),
 		TYPE(struct sb_digest),
 		FIELD(struct sb_digest, function),
 		FIELD(struct sb_digest, sha256),

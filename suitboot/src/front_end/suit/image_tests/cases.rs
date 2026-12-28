@@ -9,6 +9,9 @@
 
 use std::cell::RefCell;
 
+use p256::ecdsa::signature::hazmat::PrehashSigner;
+use p256::ecdsa::{Signature, SigningKey};
+
 use super::*;
 
 const PAGE: usize = 64;
@@ -194,7 +197,7 @@ const SAMPLES: [(&str, &[u8], bool); 23] = [
     ("11", sample!("11-enc-ec256"), false),
     ("12", sample!("12-enc-x25519"), false),
     ("13", sample!("13-enc-rsa2048"), false),
-    // This only has another sequence number, which is not used yet.
+    // This only has another sequence number, which nothing compares yet.
     ("14", sample!("14-security-counter"), true),
     ("15", sample!("15-uuid-vid-cid"), false),
     ("16", sample!("16-dependency"), false),
@@ -398,9 +401,7 @@ fn the_manifest_that_is_hashed_is_the_one_that_is_signed() {
     let last = SWAP.len() - 1;
     assert_eq!(other[last - 1..], [3, 15]);
     other[last] = 14;
-    let mut hasher = DigestHasher::like(&DIGEST);
-    hasher.update(&other[envelope + HASHED..]);
-    let Digest::Sha256(digest) = hasher.finish();
+    let digest = sha256(&other[envelope + HASHED..]);
     other[envelope + 13..][..32].copy_from_slice(&digest);
     // Only the signature is wrong.
     assert_eq!(open(&other).unwrap_err(), Error::NotAuthenticated);
@@ -422,4 +423,70 @@ fn the_manifest_that_is_hashed_is_the_one_that_is_signed() {
         system.rom.reads.take();
     }
     assert!(accepted > 0);
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = DigestHasher::like(&DIGEST);
+    hasher.update(data);
+    let Digest::Sha256(digest) = hasher.finish();
+    digest
+}
+
+/// Sample 21 with another sequence number, and the key that it is signed with then.
+fn numbered(number: u64) -> (Vec<u8>, Anchor) {
+    let key = SigningKey::from_slice(&[1; 32]).unwrap();
+    let point = key.verifying_key().to_sec1_point(false);
+    let spki = [&trusted_spki()[..26], point.as_bytes()].concat();
+
+    let (start, envelope) = SWAP.split_at(BODY_END + 8);
+    let (before, hashed) = envelope.split_at(HASHED);
+    // The head, the map, the version, and a number that takes one byte.
+    assert_eq!(hashed[..7], [0x58, 111, 0xa7, 1, 1, 2, 0]);
+    let encoded = match number {
+        0..24 => vec![number as u8],
+        _ => {
+            assert!(number > u32::MAX.into(), "this would have a shorter form");
+            [&[0x1b][..], &number.to_be_bytes()].concat()
+        }
+    };
+    let mut hashed = [&hashed[..6], &encoded, &hashed[7..]].concat();
+    hashed[1] = (hashed.len() - 2) as u8;
+
+    let mut before = before.to_vec();
+    before[13..45].copy_from_slice(&sha256(&hashed));
+    before[57..89].copy_from_slice(&sha256(&spki));
+    // The `Sig_structure`, which ends with the `SUIT_Digest`.
+    let signed = [
+        &b"\x84\x6aSignature1\x43\xa1\x01\x28\x40\x58\x24"[..],
+        &before[9..45],
+    ];
+    let signature: Signature = key.sign_prehash(&sha256(&signed.concat())).unwrap();
+    before[92..156].copy_from_slice(&signature.to_bytes());
+
+    let envelope = [before, hashed].concat();
+    let mut image = [start, &envelope].concat();
+    image[BODY_END + 4..][..4].copy_from_slice(&(envelope.len() as u32).to_le_bytes());
+    (image, from_spki(&spki, HEADER).unwrap())
+}
+
+/// It was read when the image was opened, and nothing is read for it after that.
+#[test]
+fn the_counter_is_the_sequence_number() {
+    let sample = |image: &[u8]| (image.to_vec(), trusted());
+    let numbers = [0, 1, 1 << 32, 0x0102_0304_0506_0708, u64::MAX];
+    let mut cases = vec![
+        (sample(BOOT_ONLY), 0),
+        (sample(sample!("14-security-counter")), 3),
+    ];
+    cases.extend(numbers.map(|number| (numbered(number), number)));
+    for ((image, anchor), number) in cases {
+        let mut system = System::new(&image);
+        let opened = system.open(&[anchor]).unwrap();
+        system.rom.reads.take();
+        assert_eq!(system.counter(&opened, true), Ok(number));
+        // The other formats need a match, so this one does as well.
+        let result = system.counter(&opened, false);
+        assert_eq!(result, Err(Error::CommandRefused), "{number}");
+        assert_eq!(system.rom.reads.take(), []);
+    }
 }

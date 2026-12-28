@@ -206,6 +206,25 @@ enum sb_error sim_commands(const struct sb_flash *devices,
 	return error;
 }
 
+enum sb_error sim_counter(const struct sb_flash *devices,
+			  const struct sb_layout *layout,
+			  const struct sb_front_end *front_end, bool matches,
+			  uint64_t *counter)
+{
+	struct sb_pages pages;
+	enum sb_error error =
+		sb_pages_init_from_layout(&pages, layout);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_image_view image;
+	sb_image_view_init_primary(&image, &pages, SB_READING_STABLE);
+	error = sb_front_end_counter(front_end, devices, &image, matches,
+				     counter);
+	sb_pages_deinit(&pages);
+	return error;
+}
+
 /* Read the commands of one sequence. */
 static enum sb_error read_sequence(const struct sb_flash *devices,
 				   const struct sb_image_view views[2],

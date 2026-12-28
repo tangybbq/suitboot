@@ -74,3 +74,16 @@ enum sb_error sb_front_end_next(const struct sb_front_end *front_end,
 	*found = false;
 	return SB_OK;
 }
+
+enum sb_error sb_front_end_counter(const struct sb_front_end *front_end,
+				   const struct sb_flash *devices,
+				   const struct sb_image_view *image,
+				   bool matches, uint64_t *counter)
+{
+	(void)front_end;
+	(void)devices;
+	(void)image;
+	(void)matches;
+	(void)counter;
+	return SB_ERROR_COMMAND_REFUSED;
+}

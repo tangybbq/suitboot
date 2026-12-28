@@ -315,7 +315,7 @@ works, so that the rest can be built for both image formats together.
       Locking one is left to the caller.
   - [x] **Decide** what happens if the counter cannot be read or raised, or
         an image is above what it can store, and the interface to it.
-  - [ ] Read the number in both front ends.
+  - [x] Read the number in both front ends.
   - [ ] The comparison, in Rust and C.
   - [ ] The device counter, in Rust and C.
   - [ ] Whole upgrades with signed images, and the code size.

@@ -27,6 +27,7 @@ fn run_boot(
             digest,
             size,
             start: 0,
+            counter: 0,
         })
         .collect();
     let slots = Slots::new(primary, upgrade);

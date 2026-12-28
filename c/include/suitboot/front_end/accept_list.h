@@ -42,14 +42,20 @@ struct sb_trust_anchor {
 	struct sb_digest digest;
 	uint32_t size;
 	uint32_t start;
+	uint64_t counter;
 };
 
 /*
  * Accept the image that has this digest and size.  It says that it starts at
- * `start`.
+ * `start`, and its security counter is 0.
  */
 void sb_trust_anchor_init(struct sb_trust_anchor *anchor,
 			  const struct sb_digest *digest, uint32_t size,
 			  uint32_t start);
+
+/* The same image, with this security counter. */
+struct sb_trust_anchor
+sb_trust_anchor_with_counter(const struct sb_trust_anchor *anchor,
+			     uint64_t counter);
 
 #endif

@@ -79,6 +79,12 @@ enum sb_error sim_commands(const struct sb_flash *devices,
 			   uint32_t sequence, struct sim_command *commands,
 			   size_t room, size_t *count);
 
+/* Give the security counter of that image. */
+enum sb_error sim_counter(const struct sb_flash *devices,
+			  const struct sb_layout *layout,
+			  const struct sb_front_end *front_end, bool matches,
+			  uint64_t *counter);
+
 /* What was read of a SUIT envelope before the first error. */
 struct sim_suit {
 	bool has_envelope;

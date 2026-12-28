@@ -84,6 +84,13 @@ impl System {
         .collect()
     }
 
+    /// The security counter of the image that was opened.
+    fn counter(&mut self, opened: &Opened, matches: bool) -> Result<u64, Error> {
+        let pages = Pages::from_layout(&self.layout).unwrap();
+        let image = ImageView::primary(&pages, Reading::Stable);
+        (opened.front_end).counter(&[&mut self.rom], &image, matches)
+    }
+
     /// Boot, and give where in the image it starts.
     fn boot(&mut self, anchors: &[Anchor]) -> Result<u32, Error> {
         self.rom.limit = self.rom.data.len();

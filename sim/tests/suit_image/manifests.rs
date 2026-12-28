@@ -93,9 +93,9 @@ fn a_payload_fetch_is_never_run() {
     }
 }
 
-/// There is no protection against rollback yet.
+/// Nothing compares it yet.
 #[test]
-fn the_sequence_number_is_not_used() {
+fn any_sequence_number_is_accepted() {
     let system = system(sectored());
     for number in [0, 6, 8, u64::MAX] {
         assert_accepted(&system, &changed(|it| it.number = number), "a number");

@@ -88,6 +88,11 @@ impl System {
         commands
     }
 
+    /// The security counter of the image that was opened.
+    fn counter(&mut self, opened: &Opened, matches: bool) -> Result<u64, Error> {
+        opened.counter(&mut [&mut self.rom], &self.slots, matches)
+    }
+
     /// Boot, and give where in the image it starts.
     fn boot(&mut self, anchors: &[Anchor]) -> Result<u32, Error> {
         self.rom.limit = self.rom.data.len();

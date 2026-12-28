@@ -77,7 +77,7 @@ install and the sequence to run.
 
 ## The front end
 
-A front end is given an image to read, and the public keys. It has two
+A front end is given an image to read, and the public keys. It has three
 operations:
 
 1. **Open** finds the metadata and checks its signature. Nothing else can
@@ -86,6 +86,9 @@ operations:
    given the image to read, wherever that is now: before a swap that is the
    image to install, and after it the primary slot. It is also told whether
    image-match has succeeded on the current component, and still counts.
+3. **Counter** gives the image's security counter, for [rollback
+   protection](security.md#downgrades). It is given the same as next, and
+   fails if the image does not match. Nothing uses it yet.
 
 What next may read depends on what authenticates it. Metadata that the
 signature covers, such as a SUIT manifest, can be read at any time. Until
@@ -128,8 +131,10 @@ check.** If it could give other data after the signature was checked, it
 could give commands with the digest of another body, and that would be
 started. For the MCUboot format the digest stays in RAM, so the body that
 is hashed is always the one that was signed. In either format, nothing
-helps if the slot changes after the check. This is a requirement on the
-platform, as [security.md](security.md#running-from-external-flash) says.
+helps if the slot changes after the check. The security counter of the
+MCUboot format is read after image-match too, so flash that gives something
+else by then can change it. This is a requirement on the platform, as
+[security.md](security.md#running-from-external-flash) says.
 
 **A revert needs the old image to have an install sequence.** If it has
 none, it cannot be put back. An upgrade is not refused for that, as it
@@ -236,10 +241,11 @@ The SUIT algorithm profiles recommend HSS/LMS, and have none for P-384.
 - **Refused**: images that are encrypted, compressed, not bootable, or
   linked to be loaded elsewhere, any other flag that is not known, and
   images that depend on another one.
-- **Ignored**: other TLVs that are not understood. This includes the
-  security counter until there is support for it. See
-  [security.md](security.md#downgrades). The load address is ignored too,
-  as only the flags say whether it is used.
+- **Ignored**: other TLVs that are not understood. The load address is
+  ignored too, as only the flags say whether it is used.
+- **There is at most one security counter**, which has 4 bytes and is
+  protected. Any other is refused. Nothing compares it yet. See
+  [security.md](security.md#in-both).
 - **There is exactly one digest**, of any kind. An image with two is
   refused, even if only one of them is supported.
 - **A digest, key hash or signature in the protected TLVs is refused**, not

@@ -345,7 +345,7 @@ accepts an image that relied on it. MCUboot has the same behavior.
 | `0x26` | LMS signature (proposed) | ignored |
 | `0x30` to `0x34` | encrypted key | ignored |
 | `0x40` | dependency | refused |
-| `0x50` | security counter | ignored |
+| `0x50` | security counter | read, but not compared yet |
 | `0x60` | boot record | ignored |
 | `0x70` to `0x73` | about the decompressed image | ignored |
 | `0x74`, `0x75` | vendor and class | ignored |

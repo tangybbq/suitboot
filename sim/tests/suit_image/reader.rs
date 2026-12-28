@@ -47,6 +47,7 @@ pub struct Image {
     pub body: Vec<u8>,
     /// Where the envelope ends.
     pub size: u32,
+    pub sequence_number: u64,
     pub install: Commands,
     pub validate: Commands,
     pub invoke: Commands,
@@ -109,6 +110,7 @@ pub fn read(image: &[u8], trusted: &[Trusted]) -> Option<Image> {
     Some(Image {
         header_size,
         body: body.to_vec(),
+        sequence_number: manifest.sequence_number,
         size: (image.len() - rest.len() + envelope_size) as u32,
         install: commands(&manifest.install),
         validate: commands(&manifest.validate),

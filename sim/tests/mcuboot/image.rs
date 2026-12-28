@@ -11,9 +11,10 @@ pub const KEY_HASH: u16 = 0x01;
 pub const SHA256: u16 = 0x10;
 pub const ECDSA_SIGNATURE: u16 = 0x22;
 
-/// Types that the front end does not know. The first is the security counter,
-/// and the second is for vendors.
+/// The security counter.
 pub const COUNTER: u16 = 0x50;
+
+/// A type that the front end does not know, for vendors.
 pub const CUSTOM: u16 = 0xa0;
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
