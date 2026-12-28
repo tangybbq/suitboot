@@ -238,6 +238,11 @@ lower.**
   image was authenticated. That is on the first boot after it was
   confirmed. That boot first makes sure of the marks that say that the
   upgrade is over, and raises nothing if anything failed.
+- **Right before that, the image is authenticated once more, and has to
+  have the same counter.** The counter is read from flash after the hash
+  over it, so one wrong read could give any number. If that were stored, no
+  image might ever start again. This takes one more check of the signature
+  and the image, but only in a boot that raises the counter.
 - **An image in the primary slot that is too old counts as one that cannot
   be started.** A new one that is allowed can then replace it.
 
@@ -254,12 +259,18 @@ Some limits remain:
   Whoever signs them has to raise the counter when it matters.
 - Forged marks could make the counter rise while an image is still being
   tested. It would then not be possible to revert, but nothing old can run.
+- If the primary slot can give something else after it was hashed, an image
+  that is too old can start, as [any other
+  code](#running-from-external-flash) can. If it can do so twice in one
+  boot, at the right reads, the counter can also be raised to a number that
+  was not signed, which is final.
 - The counter could rise too early if interrupted flash does not keep
   reading the same way, as
-  [swap.md](swap.md#assumption-about-interrupted-flash) assumes. On paged flash, if "requested" was interrupted and went bad
-  after a second loss, an image that is being tested can be left without
-  any marks. It would then stay in any case, but the counter makes that
-  final. No single loss can do this.
+  [swap.md](swap.md#assumption-about-interrupted-flash) assumes. On paged
+  flash, if "requested" was interrupted and went bad after a second loss,
+  an image that is being tested can be left without any marks. It would
+  then stay in any case, but the counter makes that final. No single loss
+  can do this.
 
 **The platform provides the counter**, with three operations: `read`,
 `raise`, and `highest`, which is the largest value that it can store. If
@@ -317,14 +328,23 @@ bytes. It is only authenticated by image-match. An image is refused at
 every level if it has two of them, one of another size, or one that is not
 protected, as other readers of the image could disagree on its counter.
 
-In SUIT it is the manifest's sequence number, which is authenticated before
-any command.
+In SUIT it is the manifest's sequence number. The manifest is hashed and
+then parsed, before any command, and the number is kept in RAM from then.
+
+In both, the number is therefore read from flash once more after the hash
+over it. If the flash gives another number then, the comparison can allow
+an image that is not newer, although still one that is signed.
 
 Each front end therefore has an operation that gives the counter, and only
-does so once image-match has succeeded. The executor checks a new image
-when it is told to swap, which is after image-match and before either image
+does so once image-match has succeeded. The executor checks an image when
+it is told to swap, which is after image-match and before either image
 changes. An image that is refused ends the request, as a bad signature
 does, so that the application can clean up.
+
+On a Cortex-M4, optimized for size, the comparison adds about 50 to 550
+bytes of code, and the device counter about 400 to 1200. The least is with
+SUIT, and the most is with the MCUboot format in Rust. This leaves out what
+the platform needs for its counter.
 
 ## Open questions
 

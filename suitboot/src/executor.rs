@@ -53,7 +53,8 @@ impl Start {
     ///
     /// This is [`Error::Device`] if the counter of the image is above
     /// [`highest`](crate::counter::SecurityCounter::highest). It is not raised at all then,
-    /// and never can be for this image.
+    /// and never can be for this image. It is [`Error::NotAuthenticated`] if the flash gave
+    /// another counter when that was checked again.
     #[cfg(feature = "rollback-counter")]
     pub fn counter_error(&self) -> Option<Error> {
         self.counter_error

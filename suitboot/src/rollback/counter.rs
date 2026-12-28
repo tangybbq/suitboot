@@ -6,7 +6,7 @@
 //! It does not matter what the marks claim, so this also stops someone who can write to
 //! the upgrade slot. See `docs/security.md`.
 
-use crate::boot::{Start, Trusted, run_boot};
+use crate::boot::{Start, Trusted, read_counter_again, run_boot};
 use crate::buffer::Buffer;
 use crate::counter::SecurityCounter;
 use crate::error::Error;
@@ -151,7 +151,8 @@ impl<'a> Check<'a> {
 /// fails with the same error, and changes nothing.
 ///
 /// Once no upgrade is under way, this raises the counter to that of the image that it
-/// gives. Nothing can go back to an older one after that. If that fails, the image can be
+/// gives. Nothing can go back to an older one after that, so the image is authenticated
+/// once more first, and has to have the same counter. If any of that fails, the image can be
 /// started all the same, and [`Start::counter_error`] has the error. The next call tries
 /// again.
 ///
@@ -173,17 +174,33 @@ pub fn boot_with_counter(
     let Some(ImageCounter(value)) = settled.filter(|image| image.0 > limits.lowest) else {
         return Ok(start);
     };
-    // To raise it as far as it goes would not help, and could use up fuses.
-    let result = if value > limits.highest {
-        Err(Error::Device)
-    } else {
-        counter.raise(value)
-    };
-    match result {
+    match raise(devices, layout, &trusted, counter, value, buffer) {
         Ok(()) => Ok(start),
         Err(Error::PowerLoss) => Err(Error::PowerLoss),
         Err(error) => Ok(start.with_counter_error(error)),
     }
+}
+
+/// Raise the counter of the device to that of the image in the primary slot.
+fn raise(
+    devices: &mut [&mut dyn Flash],
+    layout: &Layout,
+    trusted: &Trusted<'_>,
+    counter: &mut dyn SecurityCounter,
+    value: u64,
+    buffer: &mut Buffer<'_>,
+) -> Result<(), Error> {
+    // To raise it as far as it goes would not help, and could use up fuses.
+    if value > trusted.limits.highest {
+        return Err(Error::Device);
+    }
+    // The value was read from flash after it was authenticated. If that one read was wrong,
+    // no image might ever be allowed again, so it must not be enough.
+    let ImageCounter(again) = read_counter_again(devices, layout, trusted, buffer)?;
+    if again != value {
+        return Err(Error::NotAuthenticated);
+    }
+    counter.raise(value)
 }
 
 /// For the unit tests that all of the levels have. The counter is always 0 at first.

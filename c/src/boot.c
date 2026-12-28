@@ -742,3 +742,26 @@ enum sb_error sb_run_boot(struct sb_flash *devices,
 	sb_pages_deinit(&pages);
 	return error;
 }
+
+enum sb_error sb_read_counter_again(struct sb_flash *devices,
+				    const struct sb_layout *layout,
+				    const struct sb_trusted *trusted,
+				    struct sb_buffer *buffer,
+				    struct sb_image_counter *counter)
+{
+	struct sb_pages pages;
+	enum sb_error error = sb_pages_init_from_layout(&pages, layout);
+	if (error != SB_OK) {
+		return error;
+	}
+	struct sb_front_end front_end;
+	struct sb_executor executor;
+	error = check_primary(devices, &pages, SB_READING_STABLE, trusted,
+			      buffer, &front_end, &executor, counter);
+	if (error == SB_OK) {
+		sb_executor_deinit(&executor);
+		sb_front_end_deinit(&front_end);
+	}
+	sb_pages_deinit(&pages);
+	return error;
+}

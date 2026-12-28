@@ -57,6 +57,19 @@ pub(crate) fn run_boot(
     Ok((start, is_settled.then_some(counter)))
 }
 
+/// Authenticate the image in the primary slot once more, and give its counter. This is only
+/// for when [`run_boot`] gave one, and nothing was written since.
+#[cfg(feature = "rollback-counter")]
+pub(crate) fn read_counter_again(
+    devices: &mut [&mut dyn Flash],
+    layout: &Layout,
+    trusted: &Trusted<'_>,
+    buffer: &mut Buffer<'_>,
+) -> Result<ImageCounter, Error> {
+    let pages = Pages::from_layout(layout)?;
+    check_primary(devices, &pages, Reading::Stable, trusted, buffer).map(|(_, _, counter)| counter)
+}
+
 /// Do everything that changes flash. The result is what is known about the
 /// primary slot after it, and whether nothing but the marks had to be settled.
 fn upgrade(

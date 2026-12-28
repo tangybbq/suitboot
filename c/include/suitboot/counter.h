@@ -71,13 +71,16 @@ sb_security_counter_highest(const struct sb_security_counter *counter);
  * new one to replace it.
  *
  * Once no upgrade is under way, this raises the counter to that of the image
- * that it gives.  Nothing can go back to an older one after that.  If that
- * fails, the image can be started all the same, so this succeeds, and sets
+ * that it gives.  Nothing can go back to an older one after that, so the image
+ * is authenticated once more first, and has to have the same counter.  If any of
+ * that fails, the image can be started all the same, so this succeeds, and sets
  * `counter_error` to the error.  The next call tries again.  Until that works,
  * older images are still allowed.
  *
  * `counter_error` is SB_ERROR_DEVICE if the counter of the image is above
  * `highest`.  It is not raised at all then, and never can be for this image.
+ * It is SB_ERROR_NOT_AUTHENTICATED if the flash gave another counter when that
+ * was checked again.
  * If there was nothing to raise, or if this fails, it is SB_OK.
  */
 enum sb_error sb_boot_with_counter(struct sb_flash *devices,

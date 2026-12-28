@@ -214,6 +214,9 @@ This records what has been decided and what has not. Paths starting with
   `boot_with_counter`. If raising the counter fails, Rust gives the error
   with where to start the image. C has another parameter for it, as the
   public headers must not depend on how the library was built.
+- **Raising the counter takes two checks of the image**, which have to give
+  the same number. A raise cannot be undone, so one wrong read must not be
+  enough for it.
 - **The swap does not need a buffer as large as a page.** The caller
   provides one of at least a write unit, and at least 256 bytes or a page.
   See [swap.md](swap.md#buffer).

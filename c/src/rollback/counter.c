@@ -90,6 +90,36 @@ enum sb_error sb_rollback_check_run(const struct sb_rollback_check *check,
 		       SB_OK;
 }
 
+/* Raise the counter of the device to that of the image in the primary slot. */
+static enum sb_error raise(struct sb_flash *devices,
+			   const struct sb_layout *layout,
+			   const struct sb_trusted *trusted,
+			   struct sb_security_counter *counter, uint64_t value,
+			   struct sb_buffer *buffer)
+{
+	/*
+	 * To raise it as far as it goes would not help, and could use up fuses.
+	 */
+	if (value > trusted->limits.highest) {
+		return SB_ERROR_DEVICE;
+	}
+	/*
+	 * The value was read from flash after it was authenticated.  If that one
+	 * read was wrong, no image might ever be allowed again, so it must not
+	 * be enough.
+	 */
+	struct sb_image_counter again;
+	enum sb_error error = sb_read_counter_again(devices, layout, trusted,
+						    buffer, &again);
+	if (error != SB_OK) {
+		return error;
+	}
+	if (again.value != value) {
+		return SB_ERROR_NOT_AUTHENTICATED;
+	}
+	return sb_security_counter_raise(counter, value);
+}
+
 enum sb_error sb_boot_with_counter(struct sb_flash *devices,
 				   const struct sb_layout *layout,
 				   const struct sb_trust_anchor *anchors,
@@ -119,12 +149,7 @@ enum sb_error sb_boot_with_counter(struct sb_flash *devices,
 	    image.value <= trusted.limits.lowest) {
 		return error;
 	}
-	/*
-	 * To raise it as far as it goes would not help, and could use up fuses.
-	 */
-	error = image.value > trusted.limits.highest ?
-			SB_ERROR_DEVICE :
-			sb_security_counter_raise(counter, image.value);
+	error = raise(devices, layout, &trusted, counter, image.value, buffer);
 	if (error == SB_ERROR_POWER_LOSS) {
 		sb_start_init(start, SIZE_MAX, UINT32_MAX);
 		return error;

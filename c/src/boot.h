@@ -40,4 +40,14 @@ enum sb_error sb_run_boot(struct sb_flash *devices,
 			  struct sb_buffer *buffer, struct sb_start *start,
 			  struct sb_image_counter *counter, bool *is_settled);
 
+/*
+ * Authenticate the image in the primary slot once more, and give its counter.
+ * This is only for when sb_run_boot() gave one, and nothing was written since.
+ */
+enum sb_error sb_read_counter_again(struct sb_flash *devices,
+				    const struct sb_layout *layout,
+				    const struct sb_trusted *trusted,
+				    struct sb_buffer *buffer,
+				    struct sb_image_counter *counter);
+
 #endif
