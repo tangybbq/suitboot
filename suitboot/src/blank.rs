@@ -10,7 +10,10 @@ use crate::flash::Flash;
 ///
 /// Memory that needs no erase has no such value, so this gives it one. A table
 /// starts with its version and a mark with its state, and neither is ever zero.
-fn value(flash: &dyn Flash) -> u8 {
+///
+/// It is also what a write is padded with, where an image or the table ends within
+/// a write unit.
+pub(crate) fn value(flash: &dyn Flash) -> u8 {
     flash.erased_value().unwrap_or(0)
 }
 

@@ -5,7 +5,7 @@
 //! The application here only knows what a real one would: which image is
 //! running. `lifetimes` also checks each step against what is allowed.
 
-use sim::{Config, Image, Machine, Rng, Scenario, Search, random_pages};
+use sim::{Config, Image, Machine, Rng, Scenario, Search, TrustAnchor, random_pages};
 use suitboot::flash::Error;
 
 use crate::hash_swap::{Code, Room};
@@ -28,19 +28,22 @@ struct Setup {
 }
 
 impl Setup {
-    /// Random images. The first and third are the largest that fits.
+    /// Random images. The first is the largest that fits, and the third takes as many
+    /// pages.
     fn new(config: &Config, code: Code, seed: u64) -> Self {
         let room = Room::new(code, config);
         let len = room.image;
         let most = room.pages(config);
         let mut rng = Rng::new(seed);
         let other = 1 + rng.below(most);
+        // Some of the images do not fill their last page.
+        let ends = [0; 2].map(|_| ["", "/", "."][rng.below(3)]);
         let image = |seed, pages: &str| Image::new(config, seed, pages).truncated(len);
         // An image is recognized by its contents, so the old one must not
         // look like the new one.
         let (pages, first, second) = loop {
             let (first, second) = random_pages(&mut rng, most, other);
-            let images = (image(seed, &first), image(seed, &second));
+            let images = (image(seed, &first), image(seed, &(second + ends[0])));
             if !images.0.data().starts_with(images.1.data()) {
                 break (first, images.0, images.1);
             }
@@ -51,9 +54,34 @@ impl Setup {
             first,
             second,
             // For the same reason, this starts with a page of its own.
-            third: image(seed + 1, &format!("Z{}", &pages[1..])),
+            third: image(seed + 1, &format!("Z{}{}", &pages[1..], ends[1])),
         }
     }
+}
+
+/// What makes the bootloader accept these images, and whether it can then tell them
+/// apart without reading past the end of one.
+///
+/// The front end for tests only knows an image by its size and digest, and tries each in
+/// turn. If the shortest comes first, it finds what is there before it reads any further.
+/// That does not work if one image is the start of another. The longest then has to come
+/// first, and reads what follows the other.
+pub fn anchors(images: &[&Image]) -> (Vec<TrustAnchor>, bool) {
+    let mut images = images.to_vec();
+    images.sort_by_key(|image| image.size());
+    let is_start = |(index, image): (usize, &&Image)| {
+        images[index..]
+            .iter()
+            .any(|other| other.size() > image.size() && other.data().starts_with(image.data()))
+    };
+    let is_distinct = !images.iter().enumerate().any(is_start);
+    if !is_distinct {
+        images.reverse();
+    }
+    (
+        images.into_iter().map(Image::trust_anchor).collect(),
+        is_distinct,
+    )
 }
 
 /// Write an image to the upgrade slot, as the application would when it
@@ -62,7 +90,7 @@ pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), 
     let slot = machine.config().slots().upgrade();
     let page_size = machine.config().page_size();
     let flash = &mut *machine.devices()[slot.device()];
-    // The rest of the last page stays blank.
+    // The rest of the last page stays blank, though nothing depends on that.
     let len = image
         .data()
         .len()
@@ -79,12 +107,6 @@ pub fn download(machine: &mut Machine, room: Room, image: &Image) -> Result<(), 
         if flash.has_ecc() || !blank {
             flash.write(slot.offset() + start, page)?;
         }
-    }
-    // If the largest image cannot use all of its last page, the rest of that has
-    // to be erased, even if this one is shorter.
-    let last = room.trailer / page_size - 1;
-    if !room.trailer.is_multiple_of(page_size) && count as u32 <= last {
-        flash.erase(slot.offset() + last * page_size, page_size)?;
     }
     Ok(())
 }
@@ -104,7 +126,7 @@ impl Setup {
         let slots = *machine.config().slots();
         let mut buffer = vec![0; self.room.buffer as usize];
         let accepted = [&self.first, &self.second, &self.third];
-        let anchors = accepted.map(Image::trust_anchor);
+        let (anchors, _) = anchors(&accepted);
         let start = self
             .code
             .boot(&mut machine.devices(), &slots, &anchors, &mut buffer)?;
@@ -128,6 +150,11 @@ impl Setup {
         self.code
             .clean_up(&mut machine.devices(), &slots, &mut buffer)?;
         download(machine, self.room, image)?;
+        let images = [&self.first, &self.second, &self.third];
+        let running = images.into_iter().find(|it| self.is_running(machine, it));
+        if anchors(&images).1 {
+            machine.limit_reads(self.room.trailer, running.unwrap().size(), image.size());
+        }
         self.code
             .request(&mut machine.devices(), &slots, &mut buffer)
     }

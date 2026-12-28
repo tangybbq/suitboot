@@ -6,11 +6,8 @@ at the start of its slot. It is not final. The details depend on the exact
 requirements of the exchange algorithm, which are still being worked out.
 [Open questions](#open-questions) are at the end.
 
-The Rust and the C both follow this document, with two exceptions:
-
-- Encryption, several images and permanent upgrades are only in the model.
-- **Reading no further than the end of each image is only in the model.**
-  [What the code does now](#what-the-code-does-now) has the differences.
+The Rust and the C both follow this document, except that encryption,
+several images and permanent upgrades are only in the model.
 
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).
@@ -308,6 +305,10 @@ of the table comes before its entries, and there may be no room in memory
 for them all. A new swap then does not compare the pages with the table,
 which would take a third pass. A resumed swap still does.
 
+So a new swap begins with the first operation, and does not look for how
+far it got. If one page then read wrong, it would look as if the operations
+before it had been done, and nothing would find that out.
+
 ## No old image to keep
 
 If the image in the primary slot does not authenticate, there is nothing to
@@ -367,8 +368,10 @@ started.
 The code calculates the list of flash operations from the table. Each one
 copies a page to another, as an erase followed by one or more writes. If
 the image ends within the page, only that much is copied, and the rest of
-the page is left erased. On memory that needs no erase, the rest is
-overwritten with a fixed value, so that nothing is left of a write that was
+the page is left erased. If the image also ends within a write unit, the
+rest of that unit is written with the erased value of the device that is
+written to. On memory that needs no erase, the rest of the page is
+overwritten with zeros, so that nothing is left of a write that was
 interrupted.
 
 An operation that would not change the destination is removed from the
@@ -920,10 +923,8 @@ The two images have separate sizes, and every pair of sizes is tried:
   either image can end halfway through its last page.
 
 What is past the end of an image is marked as unknown at the start, and the
-model fails if anything reads it. It fails at once on the design that the
-code has now, where both images count as having the pages of the larger
-one. In a second set of checks, what is past the end reads as exactly what
-a copy would put there, but is unstable.
+model fails if anything reads it. In a second set of checks, what is past
+the end reads as exactly what a copy would put there, but is unstable.
 
 The swap alone, with the table and direction taken as given, survives:
 
@@ -1089,35 +1090,6 @@ devices, with as few as three 128 KB sectors in total: one for the primary
 slot, and two for the upgrade slot. The image is then limited to a little
 less than one sector. An image larger than one sector needs at least five,
 two and three.
-
-## What the code does now
-
-The Rust and the C still treat both images as if they had the size of the
-larger one:
-
-- Both images count as having `k` pages, the number of the larger one.
-  Every one of those is read, hashed and copied, up to its end. If one
-  cannot be read, the upgrade is refused. The old image still starts, but
-  may never be replaced by a longer one.
-- Only one copy is made in advance, `U[k] = P[k-1]`.
-- There is no separate repair. A revert treats what is past the end of the
-  new image as part of it. If the new image wrote there, those pages no
-  longer match the table, and the revert is refused.
-- The table has `k`, and not the two sizes.
-- Recovery looks for the first page that is not correct, and decides from
-  its old contents whether to redo the operation before it. That is right
-  as long as every page is compared in full.
-- If "started" may have been lost, only the first operation is looked at.
-- In a page that is limited, what is past the limit counts as erased. The
-  new image's last page has to be blank there. A request checks this, and
-  so does the bootloader.
-- When there is no old image to keep, whole pages of the new one are
-  copied.
-- If erased flash cannot be read, both images should fill their pages and
-  be equally long. Otherwise what is read can include something erased,
-  after the end of either image. The upgrade is then refused, and the old
-  image still starts. An image of the largest size is always refused if
-  that does not fill its last page.
 
 ## Open questions
 

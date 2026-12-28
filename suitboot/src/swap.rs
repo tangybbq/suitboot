@@ -4,12 +4,13 @@
 //!
 //! The design, and the reasons that it is safe, are in `docs/swap.md`.
 
+use crate::blank;
 use crate::buffer::Buffer;
 use crate::error::Error;
 use crate::flash::Flash;
 use crate::hash::{Hasher, PageHash};
 use crate::image::ImageView;
-use crate::operations::{Operation, Operations, Progress};
+use crate::operations::{Copies, Operation, Operations, Progress};
 use crate::pages::{Contents, Image, Page, Pages, Reading};
 use crate::table::Table;
 
@@ -34,16 +35,19 @@ impl Direction {
 
 /// Start a swap, or resume one in the same direction that was interrupted.
 ///
-/// An install relies on a copy of the last page of the old image, which has to be
-/// made before the table is written. [`boot`](crate::boot::boot) does that.
+/// An install relies on copies that overwrite neither image, which have to be made
+/// before the table is written. [`boot`](crate::boot::boot) does that. A revert
+/// ends by copying the end of a longer old image again.
 ///
 /// If a swap had already completed, this only repeats the last copy, which may
-/// have been interrupted. It must not be called again once something else
-/// shows that the swap has completed.
+/// have been interrupted, and what comes after the swap. It must not be called
+/// again once something else shows that the swap has completed.
 ///
 /// This fails with [`Error::PageMismatch`] if a page is not what the table
 /// says. Nothing is written over unless the page to replace it was found to be
-/// good.
+/// good. But a page that is damaged, or that reads wrong once, can look as if the
+/// swap had got that far, and the copies before it are then left out. So `boot`
+/// compares every page with the table first.
 pub fn swap(
     devices: &mut [&mut dyn Flash],
     table: &Table,
@@ -61,70 +65,80 @@ pub fn swap(
 pub(crate) struct Swap<'a> {
     table: &'a Table,
     direction: Direction,
-    /// The last copy that looks complete, if it has to be repeated.
-    redo: Option<Operation>,
-    /// The first copy that is not complete.
-    next: Option<Operation>,
+    /// The first copy to do. It may have been done, or partly.
+    first: Option<Operation>,
     /// Those after it.
-    operations: Operations<'a>,
+    rest: Operations<'a>,
 }
 
 impl<'a> Swap<'a> {
+    /// All of a swap in this direction, when nothing has been moved yet.
+    ///
+    /// This does not look at any page. One that reads wrong could otherwise make it
+    /// look as if the swap had got further than it did.
+    pub(crate) fn whole(
+        devices: &[&mut dyn Flash],
+        table: &'a Table,
+        direction: Direction,
+    ) -> Result<Self, Error> {
+        let mut rest = Operations::new(table, direction);
+        Ok(Swap {
+            table,
+            direction,
+            first: rest.next(devices)?,
+            rest,
+        })
+    }
+
     /// Find how far a swap in this direction got.
+    ///
+    /// The last copy whose destination lost its old contents had started, so
+    /// those before it are complete. It may not be, even if it looks like it, so
+    /// this goes on from there. If there is none, it goes on from the first.
+    ///
+    /// What looks complete shows nothing. Two pages can be the same as far as the
+    /// shorter one goes, or what is past the end of an image can happen to match.
     pub(crate) fn find(
         devices: &[&mut dyn Flash],
         table: &'a Table,
         direction: Direction,
         buffer: &mut Buffer<'_>,
     ) -> Result<Self, Error> {
-        let pages = table.pages();
-        let mut operations = Operations::new(table, direction);
-
-        // Find the last copy that looks complete, before the first that does
-        // not. It may be only partly complete, unless the one after it had
-        // started.
-        let mut redo = None;
-        let mut next = operations.next(devices)?;
+        let mut swap = Self::whole(devices, table, direction)?;
+        let mut next = swap.first;
+        let mut operations = swap.rest;
         while let Some(operation) = next {
-            let found = hash_unstable(devices, pages, operation.dest(), buffer)?;
-            if found != Some(operation.contents()) {
-                if found != Some(operation.before()) {
-                    redo = None;
-                }
-                break;
+            if has_begun(devices, &operation, buffer)? {
+                swap.first = next;
+                swap.rest = operations;
             }
-            redo = next;
             next = operations.next(devices)?;
         }
-        Ok(Swap {
-            table,
-            direction,
-            redo,
-            next,
-            operations,
-        })
+        Ok(swap)
     }
 
-    /// Whether an install of this table seems to have started. That is so if the
-    /// first page to change no longer has its old contents.
+    /// Whether an install of this table seems to have started. That is so if any
+    /// page that it changes no longer has its old contents.
+    ///
+    /// The first of them is not enough. If the old page is shorter, and the new one
+    /// has the same data that far, it still has its old contents after the copy.
     pub(crate) fn has_started(
         devices: &[&mut dyn Flash],
         table: &Table,
         buffer: &mut Buffer<'_>,
     ) -> Result<bool, Error> {
-        let first = Operations::new(table, Direction::Install).next(devices)?;
-        let Some(first) = first else {
-            // Nothing is to change, so it makes no difference.
-            return Ok(false);
-        };
-        let found = hash_unstable(devices, table.pages(), first.dest(), buffer)?;
-        Ok(found != Some(first.before()))
+        let mut operations = Operations::new(table, Direction::Install);
+        while let Some(operation) = operations.next(devices)? {
+            if has_begun(devices, &operation, buffer)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Where every page is now.
     pub(crate) fn progress(&self) -> Progress {
-        let first = self.redo.as_ref().or(self.next.as_ref());
-        Progress::new(self.table, self.direction, first)
+        Progress::new(self.table, self.direction, self.first.as_ref())
     }
 
     /// The image that ends up in the primary slot, wherever its pages are now.
@@ -139,20 +153,52 @@ impl<'a> Swap<'a> {
 
     /// Do what is left of it.
     pub(crate) fn run(
-        mut self,
+        self,
         devices: &mut [&mut dyn Flash],
         buffer: &mut Buffer<'_>,
     ) -> Result<(), Error> {
-        let pages = self.table.pages();
-        if let Some(operation) = self.redo {
-            copy(devices, pages, &operation, buffer)?;
+        let (table, mut rest) = (self.table, self.rest);
+        let mut next = self.first;
+        while let Some(operation) = next {
+            let places = (operation.source(), operation.dest());
+            copy(devices, table, places, operation.contents(), buffer)?;
+            next = rest.next(devices)?;
         }
-        while let Some(operation) = self.next {
-            copy(devices, pages, &operation, buffer)?;
-            self.next = self.operations.next(devices)?;
+        if self.direction == Direction::Revert {
+            repair(devices, table, buffer)?;
         }
         Ok(())
     }
+}
+
+/// Copy the end of a longer old image to the primary slot again, all of it.
+///
+/// The new image may have written there. A page that looks right may not be
+/// stable, and nothing would show that, so this does not look. It is not evidence
+/// of how far a swap got either.
+fn repair(
+    devices: &mut [&mut dyn Flash],
+    table: &Table,
+    buffer: &mut Buffer<'_>,
+) -> Result<(), Error> {
+    let copies = Copies::to_repair(table.pages(), table.sizes());
+    for page in copies.range() {
+        let (source, dest) = copies.places(table.pages(), page);
+        let contents = table.hash(devices, copies.image(), page)?;
+        copy(devices, table, (&source, &dest), contents, buffer)?;
+    }
+    Ok(())
+}
+
+/// Whether a copy had started, as its destination no longer has its old contents.
+/// What cannot be read does not either.
+fn has_begun(
+    devices: &[&mut dyn Flash],
+    operation: &Operation,
+    buffer: &mut Buffer<'_>,
+) -> Result<bool, Error> {
+    let found = hash_unstable(devices, operation.replaced(), buffer)?;
+    Ok(found != Some(operation.before()))
 }
 
 /// What a page holds, or `None` if it cannot be read. It may be unstable.
@@ -162,11 +208,10 @@ impl<'a> Swap<'a> {
 /// leave a row of pages that were interrupted but still read correctly.
 fn contents_unstable(
     devices: &[&mut dyn Flash],
-    pages: &Pages,
     page: &Page,
     buffer: &mut Buffer<'_>,
 ) -> Result<Option<Contents>, Error> {
-    match pages.contents(devices, page, Reading::Unstable, buffer.data()) {
+    match page.contents(devices, Reading::Unstable, buffer.data()) {
         Ok(contents) => Ok(Some(contents)),
         Err(Error::Ecc) => Ok(None),
         Err(error) => Err(error),
@@ -176,68 +221,76 @@ fn contents_unstable(
 /// The hash of a page, or `None` if it cannot be read. It may be unstable.
 pub(crate) fn hash_unstable(
     devices: &[&mut dyn Flash],
-    pages: &Pages,
     page: &Page,
     buffer: &mut Buffer<'_>,
 ) -> Result<Option<PageHash>, Error> {
-    let contents = contents_unstable(devices, pages, page, buffer)?;
+    let contents = contents_unstable(devices, page, buffer)?;
     Ok(contents.map(|contents| contents.hash()))
 }
 
-/// Copy a page, if the source is good.
+/// Copy a page, if the source has what it should.
 fn copy(
     devices: &mut [&mut dyn Flash],
-    pages: &Pages,
-    operation: &Operation,
+    table: &Table,
+    (source, dest): (&Page, &Page),
+    expected: PageHash,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    let (source, dest) = (operation.source(), operation.dest());
-
     // The destination may be the only other copy of something, so do not touch
     // it before this is known to be good.
-    let contents = contents_unstable(devices, pages, source, buffer)?
-        .filter(|contents| contents.hash() == operation.contents())
+    let contents = contents_unstable(devices, source, buffer)?
+        .filter(|contents| contents.hash() == expected)
         .ok_or(Error::PageMismatch)?;
-
-    devices[dest.device()].erase(dest.offset(), pages.page_size())?;
-    copy_contents(devices, pages, (source, dest), &contents, buffer)
+    replace_page(devices, table.pages(), (source, dest), &contents, buffer)
 }
 
-/// Copy what a page was found to hold to another, which was erased. This fails
-/// with [`Error::PageMismatch`] if it now reads differently.
-pub(crate) fn copy_contents(
+/// Replace a page with what another was found to hold. This fails with
+/// [`Error::PageMismatch`] if that now reads differently.
+///
+/// Only what the image has there is read. The last write is padded. The rest of the
+/// page stays erased, or if the device needs no erase, it is overwritten, so that
+/// nothing is left of a write that was interrupted.
+pub(crate) fn replace_page(
     devices: &mut [&mut dyn Flash],
     pages: &Pages,
     (source, dest): (&Page, &Page),
     contents: &Contents,
     buffer: &mut Buffer<'_>,
 ) -> Result<(), Error> {
-    if contents.is_blank_on(devices[dest.device()]) {
+    let flash = &mut *devices[dest.device()];
+    flash.erase(dest.offset(), pages.page_size())?;
+    if contents.is_blank_on(flash) {
         return Ok(());
     }
 
-    let write_size = devices[dest.device()].write_size() as usize;
+    let padding = blank::value(flash);
+    let end = if flash.erased_value().is_some() {
+        source.len().next_multiple_of(flash.write_size())
+    } else {
+        pages.page_size()
+    };
     let buf = buffer.data();
     let mut hasher = Hasher::new();
     let mut done = 0;
-    while done < source.len() {
-        let len = buf.len().min((source.len() - done) as usize);
+    while done < end {
+        let len = buf.len().min((end - done) as usize);
         let piece = &mut buf[..len];
-        devices[source.device()]
-            .read_unstable(source.offset() + done, piece)
-            .map_err(|error| match error {
-                Error::Ecc => Error::PageMismatch,
-                error => error,
-            })?;
-        hasher.update(piece);
-        // Only the last piece can end within a write unit. The buffer is a
-        // multiple of the write size, so there is room to pad it.
-        let padded = len.next_multiple_of(write_size);
-        buf[len..padded].fill(pages.fill());
-        devices[dest.device()].write(dest.offset() + done, &buf[..padded])?;
+        let used = len.min(source.len().saturating_sub(done) as usize);
+        if used > 0 {
+            let data = &mut piece[..used];
+            devices[source.device()]
+                .read_unstable(source.offset() + done, data)
+                .map_err(|error| match error {
+                    Error::Ecc => Error::PageMismatch,
+                    error => error,
+                })?;
+            hasher.update(data);
+        }
+        piece[used..].fill(padding);
+        devices[dest.device()].write(dest.offset() + done, piece)?;
         done += len as u32;
     }
-    if pages.finish(hasher, source) != contents.hash() {
+    if hasher.finish() != contents.hash() {
         return Err(Error::PageMismatch);
     }
     Ok(())
@@ -250,8 +303,9 @@ mod tests {
     use core::cell::Cell;
 
     use super::*;
+    use crate::image::check_pages;
     use crate::layout::{Layout, Slot};
-    use crate::table;
+    use crate::table::{self, Sizes};
     use crate::test_flash::TestFlash;
 
     const PAGE: usize = 64;
@@ -311,7 +365,9 @@ mod tests {
         }
     }
 
-    /// Whichever read is wrong, a swap either fails or gives the right result.
+    /// Whichever read is wrong, a swap either fails or gives the right result. The
+    /// pages are compared with the table first, as they are to resume one. A wrong
+    /// read can make it look as if the swap got further than it did.
     #[test]
     fn a_wrong_read_is_not_copied() {
         let (old, new) = ([1; 2 * PAGE], [2; 2 * PAGE]);
@@ -334,7 +390,8 @@ mod tests {
             // Only a page of this is used, but a signature may need more.
             let mut data = [0; 2 * PAGE];
             let mut buffer = Buffer::new(&layout, &mut data).unwrap();
-            table::write(devices, &layout, 2, &mut buffer).unwrap();
+            let sizes = Sizes::new(2 * PAGE as u32, 2 * PAGE as u32);
+            table::write(devices, &layout, &sizes, &mut buffer).unwrap();
             let table = Table::open(devices, &layout, &mut buffer).unwrap();
 
             // The devices are borrowed, so start again with what was written.
@@ -342,7 +399,12 @@ mod tests {
                 flash: flash.flash.clone(),
                 good_reads: Cell::new(Some(good_reads)),
             };
-            let result = swap(&mut [&mut flash], &table, Direction::Install, &mut buffer);
+            let devices: &mut [&mut dyn Flash] = &mut [&mut flash];
+            let result =
+                Swap::find(devices, &table, Direction::Install, &mut buffer).and_then(|swap| {
+                    check_pages(devices, &table, &swap.progress(), &mut buffer)?;
+                    swap.run(devices, &mut buffer)
+                });
             match result {
                 Ok(()) => {
                     assert_eq!(flash.flash.data[..2 * PAGE], new);

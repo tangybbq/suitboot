@@ -9,7 +9,7 @@ use suitboot::buffer::Buffer;
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Layout;
 use suitboot::swap::{self, Direction};
-use suitboot::table::{self, Table};
+use suitboot::table::{self, Sizes, Table};
 use suitboot::{application, trailer};
 
 use crate::config::Slots;
@@ -31,8 +31,7 @@ pub trait Implementation {
     /// can use.
     fn minimum_buffer(&self, devices: &mut [&mut dyn Flash], slots: &Slots) -> Result<u32, Error>;
 
-    /// Write the hash table for the images in the slots, where the larger one
-    /// has `count` pages.
+    /// Write the hash table for the images in the slots, which have these sizes.
     ///
     /// If the earliest page of the trailer can hold image data, or a page of
     /// it holds more than the table, the pages of the trailer have to be
@@ -41,17 +40,17 @@ pub trait Implementation {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
+        sizes: Sizes,
         buffer: &mut [u8],
     ) -> Result<(), Error>;
 
-    /// Check the hash table, as the bootloader, and give its number of pages.
+    /// Check the hash table, as the bootloader, and give the sizes of the images.
     fn check_table(
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<u32, Error>;
+    ) -> Result<Sizes, Error>;
 
     /// Check the hash table, and then start or resume a swap, as the
     /// bootloader.
@@ -163,12 +162,12 @@ impl Implementation for RustCode {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
+        sizes: Sizes,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
-        table::write(devices, &layout, count, &mut buffer)
+        table::write(devices, &layout, &sizes, &mut buffer)
     }
 
     fn check_table(
@@ -176,11 +175,11 @@ impl Implementation for RustCode {
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<u32, Error> {
+    ) -> Result<Sizes, Error> {
         let layout = Self::layout(devices, slots)?;
         let mut buffer = Buffer::new(&layout, buffer)?;
         let table = Table::open(devices, &layout, &mut buffer)?;
-        Ok(table.count())
+        Ok(*table.sizes())
     }
 
     fn swap(

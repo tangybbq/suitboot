@@ -12,8 +12,8 @@ use crate::layout::Layout;
 
 // All of these have to be the same in c/src/trailer.c and c/src/trailer.h.
 
-/// The start of the hash table: its version, the hash function, the number of
-/// pages, and some reserved space.
+/// The start of the hash table: its version, the hash function, some reserved
+/// space, and the size of both images.
 pub(crate) const TABLE_HEADER_SIZE: u32 = 16;
 
 /// The hash that covers the header and every entry of the table.
@@ -114,8 +114,8 @@ impl Trailer {
     ///
     /// That page is for the last page of the old image, and a new one that is
     /// written to the slot is never in it. But if the new image takes every
-    /// page before it, its own last page has to end at the same offset, and be
-    /// erased from there on.
+    /// page before it, its own last page has to end at the same offset. What comes
+    /// after that does not matter.
     pub fn image_end(&self) -> Option<u32> {
         self.image_end
     }
@@ -124,7 +124,7 @@ impl Trailer {
 /// The space in the upgrade slot that is set aside for the hash table.
 ///
 /// It has room for the table of the largest image. The table is always at its
-/// start, so it can be found before the number of pages is known.
+/// start, so it can be found before the size of the images is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TableSpace {
     offset: u32,

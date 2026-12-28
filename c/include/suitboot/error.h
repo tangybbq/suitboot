@@ -58,13 +58,12 @@ enum sb_error {
 	/* The buffer is smaller than the minimum. */
 	SB_ERROR_BUFFER_TOO_SMALL = 10,
 
-	/* An image has no pages, or more than the slots have room for. */
-	SB_ERROR_PAGE_COUNT = 11,
+	/* An image is empty, or larger than the slots have room for. */
+	SB_ERROR_IMAGE_SIZE = 11,
 
 	/*
-	 * The place for the hash table or the marks is not blank, or what an
-	 * image cannot use of its last page.  What was there has to be erased
-	 * first.
+	 * The place for the hash table, the marks, or the copy of the end of
+	 * the old image is not blank.  What was there has to be erased first.
 	 */
 	SB_ERROR_NOT_ERASED = 12,
 

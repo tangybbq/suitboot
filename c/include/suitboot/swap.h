@@ -26,16 +26,19 @@ enum sb_direction {
  * Start a swap, or resume one in the same direction that was interrupted.
  * The devices are those that the table was opened with.
  *
- * An install relies on a copy of the last page of the old image, which has to
- * be made before the table is written.  sb_boot() does that.
+ * An install relies on copies that overwrite neither image, which have to be
+ * made before the table is written.  sb_boot() does that.  A revert ends by
+ * copying the end of a longer old image again.
  *
  * If a swap had already completed, this only repeats the last copy, which may
- * have been interrupted.  It must not be called again once something else
- * shows that the swap has completed.
+ * have been interrupted, and what comes after the swap.  It must not be called
+ * again once something else shows that the swap has completed.
  *
  * This fails with SB_ERROR_PAGE_MISMATCH if a page is not what the table
  * says.  Nothing is written over unless the page to replace it was found to
- * be good.
+ * be good.  But a page that is damaged, or that reads wrong once, can look as
+ * if the swap had got that far, and the copies before it are then left out.  So
+ * sb_boot() compares every page with the table first.
  */
 enum sb_error sb_swap(struct sb_flash *devices, const struct sb_table *table,
 		      enum sb_direction direction, struct sb_buffer *buffer);

@@ -3,6 +3,7 @@
 //! A simulated system to run code on.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -12,19 +13,21 @@ use suitboot::layout::Slot;
 
 use crate::config::Config;
 use crate::image::Image;
-use crate::trace::{Operation, Trace, Traced};
+use crate::trace::{Limits, Operation, ReadLimits, Trace, Traced};
 use crate::trust::Start;
 
 /// The devices of a configuration, on one board.
 ///
 /// Violations are always recorded, as code in C cannot panic. [`Machine::run`]
-/// reports them once the code has returned.
+/// reports them once the code has returned. The same goes for reads that go
+/// [too far](Machine::limit_reads).
 #[derive(Debug)]
 pub struct Machine {
     config: Config,
     board: Board,
     devices: Vec<Traced>,
     trace: Trace,
+    limits: ReadLimits,
 }
 
 impl Machine {
@@ -36,13 +39,14 @@ impl Machine {
         };
         let board = Board::new(seed, unstable, policy);
         let trace = Trace::default();
+        let limits = ReadLimits::default();
         let devices = config
             .devices()
             .iter()
             .enumerate()
             .map(|(index, params)| {
                 let flash = SimFlash::new(params.clone(), &board);
-                Traced::new(flash, &board, index, &trace)
+                Traced::new(flash, &board, index, &trace, &limits)
             })
             .collect();
         Machine {
@@ -50,7 +54,61 @@ impl Machine {
             board,
             devices,
             trace,
+            limits,
         }
+    }
+
+    /// From now on, check that no read goes past the end of an image. The primary slot
+    /// has one of `old` bytes, and the upgrade slot has one of `new` bytes at its
+    /// start. The trailer starts at `trailer` in that slot, and can always be read.
+    ///
+    /// Asking whether flash looks erased is not a read. If the marks are in blank
+    /// units, "closed" would be at the start of the upgrade slot, so what is there can
+    /// be read even if the new image is shorter than a mark.
+    ///
+    /// A read that goes too far is a failure of [`run`](Self::run). If the code was not
+    /// run like that, it is a panic when the machine is dropped.
+    pub fn limit_reads(&mut self, trailer: u32, old: u32, new: u32) {
+        let slots = *self.config.slots();
+        let device = &self.config.devices()[slots.upgrade().device()];
+        let write_size = device.write_size();
+        let is_sectored = device.erased_value().is_some() && write_size < self.config.page_size();
+        self.limits.set(Some(Limits {
+            slots,
+            page_size: self.config.page_size(),
+            trailer,
+            mark: if is_sectored {
+                16u32.next_multiple_of(write_size)
+            } else {
+                0
+            },
+            old,
+            new,
+            is_installed: false,
+            changed: BTreeSet::new(),
+        }));
+    }
+
+    /// The new image is all there in the primary slot, and runs. It may write past its
+    /// end, so a revert must not read what the old image had there.
+    ///
+    /// This is not so if the image is being confirmed. A loss then can make the install
+    /// look as if it had not been tested, and that is resumed. It reads the primary slot
+    /// as far as the old image went, to find that it has been replaced.
+    pub fn limit_reads_after_test(&mut self) {
+        self.limits.installed();
+    }
+
+    /// Say that a page of a slot was put there as part of an upgrade, so that it can have
+    /// a page of either image.
+    pub fn allow_either_image(&mut self, slot: Slot, page: u32) {
+        let start = slot.offset() + page * self.config.page_size();
+        self.limits.change(slot.device(), &(start..start + 1));
+    }
+
+    /// Allow every read again, if it is no longer known what the slots have.
+    pub fn allow_all_reads(&mut self) {
+        self.limits.set(None);
     }
 
     /// The configuration of the machine.
@@ -127,6 +185,13 @@ impl Machine {
     pub fn load_erased(&mut self, slot: Slot, range: Range<u32>) {
         let flash = self.devices[slot.device()].flash_mut();
         flash.load_erased(slot.offset() + range.start, range.end - range.start);
+    }
+
+    /// Put data in a slot that is unstable, though it still reads right. See
+    /// [`SimFlash::load_unstable`].
+    pub fn load_unstable(&mut self, slot: Slot, offset: u32, data: &[u8]) {
+        let flash = self.devices[slot.device()].flash_mut();
+        flash.load_unstable(slot.offset() + offset, data);
     }
 
     /// Whether part of a slot, in whole units, looks erased to the current boot.
@@ -218,6 +283,9 @@ impl Machine {
         if let Some(violation) = self.board.first_violation() {
             return Err(format!("flash violation: {violation}"));
         }
+        if let Some(excess) = self.limits.excess() {
+            return Err(excess);
+        }
         result.map_err(|panic| format!("panic: {}", panic_message(&*panic)))
     }
 
@@ -239,6 +307,17 @@ impl Machine {
     /// The operations since the last restart.
     pub(crate) fn take_trace(&self) -> Vec<Operation> {
         self.trace.take()
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        // Tests need not use `run`, and must not miss this.
+        if let Some(excess) = self.limits.excess()
+            && !std::thread::panicking()
+        {
+            panic!("{excess}");
+        }
     }
 }
 

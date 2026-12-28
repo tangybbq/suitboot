@@ -59,10 +59,8 @@ enum sb_error sb_clean_up(struct sb_flash *devices,
  * The new image is at the start of the upgrade slot.  The bootloader finds out
  * from the image itself how large it is, and refuses it if it does not fit.
  *
- * If the largest image shares a page with the trailer, the last page that a new
- * image can use is only usable up to sb_trailer_image_end().  The rest of it
- * has to be erased, even if the new image is shorter and does not reach that
- * page.  This fails with SB_ERROR_NOT_ERASED if it is not.
+ * What comes after the end of the new image does not matter, and is never read,
+ * even in the same page.
  *
  * sb_clean_up() has to have completed since the last upgrade, or since an
  * earlier request that did not succeed, and the new image has to have been

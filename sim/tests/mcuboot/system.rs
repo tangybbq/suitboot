@@ -116,12 +116,16 @@ impl System {
     pub fn upgrade(&self, machine: &mut Machine, image: &[u8]) -> Result<(), Error> {
         self.clean_up(machine)?;
         self.download(machine, image)?;
+        self.request(machine)
+    }
+
+    pub fn request(&self, machine: &mut Machine) -> Result<(), Error> {
         let slots = self.config.slots();
         self.code
             .request(&mut machine.devices(), slots, &mut self.buffer())
     }
 
-    fn download(&self, machine: &mut Machine, image: &[u8]) -> Result<(), Error> {
+    pub fn download(&self, machine: &mut Machine, image: &[u8]) -> Result<(), Error> {
         assert!(image.len() as u32 <= self.largest);
         let slot = self.config.slots().upgrade();
         let page_size = self.config.page_size();

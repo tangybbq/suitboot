@@ -26,19 +26,35 @@
 struct sb_swap {
 	const struct sb_table *table;
 	enum sb_direction direction;
-	/* Whether to repeat the last copy that looks complete. */
-	bool redo;
-	struct sb_operation last;
-	/* The first copy that is not complete, if there is one. */
-	bool has_next;
-	struct sb_operation next;
+	/* The first copy to do, if there is one.  It may have been done. */
+	bool has_first;
+	struct sb_operation first;
 	/* Those after it. */
-	struct sb_operations operations;
+	struct sb_operations rest;
 };
+
+/*
+ * All of a swap in this direction, when nothing has been moved yet.  Success
+ * has to be paired with sb_swap_deinit().
+ *
+ * This does not look at any page.  One that reads wrong could otherwise make it
+ * look as if the swap had got further than it did.
+ */
+enum sb_error sb_swap_init_whole(struct sb_swap *swap,
+				 const struct sb_flash *devices,
+				 const struct sb_table *table,
+				 enum sb_direction direction);
 
 /*
  * Find how far a swap in this direction got.  Success has to be paired with
  * sb_swap_deinit().
+ *
+ * The last copy whose destination lost its old contents had started, so those
+ * before it are complete.  It may not be, even if it looks like it, so this
+ * goes on from there.  If there is none, it goes on from the first.
+ *
+ * What looks complete shows nothing.  Two pages can be the same as far as the
+ * shorter one goes, or what is past the end of an image can happen to match.
  */
 enum sb_error sb_swap_find(struct sb_swap *swap,
 			   const struct sb_flash *devices,
@@ -49,7 +65,10 @@ void sb_swap_deinit(struct sb_swap *swap);
 
 /*
  * Find whether an install of this table seems to have started.  That is so if
- * the first page to change no longer has its old contents.
+ * any page that it changes no longer has its old contents.
+ *
+ * The first of them is not enough.  If the old page is shorter, and the new one
+ * has the same data that far, it still has its old contents after the copy.
  */
 enum sb_error sb_swap_has_started(const struct sb_flash *devices,
 				  const struct sb_table *table,
@@ -77,21 +96,24 @@ enum sb_error sb_swap_run(struct sb_swap *swap, struct sb_flash *devices,
  * sets `readable` to false, and leaves `hash` alone.
  */
 enum sb_error sb_swap_hash_unstable(const struct sb_flash *devices,
-				    const struct sb_pages *pages,
 				    const struct sb_page *page,
 				    const struct sb_buffer *buffer,
 				    uint8_t hash[SB_PAGE_HASH_SIZE],
 				    bool *readable);
 
 /*
- * Copy what a page was found to hold to another, which was erased.  This fails
- * with SB_ERROR_PAGE_MISMATCH if it now reads differently.
+ * Replace a page with what another was found to hold.  This fails with
+ * SB_ERROR_PAGE_MISMATCH if that now reads differently.
+ *
+ * Only what the image has there is read.  The last write is padded.  The rest
+ * of the page stays erased, or if the device needs no erase, it is overwritten,
+ * so that nothing is left of a write that was interrupted.
  */
-enum sb_error sb_swap_copy_contents(struct sb_flash *devices,
-				    const struct sb_pages *pages,
-				    const struct sb_page *source,
-				    const struct sb_page *dest,
-				    const struct sb_contents *contents,
-				    const struct sb_buffer *buffer);
+enum sb_error sb_swap_replace_page(struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   const struct sb_page *source,
+				   const struct sb_page *dest,
+				   const struct sb_contents *contents,
+				   const struct sb_buffer *buffer);
 
 #endif

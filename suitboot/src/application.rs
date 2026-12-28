@@ -22,7 +22,6 @@ use crate::error::Error;
 use crate::flash::Flash;
 use crate::layout::Layout;
 use crate::marks::Mark;
-use crate::operations::first_copy;
 use crate::pages::Pages;
 use crate::upgrade::Upgrade;
 
@@ -61,11 +60,8 @@ pub fn clean_up(
 /// The new image is at the start of the upgrade slot. The bootloader finds out
 /// from the image itself how large it is, and refuses it if it does not fit.
 ///
-/// If the largest image shares a page with the trailer, the last page that a new
-/// image can use is only usable up to
-/// [`Trailer::image_end`](crate::trailer::Trailer::image_end). The rest of it has
-/// to be erased, even if the new image is shorter and does not reach that page.
-/// This fails with [`Error::NotErased`] if it is not.
+/// What comes after the end of the new image does not matter, and is never read,
+/// even in the same page.
 ///
 /// [`clean_up`] has to have completed since the last upgrade, or since an
 /// earlier request that did not succeed, and the new image has to have been
@@ -86,15 +82,11 @@ pub fn request(
     }
     upgrade.check_erased(devices, buffer)?;
 
-    // The bootloader needs what the largest images could use of the pages before
-    // that to be blank as well.
-    let pages = Pages::from_layout(devices, layout)?;
-    let (_, copy) = first_copy(&pages, pages.largest_count());
-    if pages.is_shared(&copy) {
-        for page in [copy, pages.rest_of_last(pages.largest_count())] {
-            let flash = &*devices[page.device()];
-            blank::check(flash, page.offset(), page.len(), buffer.data())?;
-        }
+    // The bootloader may have to put the end of the old image there, and could not
+    // erase it without the marks.
+    if let Some(space) = Pages::from_layout(layout)?.shared() {
+        let flash = &*devices[space.device()];
+        blank::check(flash, space.offset(), space.len(), buffer.data())?;
     }
     upgrade.write(devices, Mark::Requested, buffer)
 }

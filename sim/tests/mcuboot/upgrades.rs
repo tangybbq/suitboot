@@ -35,15 +35,21 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(code: Code, config: &Config) -> Self {
-        let (old_key, new_key) = (Key::new(1), Key::new(2));
-        let anchors = vec![old_key.anchor(), new_key.anchor()];
-        let system = System::new(code, config.clone(), anchors);
-        let mut new = Content::new(2, NEW_START as u16, 70);
-        new.protected = tlv(COUNTER, &[1, 0, 0, 0]);
         // The old image is nearly as large as possible. The signature has 70 to
         // 72 bytes, and there are three more TLV headers and two digests.
         let metadata = OLD_START as usize + 4 + 12 + 64 + 72;
-        let old = Content::new(1, OLD_START as u16, system.largest as usize - metadata);
+        let largest = System::new(code, config.clone(), Vec::new()).largest as usize;
+        Self::with_bodies(code, config, largest - metadata, 70)
+    }
+
+    /// The images have this much between the header and the metadata.
+    pub fn with_bodies(code: Code, config: &Config, old: usize, new: usize) -> Self {
+        let (old_key, new_key) = (Key::new(1), Key::new(2));
+        let anchors = vec![old_key.anchor(), new_key.anchor()];
+        let system = System::new(code, config.clone(), anchors);
+        let mut new = Content::new(2, NEW_START as u16, new);
+        new.protected = tlv(COUNTER, &[1, 0, 0, 0]);
+        let old = Content::new(1, OLD_START as u16, old);
         Setup {
             system,
             old: old.signed(&old_key),

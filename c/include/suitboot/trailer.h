@@ -38,8 +38,8 @@ uint32_t sb_trailer_pages(const struct sb_trailer *trailer);
  *
  * That page is for the last page of the old image, and a new one that is
  * written to the slot is never in it.  But if the new image takes every page
- * before it, its own last page has to end at the same offset, and be erased
- * from there on.
+ * before it, its own last page has to end at the same offset.  What comes after
+ * that does not matter.
  */
 bool sb_trailer_image_end(const struct sb_trailer *trailer, uint32_t *end);
 

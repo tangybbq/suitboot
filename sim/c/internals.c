@@ -159,7 +159,7 @@ enum sb_error sim_open(struct sb_flash *devices, const struct sb_layout *layout,
 {
 	struct sb_pages pages;
 	enum sb_error error =
-		sb_pages_init_from_layout(&pages, devices, layout);
+		sb_pages_init_from_layout(&pages, layout);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -239,7 +239,7 @@ enum sb_error sim_suit_read(const struct sb_flash *devices,
 	*result = (struct sim_suit){ 0 };
 	struct sb_pages pages;
 	enum sb_error error =
-		sb_pages_init_from_layout(&pages, devices, layout);
+		sb_pages_init_from_layout(&pages, layout);
 	if (error != SB_OK) {
 		return error;
 	}

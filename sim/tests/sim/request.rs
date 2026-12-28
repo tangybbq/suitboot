@@ -2,7 +2,7 @@
 
 //! What a request needs, and what cleaning up leaves for it.
 
-use sim::{Config, Image, Machine, Scenario, Search, Stats};
+use sim::{Config, Image, Machine, Past, Scenario, Search, Stats, TrustAnchor};
 use simflash::Unstable;
 use suitboot::flash::Error;
 use suitboot::hash::Hasher;
@@ -10,7 +10,7 @@ use suitboot::hash::Hasher;
 use crate::hash_swap::{Code, Room, WrongRead};
 use crate::hash_table::is_sectored;
 use crate::swap::tiny;
-use crate::upgrades::{download, most_losses};
+use crate::upgrades::{anchors, download, most_losses};
 use crate::{part, seeds};
 
 upgrade_on_both! {
@@ -37,34 +37,58 @@ pub struct System {
     /// The number of pages in the larger one.
     pub count: u32,
     pub buffer: usize,
+    /// What is past the end of each image.
+    pub past: Past,
 }
 
 impl System {
     pub fn new(code: Code, config: &Config, old: &str, new: &str) -> Self {
         let room = Room::new(code, config);
         let image = |pages| Image::new(config, 1, pages).truncated(room.image);
+        let (old, new) = (image(old), image(new));
         System {
             code,
             config: config.clone(),
             room,
-            old: image(old),
-            new: image(new),
-            count: old.len().max(new.len()) as u32,
+            count: old.page_count().max(new.page_count()),
+            old,
+            new,
             buffer: room.buffer as usize,
+            past: Past::Garbage,
         }
     }
 
-    /// Put the old image in the primary slot, with something else after it if
-    /// it does not use all of its last page.
+    /// Put the old image in the primary slot, with something else after it.
     pub fn load(&self, machine: &mut Machine) {
-        let slot = self.config.slots().primary();
-        machine.load_bytes(slot, 0, &vec![0x3c; slot.size() as usize]);
-        machine.load(slot, 0, &self.old);
+        machine.load(self.config.slots().primary(), 0, &self.old);
+        self.past.put_after_old(machine, &self.old, &self.new);
+    }
+
+    pub fn anchors(&self) -> Vec<TrustAnchor> {
+        anchors(&[&self.old, &self.new]).0
+    }
+
+    /// Put something after the new image that was downloaded, and check that it is not
+    /// read. This goes before the request.
+    pub fn limit_reads(&self, machine: &mut Machine) {
+        let trailer = self.room.trailer;
+        self.past
+            .put_after_download(machine, trailer, &self.old, &self.new);
+        if !anchors(&[&self.old, &self.new]).1 {
+            return machine.allow_all_reads();
+        }
+        // If the old image is not good, the front end for tests looks for each of them.
+        let old = if self.has(machine, &self.old) {
+            self.old.size()
+        } else {
+            self.config.slots().primary().size()
+        };
+        machine.limit_reads(trailer, old, self.new.size());
     }
 
     pub fn boot(&self, machine: &mut Machine) -> Result<(), Error> {
         let images = [self.old.clone(), self.new.clone()];
-        let anchors = images.each_ref().map(Image::trust_anchor);
+        let anchors = self.anchors();
         let buffer = &mut vec![0; self.buffer];
         let slots = self.config.slots();
         let start = self
@@ -112,6 +136,7 @@ impl System {
                 assert!(self.has(machine, &self.old));
                 self.clean_up(machine)?;
                 download(machine, self.room, &self.new)?;
+                self.limit_reads(machine);
                 self.request(machine)?;
                 self.boot(machine)
             },
@@ -248,10 +273,11 @@ fn the_largest_sectors_survive_losses(code: Code, index: usize) {
     println!("{total:?}");
 }
 
-/// The part of the last two pages that has to be blank, if there is one, is
-/// checked before anything is written. This is where the bootloader puts the copy
-/// of the last page of the old image, and the end of a new image that is too
-/// long. It is checked whatever the size of the images.
+/// The part of a page before the trailer that it shares has to be blank, and is checked
+/// before anything is written. This is where the bootloader can put a copy of the last
+/// page of the old image. It is checked whatever the size of the images.
+///
+/// What is past the end of the new image, in the pages before that, can be anything.
 fn a_page_that_is_not_blank_is_not_written(code: Code) {
     for count in [1, 2] {
         // The second of these for two pages does not reach the last one.
@@ -268,8 +294,12 @@ fn a_page_that_is_not_blank_is_not_written(code: Code) {
             download(&mut machine, system.room, &system.new).unwrap();
             let slot = config.slots().upgrade();
             assert_ne!(system.room.trailer % config.page_size(), 0);
-            for offset in system.room.image..system.room.trailer {
+            let start = count * config.page_size();
+            for offset in system.new.size()..system.room.trailer {
                 machine.corrupt(slot, offset, 1 << (offset % 8));
+                if offset < start {
+                    continue;
+                }
                 let result = machine.run(None, |machine| system.request(machine));
                 assert_eq!(result, Ok(Err(Error::NotErased)), "{offset}: {config}");
                 assert_eq!(machine.board().points(), 0);

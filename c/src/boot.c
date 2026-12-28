@@ -204,10 +204,18 @@ static enum sb_error resume_found(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return is_wrong(error) ? SB_OK : error;
 	}
-	struct sb_pending_swap pending;
-	sb_pending_swap_init_resume(&pending, upgrade, found, mark);
-	error = swap(devices, &front_end, &image, &pending, buffer, is_done);
-	sb_pending_swap_deinit(&pending);
+	/*
+	 * The bootloader made the table from this.  If it says something else,
+	 * the swap would not end with this image, or would read past the end of
+	 * it.
+	 */
+	if (sb_front_end_size(&front_end) == sb_image_view_size(&image)) {
+		struct sb_pending_swap pending;
+		sb_pending_swap_init_resume(&pending, upgrade, found, mark);
+		error = swap(devices, &front_end, &image, &pending, buffer,
+			     is_done);
+		sb_pending_swap_deinit(&pending);
+	}
 	sb_front_end_deinit(&front_end);
 	return error;
 }
@@ -265,7 +273,8 @@ static enum sb_error open_requested(struct sb_front_end *front_end,
 	if (error != SB_OK) {
 		return is_wrong(error) ? SB_OK : error;
 	}
-	if (sb_front_end_size(front_end) > sb_image_view_size(image)) {
+	if (!sb_pages_has_room_for(sb_image_view_pages(image),
+				   sb_front_end_size(front_end))) {
 		sb_front_end_deinit(front_end);
 		return SB_OK;
 	}
@@ -274,15 +283,15 @@ static enum sb_error open_requested(struct sb_front_end *front_end,
 }
 
 /*
- * Find how many pages the old image has.  If there is none that could be
- * started, `found` is false.  That one is lost, so one wrong read must not be
+ * Find the size of the old image.  If there is none that could be started,
+ * `found` is false.  That one is lost, so one wrong read must not be
  * enough for it.
  */
-static enum sb_error count_of_old(struct sb_flash *devices,
-				  const struct sb_pages *pages,
-				  const struct anchors *anchors,
-				  struct sb_buffer *buffer, uint32_t *count,
-				  bool *found)
+static enum sb_error size_of_old(struct sb_flash *devices,
+				 const struct sb_pages *pages,
+				 const struct anchors *anchors,
+				 struct sb_buffer *buffer, uint32_t *size,
+				 bool *found)
 {
 	*found = false;
 	for (unsigned int i = 0; i < 2; i++) {
@@ -292,8 +301,7 @@ static enum sb_error count_of_old(struct sb_flash *devices,
 			check_primary(devices, pages, SB_READING_UNSTABLE,
 				      anchors, buffer, &front_end, &executor);
 		if (error == SB_OK) {
-			*count = sb_pages_count_for(
-				pages, sb_front_end_size(&front_end));
+			*size = sb_front_end_size(&front_end);
 			*found = true;
 			sb_executor_deinit(&executor);
 			sb_front_end_deinit(&front_end);
@@ -311,16 +319,14 @@ static enum sb_error count_of_old(struct sb_flash *devices,
  * go back to, so it is not tested.
  */
 static enum sb_error replace(struct sb_flash *devices,
-			     const struct sb_pages *pages,
 			     const struct sb_upgrade *upgrade,
 			     const struct sb_front_end *front_end,
 			     const struct sb_image_view *image,
 			     struct sb_buffer *buffer, struct outcome *outcome)
 {
-	uint32_t count =
-		sb_pages_count_for(pages, sb_front_end_size(front_end));
 	struct sb_pending_swap pending;
-	sb_pending_swap_init_replace(&pending, upgrade, count);
+	sb_pending_swap_init_replace(&pending, upgrade,
+				     sb_front_end_size(front_end));
 	outcome->after = SB_MARK_FINISHED;
 	enum sb_error error = swap(devices, front_end, image, &pending, buffer,
 				   &outcome->is_done);
@@ -328,22 +334,21 @@ static enum sb_error replace(struct sb_flash *devices,
 	return error;
 }
 
-/* Make the table, and swap.  The old image has `old_count` pages. */
+/* Make the table, and swap.  The old image has `old_size` bytes. */
 static enum sb_error prepare(struct sb_flash *devices,
 			     const struct sb_layout *layout,
-			     const struct sb_pages *pages,
 			     const struct sb_upgrade *upgrade,
 			     const struct sb_front_end *front_end,
 			     const struct sb_image_view *image,
-			     uint32_t old_count, struct sb_buffer *buffer,
+			     uint32_t old_size, struct sb_buffer *buffer,
 			     struct outcome *outcome)
 {
-	uint32_t new_count =
-		sb_pages_count_for(pages, sb_front_end_size(front_end));
+	struct sb_sizes sizes = {
+		.old_image = old_size,
+		.new_image = sb_front_end_size(front_end),
+	};
 	struct sb_pending_swap pending;
-	sb_pending_swap_init_prepare(&pending, upgrade, layout,
-				     new_count > old_count ? new_count :
-							     old_count);
+	sb_pending_swap_init_prepare(&pending, upgrade, layout, &sizes);
 	outcome->after = SB_MARK_TESTING;
 	enum sb_error error = swap(devices, front_end, image, &pending, buffer,
 				   &outcome->is_done);
@@ -458,23 +463,23 @@ static enum sb_error install_accepted(struct sb_flash *devices,
 				      bool can_swap, struct sb_buffer *buffer,
 				      struct outcome *outcome)
 {
-	uint32_t old_count;
+	uint32_t old_size;
 	bool has_old;
-	enum sb_error error = count_of_old(devices, pages, anchors, buffer,
-					   &old_count, &has_old);
+	enum sb_error error = size_of_old(devices, pages, anchors, buffer,
+					  &old_size, &has_old);
 	if (error != SB_OK) {
 		return error;
 	}
 	if (!has_old) {
-		return replace(devices, pages, upgrade, front_end, image,
-			       buffer, outcome);
+		return replace(devices, upgrade, front_end, image, buffer,
+			       outcome);
 	}
 	if (!can_swap) {
 		/* The table is wrong, but there is an image to start. */
 		return SB_OK;
 	}
-	return prepare(devices, layout, pages, upgrade, front_end, image,
-		       old_count, buffer, outcome);
+	return prepare(devices, layout, upgrade, front_end, image, old_size,
+		       buffer, outcome);
 }
 
 /*
@@ -557,8 +562,7 @@ static enum sb_error resume_replace(struct sb_flash *devices,
 	if (error != SB_OK || !accepted) {
 		return error;
 	}
-	error = replace(devices, pages, upgrade, &front_end, &image, buffer,
-			outcome);
+	error = replace(devices, upgrade, &front_end, &image, buffer, outcome);
 	sb_front_end_deinit(&front_end);
 	return error;
 }
@@ -658,7 +662,7 @@ enum sb_error sb_boot(struct sb_flash *devices, const struct sb_layout *layout,
 
 	struct sb_pages pages;
 	enum sb_error error =
-		sb_pages_init_from_layout(&pages, devices, layout);
+		sb_pages_init_from_layout(&pages, layout);
 	if (error != SB_OK) {
 		return error;
 	}

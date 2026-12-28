@@ -6,7 +6,7 @@
 //! The other tests only show that each of them is right.
 
 use sim::{
-    CCode, Call, Calls, Config, CryptoFailure, Fault, Image, Implementation, Machine, Rng,
+    CCode, Call, Calls, Config, CryptoFailure, Fault, Image, Implementation, Machine, Past, Rng,
     RustCode, Slots, Start, TrustAnchor, random_pages, record, with_crypto_failure,
 };
 use simflash::{Params, Unstable};
@@ -14,10 +14,10 @@ use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
 
-use crate::hash_swap::{Code, Room, save_last_page};
+use crate::hash_swap::{Code, Room, copy_in_advance, sizes};
 use crate::part;
-use crate::unreadable::{self, Padded};
-use crate::upgrades::{download, most_losses};
+use crate::unreadable;
+use crate::upgrades::{anchors, download, most_losses};
 
 /// Everything that is in both slots.
 #[derive(PartialEq, Eq)]
@@ -233,17 +233,13 @@ impl Machines {
             return;
         }
         self.each(|machine| {
-            // Flash that has bad ECC is damaged already. If erased flash cannot be read,
-            // only this unit has to be, as some of the slot is always erased.
-            let device = &machine.config().devices()[slot.device()];
-            let write_size = device.write_size();
-            let (start, size) = if device.can_read_erased() {
-                (0, slot.size())
-            } else {
-                (offset - offset % write_size, write_size)
-            };
-            if machine.inspect(slot, start, size).is_ok() {
+            // Flash that has bad ECC is damaged already, or is erased.
+            let write_size = machine.config().devices()[slot.device()].write_size();
+            let start = offset - offset % write_size;
+            if machine.inspect(slot, start, write_size).is_ok() {
                 machine.corrupt(slot, offset, bits);
+                // A page can then look as if it had been moved, and be read as if it had.
+                machine.allow_all_reads();
             }
         });
     }
@@ -268,22 +264,28 @@ fn walk(config: &Config, seed: u64, totals: &mut Totals) {
     let most = room.pages(config);
     let lens = [1 + rng.below(most), 1 + rng.below(most)];
     let (old, new) = random_pages(&mut rng, lens[0], lens[1]);
-    let count = old.len().max(new.len()) as u32;
+    let past = Past::ALL[rng.below(4)];
+    let end = |rng: &mut Rng, pages| pages + ["", "/", "."][rng.below(3)];
+    let (old, new) = (end(&mut rng, old), end(&mut rng, new));
+    let image = |pages: &str| Image::new(config, seed, pages).truncated(room.image);
+    let (old, new) = (image(&old), image(&new));
+    let count = old.page_count().max(new.page_count());
     let len = room.buffer as usize + rng.below(page_size as usize + 2);
     let unstable = [Unstable::Varying, Unstable::Held][rng.below(2)];
 
     let machines = || {
         let mut machines = Machines::new(config, seed, unstable);
         machines.each(|machine| {
-            let image = |pages: &str| Image::new(config, seed, pages).truncated(room.image);
-            machine.load(slots.primary(), 0, &image(&old));
-            machine.load(slots.upgrade(), 0, &image(&new));
-            save_last_page(machine, room, count);
+            machine.load(slots.primary(), 0, &old);
+            machine.load(slots.upgrade(), 0, &new);
+            past.put_after_both(machine, room.trailer, &old, &new);
+            machine.limit_reads(room.trailer, old.size(), new.size());
+            copy_in_advance(machine, room, &old, &new);
         });
         machines
     };
     let write_table = |code: Code, devices: &mut [&mut dyn Flash]| {
-        code.write_table(devices, slots, count, &mut vec![0; len])
+        code.write_table(devices, slots, sizes(&old, &new), &mut vec![0; len])
             .into()
     };
     let mut complete = machines();
@@ -500,16 +502,10 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         (Unstable::Varying, 1),
         (Unstable::Held, most_losses(config)),
     ][rng.below(2)];
-    // The swap needs images that are equally long if erased flash cannot be read.
-    let can_read = |params: &Params| params.can_read_erased();
-    let is_fixed = !config.devices().iter().all(can_read);
     let image = |rng: &mut Rng| {
-        let count = if is_fixed {
-            most.min(2)
-        } else {
-            1 + rng.below(most)
-        };
+        let count = 1 + rng.below(most);
         let (pages, _) = random_pages(rng, count, 1);
+        let pages = pages + ["", "/", "."][rng.below(3)];
         Image::new(config, seed, &pages).truncated(room.image)
     };
     let mut machines = Machines::new(config, seed, unstable);
@@ -546,8 +542,8 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
         let is_stable = machines.is_stable();
         let accepted: Vec<_> = (images.iter())
             .filter(|_| rng.below(12) != 0 || !is_stable)
-            .map(Image::trust_anchor)
             .collect();
+        let (accepted, _) = anchors(&accepted);
         let has = |machines: &Machines| {
             let has = |image: &Image| {
                 let check = machines.rust.check_image(slots.primary(), 0, image);
@@ -582,9 +578,13 @@ fn upgrade_walk(config: &Config, seed: u64, totals: &mut UpgradeTotals) {
             let Some(image) = new else {
                 return;
             };
+            // Any of these may be what the primary slot has.
+            let old = &images[rng.below(images.len())];
+            let past = [Past::Bad, Past::Erased, Past::Garbage][rng.below(3)];
             machines.each(|machine| {
                 let result = machine.run(None, |machine| download(machine, room, &image));
                 assert_eq!(result, Ok(Ok(())), "{config}, seed {seed}");
+                past.put_after_download(machine, room.trailer, old, &image);
             });
             images.push(image);
             let old = images.len().saturating_sub(3);
@@ -630,24 +630,25 @@ fn both_do_the_same_if_erased_flash_cannot_be_read(index: usize) {
 /// lost at every point of the boot that prepares and installs, and then of the revert.
 fn both_write_the_same_copy_if_erased_flash_cannot_be_read(index: usize) {
     let work = (1..=2).flat_map(unreadable::limited).flat_map(|config| {
-        [("ab", "cd"), ("--", "ab"), ("__", "a-")].map(|it| (config.clone(), it))
+        [
+            ("ab", "cd"),
+            ("--", "ab"),
+            ("__", "a-"),
+            ("a", "bc"),
+            ("ab", "c"),
+        ]
+        .map(|it| (config.clone(), it))
     });
     for (config, (old, new)) in part(work, index) {
         let room = Room::new(&RustCode, &config);
         let (slots, pages) = (config.slots(), room.pages(&config));
-        let images =
-            [old, new].map(|it| Image::new(&config, 1, &it[..pages]).truncated(room.image));
+        let images = [old, new]
+            .map(|it| Image::new(&config, 1, &it[..pages.min(it.len())]).truncated(room.image));
         let accepted = images.each_ref().map(Image::trust_anchor);
         let run = |machines: &mut Machines, action: Action, limit| {
             machines.run(limit, |code, devices| {
                 let buffer = &mut vec![0; room.buffer as usize];
-                action.boot(
-                    &Padded::new(code, &config),
-                    devices,
-                    slots,
-                    &accepted,
-                    buffer,
-                )
+                action.boot(code, devices, slots, &accepted, buffer)
             })
         };
         for lost_boot in 0..2 {

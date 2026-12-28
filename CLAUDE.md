@@ -47,9 +47,9 @@ only for tests. `PLAN.md` has the order of the work.
   change anything in it. After cloning, run `git submodule update --init`.
 
 A build has only one image format, so the tests take three commands. The
-first uses the front end for tests, and takes about 45 seconds. The second
-uses signed MCUboot images, and takes about 10. The third has no image
-format, and checks that nothing is started.
+first uses the front end for tests, and takes about 5 minutes. The second
+uses signed MCUboot images, and takes about 75 seconds. The third has no
+image format, and checks that nothing is started.
 
 ```
 cargo test

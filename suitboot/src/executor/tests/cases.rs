@@ -301,19 +301,26 @@ fn a_swap_needs_a_match_on_its_source() {
 fn a_swap_needs_every_page_to_match_the_table() {
     let mut commands = [Command::Swap; 7];
     commands[..6].copy_from_slice(&before_swap());
-    // The digest does not cover these. They are in the last page of the
-    // new image, and in each page of the old one. The last of those is
-    // where it was copied to first.
-    for at in [
-        UPGRADE_SLOT + 2 * PAGE - 1,
-        PRIMARY_SLOT,
-        UPGRADE_SLOT + 2 * PAGE,
-        UPGRADE_SLOT + 3 * PAGE - 1,
-    ] {
+    // The digest does not cover these. They are in the last page of the old
+    // image, where it was copied to first.
+    for at in [UPGRADE_SLOT + 2 * PAGE, UPGRADE_SLOT + 3 * PAGE - 1] {
         let mut setup = Setup::new();
         setup.flash.data[at] ^= 1;
         setup.refuses(&commands, Error::PageMismatch);
     }
+
+    // Nor these, but the swap replaces both pages. So it looks as if it got that
+    // far, and the last page of the new image should be in the primary slot.
+    for at in [UPGRADE_SLOT + 2 * PAGE - 1, PRIMARY_SLOT] {
+        let mut setup = Setup::new();
+        setup.flash.data[at] ^= 1;
+        setup.refuses(&commands, Error::NotAuthenticated);
+    }
+    // If it is there, the first page of the old image should be out of the way.
+    let mut setup = Setup::new();
+    setup.flash.data[PRIMARY_SLOT] ^= 1;
+    setup.flash.data[PRIMARY_SLOT + PAGE..][..PAGE].copy_from_slice(&image(100)[PAGE..]);
+    setup.refuses(&commands, Error::PageMismatch);
 
     // Nothing depends on the page that is replaced first.
     let mut setup = Setup::new();

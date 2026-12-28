@@ -2,11 +2,13 @@
 
 #include "suitboot/swap.h"
 
+#include "blank.h"
 #include "buffer.h"
 #include "operations.h"
 #include "pages.h"
 #include "swap.h"
 #include "table.h"
+#include "trailer.h"
 
 /*
  * Find what a page holds.  It may be unstable.  If it cannot be read, this
@@ -17,17 +19,46 @@
  * leave a row of pages that were interrupted but still read correctly.
  */
 static enum sb_error contents_unstable(const struct sb_flash *devices,
-				       const struct sb_pages *pages,
 				       const struct sb_page *page,
 				       const struct sb_buffer *buffer,
 				       struct sb_contents *contents,
 				       bool *readable)
 {
-	enum sb_error error = sb_pages_contents(
-		pages, devices, page, SB_READING_UNSTABLE,
-		sb_buffer_data(buffer), sb_buffer_len(buffer), contents);
+	enum sb_error error = sb_page_contents(
+		page, devices, SB_READING_UNSTABLE, sb_buffer_data(buffer),
+		sb_buffer_len(buffer), contents);
 	*readable = error == SB_OK;
 	return error == SB_ERROR_ECC ? SB_OK : error;
+}
+
+/*
+ * Read what goes in a piece of a copy, which is `done` bytes into the page, and
+ * add it to the hash.  What comes after the end of the image is padding.
+ */
+static enum sb_error read_piece(const struct sb_flash *from,
+				const struct sb_page *source, uint32_t done,
+				uint8_t *piece, size_t len, uint8_t padding,
+				struct sb_hasher *hasher)
+{
+	uint32_t size = sb_page_len(source);
+	size_t used = 0;
+	if (done < size) {
+		used = sb_piece_size(len, size - done);
+		enum sb_error error = sb_flash_read_unstable(
+			from, sb_page_offset(source) + done, piece, used);
+		if (error != SB_OK) {
+			return error == SB_ERROR_ECC ? SB_ERROR_PAGE_MISMATCH :
+						       error;
+		}
+		error = sb_hasher_update(hasher, piece, used);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	while (used < len) {
+		piece[used++] = padding;
+	}
+	return SB_OK;
 }
 
 /* Copy the data of a page to its destination, which was just erased. */
@@ -38,34 +69,24 @@ static enum sb_error copy_data(struct sb_flash *devices,
 			       const struct sb_buffer *buffer,
 			       struct sb_hasher *hasher)
 {
-	const struct sb_flash *from = &devices[sb_page_device(source)];
 	struct sb_flash *to = &devices[sb_page_device(dest)];
-	uint32_t write_size = sb_flash_write_size(to);
-	uint8_t *buf = sb_buffer_data(buffer);
+	uint8_t erased;
+	uint32_t end = sb_flash_erased_value(to, &erased) ?
+			       sb_round_up(sb_page_len(source),
+					   sb_flash_write_size(to)) :
+			       sb_pages_page_size(pages);
+	uint8_t *piece = sb_buffer_data(buffer);
 	uint32_t done = 0;
-	while (done < sb_page_len(source)) {
-		size_t len = sb_piece_size(sb_buffer_len(buffer),
-					   sb_page_len(source) - done);
-		enum sb_error error = sb_flash_read_unstable(
-			from, sb_page_offset(source) + done, buf, len);
-		if (error != SB_OK) {
-			return error == SB_ERROR_ECC ? SB_ERROR_PAGE_MISMATCH :
-						       error;
-		}
-		error = sb_hasher_update(hasher, buf, len);
+	while (done < end) {
+		size_t len = sb_piece_size(sb_buffer_len(buffer), end - done);
+		enum sb_error error = read_piece(
+			&devices[sb_page_device(source)], source, done, piece,
+			len, sb_blank_value(to), hasher);
 		if (error != SB_OK) {
 			return error;
 		}
-		/*
-		 * Only the last piece can end within a write unit.  The buffer
-		 * is a multiple of the write size, so there is room to pad it.
-		 */
-		size_t padded = len;
-		while (padded % write_size != 0) {
-			buf[padded++] = sb_pages_fill(pages);
-		}
-		error = sb_flash_write(to, sb_page_offset(dest) + done, buf,
-				       padded);
+		error = sb_flash_write(to, sb_page_offset(dest) + done, piece,
+				       len);
 		if (error != SB_OK) {
 			return error;
 		}
@@ -74,26 +95,31 @@ static enum sb_error copy_data(struct sb_flash *devices,
 	return SB_OK;
 }
 
-enum sb_error sb_swap_copy_contents(struct sb_flash *devices,
-				    const struct sb_pages *pages,
-				    const struct sb_page *source,
-				    const struct sb_page *dest,
-				    const struct sb_contents *contents,
-				    const struct sb_buffer *buffer)
+enum sb_error sb_swap_replace_page(struct sb_flash *devices,
+				   const struct sb_pages *pages,
+				   const struct sb_page *source,
+				   const struct sb_page *dest,
+				   const struct sb_contents *contents,
+				   const struct sb_buffer *buffer)
 {
-	if (sb_contents_is_blank_on(contents,
-				    &devices[sb_page_device(dest)])) {
+	struct sb_flash *flash = &devices[sb_page_device(dest)];
+	enum sb_error error = sb_flash_erase(flash, sb_page_offset(dest),
+					     sb_pages_page_size(pages));
+	if (error != SB_OK) {
+		return error;
+	}
+	if (sb_contents_is_blank_on(contents, flash)) {
 		return SB_OK;
 	}
 	struct sb_hasher hasher;
 	uint8_t hash[SB_PAGE_HASH_SIZE];
-	enum sb_error error = sb_hasher_init(&hasher);
+	error = sb_hasher_init(&hasher);
 	if (error != SB_OK) {
 		return error;
 	}
 	error = copy_data(devices, pages, source, dest, buffer, &hasher);
 	if (error == SB_OK) {
-		error = sb_pages_finish(pages, &hasher, source, hash);
+		error = sb_hasher_finish(&hasher, hash);
 	}
 	if (error == SB_OK &&
 	    !sb_page_hash_equals(hash, sb_contents_hash(contents))) {
@@ -104,14 +130,13 @@ enum sb_error sb_swap_copy_contents(struct sb_flash *devices,
 }
 
 enum sb_error sb_swap_hash_unstable(const struct sb_flash *devices,
-				    const struct sb_pages *pages,
 				    const struct sb_page *page,
 				    const struct sb_buffer *buffer,
 				    uint8_t hash[SB_PAGE_HASH_SIZE],
 				    bool *readable)
 {
 	struct sb_contents contents;
-	enum sb_error error = contents_unstable(devices, pages, page, buffer,
+	enum sb_error error = contents_unstable(devices, page, buffer,
 						&contents, readable);
 	if (error == SB_OK && *readable) {
 		const uint8_t *found = sb_contents_hash(&contents);
@@ -122,18 +147,12 @@ enum sb_error sb_swap_hash_unstable(const struct sb_flash *devices,
 	return error;
 }
 
-/* Whether a page that was read has this hash. */
-static bool holds(const struct sb_contents *contents, bool readable,
-		  const uint8_t *hash)
-{
-	return readable &&
-	       sb_page_hash_equals(sb_contents_hash(contents), hash);
-}
-
-/* Copy a page, if the source is good. */
+/* Copy a page, if the source has what it should. */
 static enum sb_error copy(struct sb_flash *devices,
 			  const struct sb_pages *pages,
-			  const struct sb_operation *operation,
+			  const struct sb_page *source,
+			  const struct sb_page *dest,
+			  const uint8_t expected[SB_PAGE_HASH_SIZE],
 			  const struct sb_buffer *buffer)
 {
 	/*
@@ -142,60 +161,113 @@ static enum sb_error copy(struct sb_flash *devices,
 	 */
 	struct sb_contents contents;
 	bool readable;
-	enum sb_error error = contents_unstable(devices, pages,
-						sb_operation_source(operation),
-						buffer, &contents, &readable);
+	enum sb_error error = contents_unstable(devices, source, buffer,
+						&contents, &readable);
 	if (error != SB_OK) {
 		return error;
 	}
-	if (!holds(&contents, readable, sb_operation_contents(operation))) {
+	if (!readable ||
+	    !sb_page_hash_equals(sb_contents_hash(&contents), expected)) {
 		return SB_ERROR_PAGE_MISMATCH;
 	}
-
-	const struct sb_page *dest = sb_operation_dest(operation);
-	error = sb_flash_erase(&devices[sb_page_device(dest)],
-			       sb_page_offset(dest),
-			       sb_pages_page_size(pages));
-	if (error != SB_OK) {
-		return error;
-	}
-	return sb_swap_copy_contents(devices, pages,
-				     sb_operation_source(operation), dest,
-				     &contents, buffer);
+	return sb_swap_replace_page(devices, pages, source, dest, &contents,
+				    buffer);
 }
 
 /*
- * Find the last copy that looks complete, before the first that does not.  It
- * may be only partly complete, unless the one after it had started.
+ * Copy the end of a longer old image to the primary slot again, all of it.
+ *
+ * The new image may have written there.  A page that looks right may not be
+ * stable, and nothing would show that, so this does not look.  It is not
+ * evidence of how far a swap got either.
  */
-static enum sb_error find_copies(struct sb_swap *swap,
-				 const struct sb_flash *devices,
-				 const struct sb_buffer *buffer)
+static enum sb_error repair(struct sb_flash *devices,
+			    const struct sb_table *table,
+			    const struct sb_buffer *buffer)
 {
-	const struct sb_pages *pages = sb_table_pages(swap->table);
-	struct sb_operation *next = &swap->next;
-	swap->redo = false;
-	enum sb_error error = sb_operations_next(&swap->operations, devices,
-						 next, &swap->has_next);
-	while (error == SB_OK && swap->has_next) {
-		struct sb_contents found;
-		bool readable;
-		error = contents_unstable(devices, pages,
-					  sb_operation_dest(next), buffer,
-					  &found, &readable);
+	const struct sb_pages *pages = sb_table_pages(table);
+	struct sb_copies copies;
+	sb_copies_init_to_repair(&copies, pages, sb_table_sizes(table));
+	for (uint32_t i = sb_copies_first(&copies); i < sb_copies_end(&copies);
+	     i++) {
+		struct sb_page source;
+		struct sb_page dest;
+		sb_copies_places(&copies, pages, i, &source, &dest);
+		uint8_t contents[SB_PAGE_HASH_SIZE];
+		enum sb_error error =
+			sb_table_hash(table, devices, sb_copies_image(&copies),
+				      i, contents);
+		if (error == SB_OK) {
+			error = copy(devices, pages, &source, &dest, contents,
+				     buffer);
+		}
 		if (error != SB_OK) {
 			return error;
 		}
-		if (!holds(&found, readable, sb_operation_contents(next))) {
-			bool started = !holds(&found, readable,
-					      sb_operation_before(next));
-			swap->redo = swap->redo && !started;
-			return SB_OK;
+	}
+	return SB_OK;
+}
+
+/*
+ * Find whether a copy had started, as its destination no longer has its old
+ * contents.  What cannot be read does not either.
+ */
+static enum sb_error has_begun(const struct sb_flash *devices,
+			       const struct sb_operation *operation,
+			       const struct sb_buffer *buffer, bool *begun)
+{
+	uint8_t found[SB_PAGE_HASH_SIZE];
+	bool readable;
+	enum sb_error error =
+		sb_swap_hash_unstable(devices, sb_operation_replaced(operation),
+				      buffer, found, &readable);
+	if (error != SB_OK) {
+		return error;
+	}
+	*begun = !readable ||
+		 !sb_page_hash_equals(found, sb_operation_before(operation));
+	return SB_OK;
+}
+
+/* Find the last copy that had started, if there is one. */
+static enum sb_error find_last_begun(struct sb_swap *swap,
+				     const struct sb_flash *devices,
+				     struct sb_operations *operations,
+				     const struct sb_buffer *buffer)
+{
+	struct sb_operation next = swap->first;
+	bool has_next = swap->has_first;
+	while (has_next) {
+		bool begun;
+		enum sb_error error = has_begun(devices, &next, buffer, &begun);
+		if (error != SB_OK) {
+			return error;
 		}
-		swap->redo = true;
-		swap->last = *next;
-		error = sb_operations_next(&swap->operations, devices, next,
-					   &swap->has_next);
+		if (begun) {
+			swap->first = next;
+			swap->rest = *operations;
+		}
+		error = sb_operations_next(operations, devices, &next,
+					   &has_next);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	return SB_OK;
+}
+
+enum sb_error sb_swap_init_whole(struct sb_swap *swap,
+				 const struct sb_flash *devices,
+				 const struct sb_table *table,
+				 enum sb_direction direction)
+{
+	swap->table = table;
+	swap->direction = direction;
+	sb_operations_init(&swap->rest, table, direction);
+	enum sb_error error = sb_operations_next(
+		&swap->rest, devices, &swap->first, &swap->has_first);
+	if (error != SB_OK) {
+		sb_swap_deinit(swap);
 	}
 	return error;
 }
@@ -206,19 +278,23 @@ enum sb_error sb_swap_find(struct sb_swap *swap,
 			   enum sb_direction direction,
 			   const struct sb_buffer *buffer)
 {
-	swap->table = table;
-	swap->direction = direction;
-	sb_operations_init(&swap->operations, table, direction);
-	enum sb_error error = find_copies(swap, devices, buffer);
+	enum sb_error error =
+		sb_swap_init_whole(swap, devices, table, direction);
 	if (error != SB_OK) {
-		sb_operations_deinit(&swap->operations);
+		return error;
+	}
+	struct sb_operations operations = swap->rest;
+	error = find_last_begun(swap, devices, &operations, buffer);
+	sb_operations_deinit(&operations);
+	if (error != SB_OK) {
+		sb_swap_deinit(swap);
 	}
 	return error;
 }
 
 void sb_swap_deinit(struct sb_swap *swap)
 {
-	sb_operations_deinit(&swap->operations);
+	sb_operations_deinit(&swap->rest);
 	swap->table = NULL;
 }
 
@@ -228,41 +304,27 @@ enum sb_error sb_swap_has_started(const struct sb_flash *devices,
 {
 	struct sb_operations operations;
 	sb_operations_init(&operations, table, SB_DIRECTION_INSTALL);
-	struct sb_operation first;
-	bool has_first;
+	struct sb_operation next;
+	bool has_next;
+	*started = false;
 	enum sb_error error =
-		sb_operations_next(&operations, devices, &first, &has_first);
+		sb_operations_next(&operations, devices, &next, &has_next);
+	while (error == SB_OK && has_next && !*started) {
+		error = has_begun(devices, &next, buffer, started);
+		if (error == SB_OK && !*started) {
+			error = sb_operations_next(&operations, devices, &next,
+						   &has_next);
+		}
+	}
 	sb_operations_deinit(&operations);
-	if (error != SB_OK) {
-		return error;
-	}
-	if (!has_first) {
-		/* Nothing is to change, so it makes no difference. */
-		*started = false;
-		return SB_OK;
-	}
-	struct sb_contents found;
-	bool readable;
-	error = contents_unstable(devices, sb_table_pages(table),
-				  sb_operation_dest(&first), buffer, &found,
-				  &readable);
-	if (error != SB_OK) {
-		return error;
-	}
-	*started = !holds(&found, readable, sb_operation_before(&first));
-	return SB_OK;
+	return error;
 }
 
 struct sb_progress sb_swap_progress(const struct sb_swap *swap)
 {
-	const struct sb_operation *first = NULL;
-	if (swap->redo) {
-		first = &swap->last;
-	} else if (swap->has_next) {
-		first = &swap->next;
-	}
 	struct sb_progress progress;
-	sb_progress_init(&progress, swap->table, swap->direction, first);
+	sb_progress_init(&progress, swap->table, swap->direction,
+			 swap->has_first ? &swap->first : NULL);
 	return progress;
 }
 
@@ -282,20 +344,26 @@ const struct sb_table *sb_swap_table(const struct sb_swap *swap)
 enum sb_error sb_swap_run(struct sb_swap *swap, struct sb_flash *devices,
 			  const struct sb_buffer *buffer)
 {
-	const struct sb_pages *pages = sb_table_pages(swap->table);
-	enum sb_error error = SB_OK;
-	if (swap->redo) {
-		error = copy(devices, pages, &swap->last, buffer);
-	}
-	while (error == SB_OK && swap->has_next) {
-		error = copy(devices, pages, &swap->next, buffer);
+	const struct sb_table *table = swap->table;
+	struct sb_operation next = swap->first;
+	bool has_next = swap->has_first;
+	while (has_next) {
+		enum sb_error error =
+			copy(devices, sb_table_pages(table),
+			     sb_operation_source(&next),
+			     sb_operation_dest(&next),
+			     sb_operation_contents(&next), buffer);
 		if (error == SB_OK) {
-			error = sb_operations_next(&swap->operations, devices,
-						   &swap->next,
-						   &swap->has_next);
+			error = sb_operations_next(&swap->rest, devices, &next,
+						   &has_next);
+		}
+		if (error != SB_OK) {
+			return error;
 		}
 	}
-	return error;
+	return swap->direction == SB_DIRECTION_REVERT ?
+		       repair(devices, table, buffer) :
+		       SB_OK;
 }
 
 enum sb_error sb_swap(struct sb_flash *devices, const struct sb_table *table,

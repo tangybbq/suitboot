@@ -12,6 +12,9 @@ use crate::trust::TrustAnchor;
 /// The page contents that [`random_pages`] can choose from.
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+/// How much of the last page an image has if it ends with a `.`.
+pub const FEW: usize = 3;
+
 /// The contents of an image.
 ///
 /// The pages are described as they are in `model/`, by a string with a
@@ -21,6 +24,9 @@ const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// one value throughout if the devices need no erase. If the slots have
 /// different erased values, that is blank in the primary slot, and a `_` is
 /// blank in the upgrade slot. Otherwise the two are the same.
+///
+/// The image can end within its last page, and within a write unit. After that page, a
+/// `/` leaves it just over half of the page, and a `.` leaves it [`FEW`] bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     data: Vec<u8>,
@@ -29,15 +35,19 @@ pub struct Image {
 }
 
 impl Image {
-    /// An image of whole pages. The letters stand for different contents
-    /// with each `seed`.
+    /// An image. The letters stand for different contents with each `seed`.
     ///
     /// # Panics
     ///
-    /// If `pages` has anything but letters, `-` and `_`.
+    /// If `pages` has anything but letters, `-` and `_`, and what can come after them.
     pub fn new(config: &Config, seed: u64, pages: &str) -> Self {
         let page_size = config.page_size() as usize;
         let blank = config.blank_value();
+        let (pages, cut) = match pages.as_bytes().last() {
+            Some(b'/') => (&pages[..pages.len() - 1], page_size - page_size / 2 - FEW),
+            Some(b'.') => (&pages[..pages.len() - 1], page_size - FEW),
+            _ => (pages, 0),
+        };
         let mut data = Vec::with_capacity(pages.len() * page_size);
         for page in pages.bytes() {
             let uniform = match page {
@@ -54,6 +64,7 @@ impl Image {
             let mut rng = Rng::new(Rng::new(seed).next_u64() ^ u64::from(page));
             data.extend((0..page_size).map(|_| (rng.next_u64() >> 56) as u8));
         }
+        data.truncate(data.len() - cut);
         Image {
             data,
             page_size,
@@ -101,6 +112,24 @@ impl Image {
             size: self.data.len() as u32,
             start: self.start(),
         }
+    }
+
+    /// An image with this data, which was made in some other way.
+    pub fn from_data(config: &Config, data: Vec<u8>) -> Self {
+        Image {
+            data,
+            ..Image::new(config, 0, "")
+        }
+    }
+
+    /// The size of the image in bytes.
+    pub fn size(&self) -> u32 {
+        self.data.len() as u32
+    }
+
+    /// How many pages it takes.
+    pub fn page_count(&self) -> u32 {
+        self.data.len().div_ceil(self.page_size) as u32
     }
 
     /// The first `count` pages of flash that holds the image. What the image

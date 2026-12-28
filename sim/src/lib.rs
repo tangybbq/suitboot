@@ -14,6 +14,7 @@ mod ffi;
 mod image;
 mod implementation;
 mod machine;
+mod past;
 mod record;
 mod rng;
 mod search;
@@ -25,9 +26,10 @@ pub use ffi::{
     CCode, CryptoFailure, crypto_has_failed, internals, page_hash_in_c, page_hashes_equal_in_c,
     through_c, with_crypto_failure,
 };
-pub use image::{Image, random_pages};
+pub use image::{FEW, Image, random_pages};
 pub use implementation::{Implementation, RustCode, Trailer, Trailers};
 pub use machine::Machine;
+pub use past::Past;
 pub use record::{Call, Calls, Fault, record};
 pub use rng::Rng;
 pub use search::{Failure, Scenario, Search, Stats, Step, WithinPage};

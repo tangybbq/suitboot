@@ -105,10 +105,6 @@ This records what has been decided and what has not. Paths starting with
   last page. Each mark has two units. Cleaning up first writes a "closed"
   mark to `U[0]`, which costs one more erase for each upgrade, as the next
   image has to be written over it. See [swap.md](swap.md).
-- **The application has to erase the end of the last page** if an image has
-  as many pages as fit and that page is limited. A request fails if it is
-  not blank. This rule goes away once the code stops reading past the end
-  of an image. See [swap.md](swap.md#what-the-code-does-now).
 - **A new image gets one test boot**, and is reverted at the next boot if
   it was not confirmed.
 - **The boot state is the hash table and a few marks**, as in
@@ -120,16 +116,14 @@ This records what has been decided and what has not. Paths starting with
   of its last page. What is there may be unreadable, and must not stop an
   upgrade. The table has the size of both images. The copies that overwrite
   nothing are made before the swap starts, and recovery only looks at pages
-  that both images have. This is not in the code yet. See
-  [swap.md](swap.md#sequence).
+  that both images have. See [swap.md](swap.md#sequence).
 - **A revert repairs the end of a longer old image.** The swap leaves those
   pages in the primary slot, past the end of the new image, which may have
   written over them in its test boot. The bootloader copies all of them
   again from the upgrade slot, after the pages that the swap moves, and on
   every boot that goes on with the revert. It does not look at what is
   there, as a page that looks right can be unstable. An install has no need
-  of this, and nothing is repaired once the new image is confirmed. This is
-  not in the code yet. See
+  of this, and nothing is repaired once the new image is confirmed. See
   [swap.md](swap.md#repairing-the-end-of-a-longer-old-image).
 - **A device says whether erased flash can be read, and has a check for
   it.** On at least one device, reading erased flash is an error, and there

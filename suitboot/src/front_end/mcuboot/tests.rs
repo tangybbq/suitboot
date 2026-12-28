@@ -48,10 +48,7 @@ impl System {
     }
 
     fn open(&mut self, anchors: &[Anchor]) -> Result<Opened, Error> {
-        let pages = {
-            let devices: &[&mut dyn Flash] = &[&mut self.rom];
-            Pages::from_layout(devices, &self.layout).unwrap()
-        };
+        let pages = Pages::from_layout(&self.layout).unwrap();
         let image = ImageView::primary(&pages, Reading::Stable);
         assert_eq!(image.size() as usize, self.rom.limit);
         let mut data = vec![0; Buffer::minimum_size(&self.layout) as usize];
@@ -80,7 +77,7 @@ impl Opened {
         let mut buffer = Buffer::new(&system.layout, &mut data).unwrap();
         let mut commands = self.front_end.commands(sequence);
         let devices: &[&mut dyn Flash] = &[&mut system.rom];
-        let pages = Pages::from_layout(devices, &system.layout).unwrap();
+        let pages = Pages::from_layout(&system.layout).unwrap();
         let image = ImageView::primary(&pages, Reading::Stable);
         std::iter::from_fn(|| {
             self.front_end

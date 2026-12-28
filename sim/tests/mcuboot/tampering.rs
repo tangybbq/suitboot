@@ -116,6 +116,61 @@ fn no_changed_byte_is_installed() {
     }
 }
 
+/// A TLV that is ignored is still part of the image. If it cannot be read, the image is
+/// accepted but cannot be copied. That is found before anything is written, whether or not
+/// there is an old image to keep.
+#[test]
+fn an_ignored_tlv_that_cannot_be_read_changes_nothing() {
+    let key = Key::new(1);
+    let content = Content::new(1, START as u16, 45);
+    let covered = content.build();
+    let mut tlvs = signature_tlvs(&sha256(&covered), &key);
+    tlvs.extend(tlv(CUSTOM, &[0x5a; 70]));
+    let image = content.with_tlvs(&tlvs);
+    let old = Content::new(9, 64, 30).signed(&key);
+    for config in [sectored().with_ecc(), two_devices()] {
+        let system = System::new(&RustCode, config, vec![key.anchor()]);
+        let slots = system.config.slots();
+        let unit = system.config.devices()[slots.upgrade().device()].write_size();
+        for has_old in [false, true] {
+            for is_damaged in [false, true] {
+                let (mut machine, start) = system.boot_both(true, || {
+                    let mut machine = Machine::new(&system.config, 1, Unstable::Varying);
+                    system.load(&mut machine, &old);
+                    if !has_old {
+                        machine.corrupt(slots.primary(), 70, 1);
+                    }
+                    system.upgrade(&mut machine, &image).unwrap();
+                    if is_damaged {
+                        // The last whole unit only has data of that TLV.
+                        let end = image.len() as u32;
+                        machine.damage(slots.upgrade(), end - end % unit - unit);
+                    }
+                    machine
+                });
+                let what = format!("{has_old}, {is_damaged}: {}", system.config);
+                if !is_damaged {
+                    assert_eq!(start, Ok(START), "{what}");
+                    assert!(system.has(&machine, &image), "{what}");
+                    continue;
+                }
+                if has_old {
+                    assert_eq!(start, Ok(64), "{what}");
+                    assert!(system.has(&machine, &old), "{what}");
+                    system.clean_up(&mut machine).unwrap();
+                } else {
+                    assert_eq!(start, Err(Error::NotAuthenticated), "{what}");
+                    let mut changed = old.clone();
+                    changed[70] ^= 1;
+                    assert!(system.has(&machine, &changed), "{what}");
+                    // Nothing can run, so the request stays as well.
+                    assert_eq!(machine.board().points(), 0, "{what}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_truncated_image_is_not_accepted() {
     let signed = Signed::new();

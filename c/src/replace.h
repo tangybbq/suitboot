@@ -26,21 +26,21 @@
 
 /*
  * Check that every page of the new image can be copied, before anything is
- * written.  The last page can go on after what was authenticated.  This fails
- * with SB_ERROR_PAGE_MISMATCH if one cannot be read.
+ * written.  The image has `size` bytes, and authenticating it may not have read
+ * them all.  This fails with SB_ERROR_PAGE_MISMATCH if one cannot be read.
  */
 enum sb_error sb_replace_check(const struct sb_flash *devices,
-			       const struct sb_pages *pages, uint32_t count,
+			       const struct sb_pages *pages, uint32_t size,
 			       const struct sb_buffer *buffer);
 
 /*
- * Copy every page, whatever the primary slot has.  The new image has `count`
- * pages.  This fails with SB_ERROR_PAGE_MISMATCH if they do not then read the
- * same.  "Finished" has to be next.
+ * Copy every page, up to the end of the image, whatever the primary slot has.
+ * The new image has `size` bytes.  This fails with SB_ERROR_PAGE_MISMATCH if
+ * they do not then read the same.  "Finished" has to be next.
  */
 enum sb_error sb_replace_run(struct sb_flash *devices,
 			     const struct sb_pages *pages,
-			     const struct sb_upgrade *upgrade, uint32_t count,
+			     const struct sb_upgrade *upgrade, uint32_t size,
 			     const struct sb_buffer *buffer);
 
 #endif

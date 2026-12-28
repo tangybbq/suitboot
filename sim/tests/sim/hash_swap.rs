@@ -8,10 +8,14 @@
 
 use std::cell::{Cell, RefCell};
 
-use sim::{Config, Image, Implementation, Machine, Rng, Scenario, Search, Stats, random_pages};
+use sim::{
+    Config, Image, Implementation, Machine, Past, Rng, Scenario, Search, Stats, random_pages,
+};
 use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
+use suitboot::layout::Slot;
 use suitboot::swap::Direction;
+use suitboot::table::Sizes;
 
 use crate::swap::{image_pairs, tiny};
 use crate::{part, seeds};
@@ -31,12 +35,15 @@ on_both! {
     a_bad_source_does_no_damage,
     a_wrong_read_is_not_copied,
     only_some_blank_pages_are_not_written,
+    the_rest_of_the_last_page_is_blank,
 }
 
 on_both_in_parts! {
     two_pages_survive_any_single_loss,
     two_pages_survive_further_losses,
     one_page_survives_further_losses,
+    images_of_different_sizes_survive_a_single_loss,
+    images_of_different_sizes_survive_further_losses,
     every_configuration_survives_a_single_loss,
     every_configuration_survives_further_losses,
 }
@@ -72,58 +79,87 @@ impl Room {
     }
 }
 
-/// Copy the last page of the old image to the end of the upgrade slot, for
-/// images of `count` pages. This is part of preparing a swap, which relies on it.
-pub fn save_last_page(machine: &mut Machine, room: Room, count: u32) {
+/// The sizes of two images.
+pub fn sizes(old: &Image, new: &Image) -> Sizes {
+    Sizes::new(old.size(), new.size())
+}
+
+/// Make the copies that overwrite neither image. This is part of preparing a swap,
+/// which relies on it.
+pub fn copy_in_advance(machine: &mut Machine, room: Room, old: &Image, new: &Image) {
     let slots = *machine.config().slots();
     let page_size = machine.config().page_size();
-    let len = page_size.min(room.trailer - count * page_size);
-    let start = (count - 1) * page_size;
-    let page = machine.inspect(slots.primary(), start, len).unwrap();
-    machine.load_bytes(slots.upgrade(), count * page_size, &page);
+    let trailer = room.trailer;
+    let mut copy = |slot: Slot, page: u32, image: &Image, from: u32| {
+        let start = page * page_size;
+        let rest = &image.data()[(from * page_size) as usize..];
+        let mut data = rest[..rest.len().min(page_size as usize)].to_vec();
+        let params = machine.config().devices()[slot.device()].clone();
+        let end = if slot == slots.primary() {
+            start + page_size
+        } else {
+            trailer.min(start + page_size)
+        };
+        let blank = params.erased_value().unwrap_or(0);
+        data.resize(
+            data.len().next_multiple_of(params.write_size() as usize),
+            blank,
+        );
+        let rest = start + data.len() as u32..end;
+        if params.erased_value().is_some() {
+            machine.load_erased(slot, rest);
+        } else {
+            machine.load_bytes(slot, rest.start, &vec![blank; rest.len()]);
+        }
+        machine.load_bytes(slot, start, &data);
+        machine.allow_either_image(slot, page);
+    };
+    let (old_pages, new_pages) = (old.page_count(), new.page_count());
+    for page in new_pages - 1..old_pages {
+        copy(slots.upgrade(), page + 1, old, page);
+    }
+    for page in old_pages..new_pages {
+        copy(slots.primary(), page, new, page);
+    }
 }
 
 /// What the flash held before the swap.
 #[derive(Default)]
 struct Before {
-    old: Vec<u8>,
-    new: Vec<u8>,
+    images: Option<[Image; 2]>,
     trailer: Vec<u8>,
 }
 
 impl Before {
-    /// `len` is how much of both images the swap moves.
-    fn new(machine: &Machine, room: Room, len: u32) -> Self {
-        let slots = *machine.config().slots();
+    fn new(machine: &Machine, room: Room, old: Image, new: Image) -> Self {
         Before {
-            old: machine.inspect(slots.primary(), 0, len).unwrap(),
-            new: machine.inspect(slots.upgrade(), 0, len).unwrap(),
+            images: Some([old, new]),
             trailer: Self::trailer(machine, room),
         }
     }
 
     fn trailer(machine: &Machine, room: Room) -> Vec<u8> {
         let slot = machine.config().slots().upgrade();
-        let len = slot.size() - room.trailer;
-        machine.inspect(slot, room.trailer, len).unwrap()
+        let unit = machine.config().devices()[slot.device()].write_size();
+        // Some of it is erased, which may not be readable.
+        (room.trailer..slot.size())
+            .step_by(unit as usize)
+            .flat_map(|at| machine.inspect(slot, at, unit).unwrap_or_default())
+            .collect()
     }
 
-    /// Check that everything is where it should be, including what is in the
-    /// pages of an image after its end, and that the trailer has not changed.
+    /// Check that everything is where it should be, and that the trailer has not
+    /// changed.
     fn check(&self, machine: &Machine, room: Room, direction: Direction) -> Result<(), String> {
-        let slots = *machine.config().slots();
-        let page_size = machine.config().page_size();
-        let (primary, upgrade, start) = match direction {
-            Direction::Install => (&self.new, &self.old, page_size),
-            Direction::Revert => (&self.old, &self.new, 0),
+        let slots = machine.config().slots();
+        let [old, new] = self.images.as_ref().unwrap();
+        // The old image goes one page further in the upgrade slot.
+        let (primary, upgrade, page) = match direction {
+            Direction::Install => (new, old, 1),
+            Direction::Revert => (old, new, 0),
         };
-        let len = primary.len() as u32;
-        if machine.inspect(slots.primary(), 0, len).as_ref() != Ok(primary) {
-            return Err("wrong contents in the primary slot".into());
-        }
-        if machine.inspect(slots.upgrade(), start, len).as_ref() != Ok(upgrade) {
-            return Err("wrong contents in the upgrade slot".into());
-        }
+        machine.check_image(slots.primary(), 0, primary)?;
+        machine.check_image(slots.upgrade(), page, upgrade)?;
         if Self::trailer(machine, room) != self.trailer {
             return Err("the trailer has changed".into());
         }
@@ -142,6 +178,8 @@ struct Case {
     image_seed: u64,
     /// The size of the buffer.
     buffer: usize,
+    /// What is past the end of both images.
+    past: Past,
 }
 
 impl Case {
@@ -153,29 +191,36 @@ impl Case {
             new: new.into(),
             image_seed: 1,
             buffer: config.page_size() as usize,
+            past: Past::Bad,
         }
     }
 
-    fn count(&self) -> u32 {
-        self.old.len().max(self.new.len()) as u32
+    /// The old image, and the new one.
+    fn images(&self, config: &Config, room: Room) -> [Image; 2] {
+        [&self.old, &self.new]
+            .map(|pages| Image::new(config, self.image_seed, pages).truncated(room.image))
     }
 
-    /// Prepare the flash. What the images do not cover is left as it was. For
-    /// a revert, this includes a whole install.
+    /// Prepare the flash. For a revert, this includes a whole install.
     fn setup(&self, machine: &mut Machine, room: Room) -> Before {
         let config = machine.config().clone();
         let slots = config.slots();
-        let image = |pages: &str| Image::new(&config, self.image_seed, pages).truncated(room.image);
-        machine.load(slots.primary(), 0, &image(&self.old));
-        machine.load(slots.upgrade(), 0, &image(&self.new));
-        save_last_page(machine, room, self.count());
+        let [old, new] = self.images(&config, room);
+        machine.load(slots.primary(), 0, &old);
+        machine.load(slots.upgrade(), 0, &new);
+        self.past.put_after_both(machine, room.trailer, &old, &new);
+        machine.limit_reads(room.trailer, old.size(), new.size());
+        copy_in_advance(machine, room, &old, &new);
 
         let mut buffer = vec![0; self.buffer];
         self.code
-            .write_table(&mut machine.devices(), slots, self.count(), &mut buffer)
+            .write_table(
+                &mut machine.devices(),
+                slots,
+                sizes(&old, &new),
+                &mut buffer,
+            )
             .unwrap();
-        let len = room.image.min(self.count() * config.page_size());
-        let before = Before::new(machine, room, len);
         if self.direction == Direction::Revert {
             self.code
                 .swap(
@@ -185,8 +230,10 @@ impl Case {
                     &mut buffer,
                 )
                 .unwrap();
+            self.past.put_after_new(machine, &old, &new);
+            machine.limit_reads_after_test();
         }
-        before
+        Before::new(machine, room, old, new)
     }
 
     fn swap(&self, machine: &mut Machine) -> Result<(), Error> {
@@ -266,9 +313,10 @@ fn exhaustive(
         if let Some(index) = index {
             pairs = part(pairs, index).collect();
         }
-        for (old, new) in pairs {
+        for (number, (old, new)) in pairs.into_iter().enumerate() {
             for direction in DIRECTIONS {
-                let case = Case::new(code, config, direction, &old, &new);
+                let mut case = Case::new(code, config, direction, &old, &new);
+                case.past = Past::ALL[number % 4];
                 case.run(config, room, &mut total, |scenario| {
                     search.exhaustive(scenario, 0..seeds(code, seed_count))
                 });
@@ -276,6 +324,64 @@ fn exhaustive(
         }
     }
     println!("{count} pages, {search:?}: {total:?}");
+}
+
+/// A copy of the last page of an image leaves the rest of that page blank, for the device
+/// that it is on. Memory that needs no erase is overwritten there.
+fn the_rest_of_the_last_page_is_blank(code: Code) {
+    let mut configs = configs(2);
+    configs.extend(
+        Config::all()
+            .into_iter()
+            .map(Config::with_unreadable_erased),
+    );
+    for config in configs {
+        let room = Room::new(code, &config);
+        let page_size = config.page_size();
+        let slots = config.slots();
+        for (old, new) in [("a.", "b/"), ("ab.", "cd."), ("ab/", "cd.")] {
+            if old.len() > room.pages(&config).min(2) + 1 {
+                continue;
+            }
+            for direction in DIRECTIONS {
+                let mut case = Case::new(code, &config, direction, old, new);
+                case.past = Past::Garbage;
+                let [old, new] = case.images(&config, room);
+                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+                case.setup(&mut machine, room);
+                case.swap(&mut machine).unwrap();
+                let copied = match direction {
+                    Direction::Install => vec![(slots.primary(), 0, new.size())],
+                    // Page 0 of the new image never moves.
+                    Direction::Revert if new.page_count() == 1 => {
+                        vec![(slots.primary(), 0, old.size())]
+                    }
+                    Direction::Revert => vec![
+                        (slots.primary(), 0, old.size()),
+                        (slots.upgrade(), 0, new.size()),
+                    ],
+                };
+                for (slot, start, size) in copied {
+                    let params = &config.devices()[slot.device()];
+                    let (unit, blank) = (params.write_size(), params.erased_value().unwrap_or(0));
+                    let mut at = start + size;
+                    let mut end = at.next_multiple_of(page_size);
+                    if slot == slots.upgrade() {
+                        end = end.min(room.trailer);
+                    }
+                    while at < end {
+                        let len = (at + 1).next_multiple_of(unit).min(end) - at;
+                        let is_blank = match machine.inspect(slot, at, len) {
+                            Ok(data) => data.iter().all(|&byte| byte == blank),
+                            Err(_) => machine.inspect_erased(slot, at, len),
+                        };
+                        assert!(is_blank, "{at:#x}, {case:?}: {config}");
+                        at += len;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn the_last_page_of_the_shared_configurations_is_limited(code: Code) {
@@ -320,6 +426,65 @@ fn two_pages_survive_further_losses(code: Code, index: usize) {
 
 fn three_pages_survive_any_single_loss(code: Code) {
     exhaustive(code, &tiny(), 3, Search::single_loss(0), 1, None);
+}
+
+/// Images that differ in size by whole pages, or by part of one, or that are equal but
+/// do not fill their last page. In some, one image is the start of the other.
+const DIFFERENT_SIZES: [(&str, &str); 18] = [
+    ("a", "b/"),
+    ("a/", "b"),
+    ("a.", "b."),
+    ("a", "bc"),
+    ("ab", "c"),
+    ("a/", "bc."),
+    ("ab.", "c/"),
+    ("ab/", "cd"),
+    ("ab", "cd."),
+    ("ab/", "cd/"),
+    ("abc", "d"),
+    ("abc/", "de"),
+    ("a", "bcd."),
+    ("ab/", "cde"),
+    ("ab-", "c"),
+    ("a", "b--"),
+    ("abc", "a"),
+    ("a/", "abc"),
+];
+
+fn different_sizes(code: Code, search: Search, index: usize) {
+    let mut configs = configs(2);
+    configs.extend(crate::unreadable::configs());
+    configs.extend(crate::unreadable::limited(2));
+    let mut total = Stats::default();
+    let work = configs
+        .iter()
+        .flat_map(|config| DIFFERENT_SIZES.map(|images| (config, images)))
+        .flat_map(|work| Past::ALL.map(|past| (work, past)));
+    for (((config, (old, new)), past), direction) in
+        part(work, index).flat_map(|work| DIRECTIONS.map(|direction| (work, direction)))
+    {
+        let room = Room::new(code, config);
+        let mut case = Case::new(code, config, direction, old, new);
+        case.past = past;
+        let fits = |pages: &str| Image::new(config, 1, pages).size() <= room.image;
+        if !fits(old) || !fits(new) {
+            continue;
+        }
+        case.run(config, room, &mut total, |scenario| {
+            search.exhaustive(scenario, 0..seeds(code, 2))
+        });
+    }
+    println!("{search:?}: {total:?}");
+    assert!(total.runs > 0);
+}
+
+/// Nothing past the end of either image can be relied on, or read.
+fn images_of_different_sizes_survive_a_single_loss(code: Code, index: usize) {
+    different_sizes(code, Search::single_loss(1), index);
+}
+
+fn images_of_different_sizes_survive_further_losses(code: Code, index: usize) {
+    different_sizes(code, Search::further_losses(2, 0), index);
 }
 
 /// The tiny pages are written in one piece, as no buffer is smaller. Here a
@@ -373,8 +538,11 @@ fn sample(code: Code, search: Search, index: usize) {
                 } else {
                     random_pages(&mut rng, other, most)
                 };
+                let end = |pages: String, rng: &mut Rng| pages + ["", "/", "."][rng.below(3)];
+                let (old, new) = (end(old, &mut rng), end(new, &mut rng));
                 let mut case = Case::new(code, config, direction, &old, &new);
                 case.image_seed = seed;
+                case.past = Past::ALL[rng.below(4)];
                 let (least, page) = (room.buffer as usize, config.page_size() as usize);
                 case.buffer = match rng.below(3) {
                     0 => least,
@@ -398,13 +566,13 @@ fn every_configuration_survives_further_losses(code: Code, index: usize) {
     sample(code, Search::further_losses(4, 2), index);
 }
 
-/// A whole page of the old image is copied over the last page of the new one,
-/// which starts with the same data and is blank after the limit. A revert does
-/// the opposite. Only what comes after the limit shows whether the copy has
-/// happened, or that it would change nothing.
+/// A page can start with all of a shorter one that it replaces, or that replaces it.
+/// Only the length then shows that they are different. The new image can also be the
+/// start of the old one, or the other way round.
 ///
-/// A swap that hashes no more than the image takes this copy to be done before
-/// it is. It then does not redo the one before it, which may be unstable.
+/// If such a copy were left out, or if it were taken to be done before it is, the end of
+/// the longer page would be lost. The copy before it may be unstable, and would not be
+/// done again.
 fn a_limited_page_can_start_like_a_whole_one(code: Code) {
     let mut total = Stats::default();
     for config in [Config::tiny_shared(2), Config::tiny_shared_pair(2)] {
@@ -418,9 +586,17 @@ fn a_limited_page_can_start_like_a_whole_one(code: Code) {
             ("ab", "bc"),
             ("a_", "_c"),
             ("a-", "-c"),
+            // The same page, with another length in each image.
+            ("ab", "ab/"),
+            ("ab.", "ab"),
+            ("a/", "ca"),
+            ("ca", "a/"),
+            ("b", "ab/"),
+            ("ab/", "b"),
         ] {
             for direction in DIRECTIONS {
-                let case = Case::new(code, &config, direction, old, new);
+                let mut case = Case::new(code, &config, direction, old, new);
+                case.past = Past::Expected;
                 case.run(&config, room, &mut total, |scenario| {
                     Search::single_loss(1).exhaustive(scenario, 0..5)
                 });
@@ -466,7 +642,8 @@ fn buffers_can_be_of_any_size_from_the_minimum(code: Code) {
                 let buffer = &mut vec![0; buffer];
                 let result = machine.run(None, |machine| {
                     let devices = &mut machine.devices();
-                    let result = code.write_table(devices, slots, 1, buffer);
+                    let sizes = Sizes::new(1, 1);
+                    let result = code.write_table(devices, slots, sizes, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));
                     let result = code.check_table(devices, slots, buffer);
                     assert_eq!(result, Err(Error::BufferTooSmall));
@@ -481,62 +658,64 @@ fn buffers_can_be_of_any_size_from_the_minimum(code: Code) {
 
 /// A page that does not match the table is not copied, and what it would have
 /// replaced is left alone.
+///
+/// This only has the pages that no copy replaces. If one that is to be replaced is
+/// damaged, that looks as if the swap had got further. `authentication` has those, as
+/// the bootloader compares every page with the table before it resumes a swap.
 fn a_bad_source_does_no_damage(code: Code) {
-    for config in Config::all() {
-        let room = Room::new(code, &config);
+    let mut configs = Config::all();
+    configs.extend(crate::unreadable::configs());
+    let work = configs.iter().flat_map(|config| {
+        [
+            ("ab", "cd"),
+            ("ab", "c"),
+            ("a", "bc"),
+            ("ab/", "cd."),
+            ("a", "b"),
+        ]
+        .map(|images| (config, images))
+    });
+    let mut count = 0;
+    for (config, (old, new)) in work {
+        let room = Room::new(code, config);
+        if old.len().max(new.len()) > room.pages(config) {
+            continue;
+        }
         let slots = config.slots();
         let page_size = config.page_size();
         for direction in DIRECTIONS {
-            let count = room.pages(&config).min(2) as u32;
-            let case = Case::new(
-                code,
-                &config,
-                direction,
-                &"ab"[..count as usize],
-                &"cd"[..count as usize],
-            );
-            // What each copy has as its source and its destination. The first
-            // one is left out.
+            let case = Case::new(code, config, direction, old, new);
+            let [old, new] = case.images(config, room).map(|image| image.page_count());
             let (primary, upgrade) = (slots.primary(), slots.upgrade());
+            // The source and the destination of each copy.
             let copies: Vec<_> = match direction {
-                Direction::Install => (0..count)
-                    .rev()
-                    .flat_map(|i| {
-                        [
-                            ((primary, i), (upgrade, i + 1)),
-                            ((upgrade, i), (primary, i)),
-                        ]
-                    })
-                    .skip(1)
-                    .collect(),
-                Direction::Revert => (0..count)
-                    .flat_map(|i| {
-                        [
-                            ((primary, i), (upgrade, i)),
-                            ((upgrade, i + 1), (primary, i)),
-                        ]
-                    })
-                    .skip(1)
+                Direction::Install => vec![((upgrade, 0), (primary, 0))],
+                Direction::Revert => (new - 1..old)
+                    .map(|i| ((upgrade, i + 1), (primary, i)))
+                    .chain((old < new).then_some(((primary, old), (upgrade, old))))
                     .collect(),
             };
             for ((slot, page), (dest_slot, dest_page)) in copies {
-                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+                let mut machine = Machine::new(config, 1, Unstable::Varying);
                 case.setup(&mut machine, room);
                 machine.corrupt(slot, page * page_size, 0x10);
-                // The page is compared up to where the trailer would start.
-                let len = room.image.min(page_size);
-                let dest = |machine: &Machine| {
-                    machine
-                        .inspect(dest_slot, dest_page * page_size, len)
-                        .unwrap()
+                let unit = config.devices()[dest_slot.device()].write_size();
+                let dest = |machine: &Machine| -> Vec<_> {
+                    let start = dest_page * page_size;
+                    (start..start + page_size)
+                        .step_by(unit as usize)
+                        .map(|at| machine.inspect(dest_slot, at, unit))
+                        .collect()
                 };
                 let before = dest(&machine);
                 let result = machine.run(None, |machine| case.swap(machine));
                 assert_eq!(result, Ok(Err(Error::PageMismatch)), "{case:?}, {config}");
                 assert_eq!(dest(&machine), before, "{case:?}, {config}");
+                count += 1;
             }
         }
     }
+    assert!(count > 100, "{count}");
 }
 
 /// Which read goes wrong, on any device, as the simulated flash never reads
@@ -677,6 +856,10 @@ impl Flash for Fickle<'_> {
 
 /// Whichever read goes wrong, a swap either fails or gives the right result.
 /// If it is one that is copied, only the hash of the copy can show it.
+///
+/// Before the first change, a wrong read can also make it look as if the swap had got
+/// further. `authentication` and `old_image` have that for the bootloader, which compares
+/// every page with the table as well.
 fn a_wrong_read_is_not_copied(code: Code) {
     for config in [
         Config::tiny_sectored(),
@@ -697,6 +880,7 @@ fn a_wrong_read_is_not_copied(code: Code) {
                     code.swap(devices, config.slots(), direction, buffer)
                 });
                 match result {
+                    Ok(()) if wrong.before_change().is_some_and(|reads| number < reads) => (),
                     Ok(()) => before.check(&machine, room, direction).unwrap(),
                     Err(Error::PageMismatch | Error::InvalidTable) => failures += 1,
                     Err(error) => panic!("{error:?} from read {number}"),

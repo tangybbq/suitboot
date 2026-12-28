@@ -21,9 +21,8 @@
 #include "suitboot/trailer.h"
 
 /*
- * One page of a slot, or the part of it that can hold an image.  This is a
- * plain value, which refers to nothing.  It may be copied, and needs no
- * deinit.
+ * One page of a slot, or as much of it as an image has there.  This is a plain
+ * value, which refers to nothing.  It may be copied, and needs no deinit.
  */
 struct sb_page {
 	size_t device;
@@ -37,11 +36,11 @@ size_t sb_page_device(const struct sb_page *page);
 /* Where the page starts in its device. */
 uint32_t sb_page_offset(const struct sb_page *page);
 
-/* How much of the page can hold an image. */
+/*
+ * How much of the page the image has.  What comes after that is unknown, and is
+ * never read.
+ */
 uint32_t sb_page_len(const struct sb_page *page);
-
-/* Make the page no longer than `other`. */
-void sb_page_limit_to(struct sb_page *page, const struct sb_page *other);
 
 /* What the caller knows about the flash that it reads. */
 enum sb_reading {
@@ -64,6 +63,12 @@ enum sb_image {
 	SB_IMAGE_NEW,
 };
 
+/* The other one. */
+enum sb_image sb_image_other(enum sb_image image);
+
+/* The size of one of them. */
+uint32_t sb_sizes_of(const struct sb_sizes *sizes, enum sb_image image);
+
 /* What a page was found to hold.  This is a plain value, like a page. */
 struct sb_contents {
 	uint8_t hash[SB_PAGE_HASH_SIZE];
@@ -72,7 +77,7 @@ struct sb_contents {
 	uint8_t value;
 };
 
-/* The hash of the page. */
+/* The hash of what the image has in the page. */
 const uint8_t *sb_contents_hash(const struct sb_contents *contents);
 
 /*
@@ -84,9 +89,24 @@ const uint8_t *sb_contents_hash(const struct sb_contents *contents);
 bool sb_contents_is_blank_on(const struct sb_contents *contents,
 			     const struct sb_flash *flash);
 
-/* Find the pages of a layout, given its trailers. */
-void sb_pages_init(struct sb_pages *pages, const struct sb_flash *devices,
-		   const struct sb_layout *layout,
+/*
+ * Find what a page holds, reading it in pieces of `len` bytes into `buf`.
+ * This can be any size but zero.  Nothing after what the image has there is
+ * read, not even in the same write unit.
+ */
+enum sb_error sb_page_contents(const struct sb_page *page,
+			       const struct sb_flash *devices,
+			       enum sb_reading reading, uint8_t *buf,
+			       size_t len, struct sb_contents *contents);
+
+/*
+ * Find the pages of a layout, given its trailers.
+ *
+ * How much of a page is used depends on the image that is in it, so each page
+ * is asked for with the size of that image.  This must be from 1 to
+ * sb_pages_largest_size(), and the page must be one that the image has.
+ */
+void sb_pages_init(struct sb_pages *pages, const struct sb_layout *layout,
 		   const struct sb_trailers *trailers);
 
 /*
@@ -94,18 +114,28 @@ void sb_pages_init(struct sb_pages *pages, const struct sb_flash *devices,
  * there is no room for an image.
  */
 enum sb_error sb_pages_init_from_layout(struct sb_pages *pages,
-					const struct sb_flash *devices,
 					const struct sb_layout *layout);
 void sb_pages_deinit(struct sb_pages *pages);
 
-/* How many pages the largest image has. */
-uint32_t sb_pages_largest_count(const struct sb_pages *pages);
+/* The size in bytes of the largest image. */
+uint32_t sb_pages_largest_size(const struct sb_pages *pages);
 
 /*
- * How many pages an image of `size` bytes takes.  Even an empty one counts as
- * one, and none has more than the largest.
+ * Whether there is room for an image of `size` bytes, which is not empty.
+ * Nothing may be worked out from a size before this.
  */
-uint32_t sb_pages_count_for(const struct sb_pages *pages, uint32_t size);
+bool sb_pages_has_room_for(const struct sb_pages *pages, uint32_t size);
+
+/* The same, for both images. */
+bool sb_pages_has_room_for_both(const struct sb_pages *pages,
+				const struct sb_sizes *sizes);
+
+/* How many pages an image of `size` bytes has. */
+uint32_t sb_pages_count(const struct sb_pages *pages, uint32_t size);
+
+/* How many pages the larger image has. */
+uint32_t sb_pages_larger_count(const struct sb_pages *pages,
+			       const struct sb_sizes *sizes);
 
 /* The size in bytes of a page. */
 uint32_t sb_pages_page_size(const struct sb_pages *pages);
@@ -116,53 +146,24 @@ const struct sb_slot *sb_pages_primary_slot(const struct sb_pages *pages);
 /* The slot that has the trailer. */
 const struct sb_slot *sb_pages_upgrade_slot(const struct sb_pages *pages);
 
-/* A page of the primary slot, which must be less than the largest count. */
-struct sb_page sb_pages_primary(const struct sb_pages *pages, uint32_t index);
+/*
+ * Find the part of the upgrade slot that can have the end of the old image, but
+ * can only be erased along with the trailer.  It is in the same page.  This is
+ * false if the trailer shares no page with an image.
+ */
+bool sb_pages_shared(const struct sb_pages *pages, struct sb_page *shared);
+
+/* Where the primary slot has a page of an image with this size. */
+struct sb_page sb_pages_primary(const struct sb_pages *pages, uint32_t index,
+				uint32_t size);
 
 /*
- * Where the upgrade slot has a page of an image that is there, which must be
- * less than the largest count.  The new image starts at the first page, and
- * the old one at the second.
+ * Where the upgrade slot has a page of an image with this size.  The new image
+ * starts at the first page, and the old one at the second.
  */
 struct sb_page sb_pages_upgrade(const struct sb_pages *pages,
-				enum sb_image image, uint32_t index);
-
-/*
- * What is left of the last page of a new image with `count` pages, after the
- * most that the page it is swapped with can use.  It is empty unless that is
- * limited.
- */
-struct sb_page sb_pages_rest_of_last(const struct sb_pages *pages,
-				     uint32_t count);
-
-/*
- * Whether a page of the upgrade slot also holds part of the trailer.  It can
- * then only be erased along with that.
- */
-bool sb_pages_is_shared(const struct sb_pages *pages,
-			const struct sb_page *page);
-
-/*
- * Find what a page holds, reading it in pieces of `len` bytes into `buf`.
- * This can be any size but zero.
- */
-enum sb_error sb_pages_contents(const struct sb_pages *pages,
-				const struct sb_flash *devices,
-				const struct sb_page *page,
-				enum sb_reading reading, uint8_t *buf,
-				size_t len, struct sb_contents *contents);
-
-/*
- * Finish the hash of a page, once all that can be used of it was added, as
- * sb_hasher_finish() does.
- */
-enum sb_error sb_pages_finish(const struct sb_pages *pages,
-			      struct sb_hasher *hasher,
-			      const struct sb_page *page,
-			      uint8_t hash[SB_PAGE_HASH_SIZE]);
-
-/* The value to pad a write with. */
-uint8_t sb_pages_fill(const struct sb_pages *pages);
+				enum sb_image image, uint32_t index,
+				uint32_t size);
 
 /* Whether every byte has this value. */
 bool sb_all_equal(const uint8_t *data, size_t len, uint8_t value);

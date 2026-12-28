@@ -27,8 +27,8 @@ This rests on a few rules:
    size of each image must fit the slots, so that no operation can read or
    write outside them, or write to the table and the marks. A mistake here
    could overwrite something else, and authenticating the image would not
-   catch it. The code has one number of pages for both images so far (see
-   [swap.md](swap.md#what-the-code-does-now)).
+   catch it. A swap is also only resumed if the image that it leads to has
+   the size that the table says.
 6. **Anti-rollback checks, if enabled, apply on every path**, including a
    revert. See [Downgrades](#downgrades).
 
@@ -36,7 +36,7 @@ This rests on a few rules:
 of an older image, or have been interrupted. Nothing in the bootloader
 depends on it, and an application must not either. A swap does not copy
 anything from past the end of the new image, so what someone puts there
-does not get into the primary slot. The code still copies it.
+does not get into the primary slot.
 
 These assume that the primary slot cannot be changed between the check and
 the code running. If it is in external flash and is executed in place,
@@ -94,7 +94,7 @@ Some pages are in both slots, and which one is checked matters:
   image is longer, its end is still in the primary slot, but the new image
   may have written over it. It is always copied again, so the copy is what
   will be started, and is what is checked. What is in the primary slot is
-  not looked at. This is not in the code yet. See
+  not looked at. See
   [swap.md](swap.md#repairing-the-end-of-a-longer-old-image).
 
   An install that is resumed has to check the copy of these pages too. If

@@ -239,7 +239,7 @@ What is in flash, and the application's part:
       and whether it still shows that the rule is needed.
 
 Images of different sizes, and flash that cannot be read. The design is in
-`docs/swap.md`, and both models have it. The code only has some of it yet:
+`docs/swap.md`, and both models have it:
 
 - [x] Work out the design, and change the models.
 - [x] **Decide** how a device shows that erased flash cannot be read: a
@@ -258,14 +258,14 @@ Images of different sizes, and flash that cannot be read. The design is in
       promises. One seed in some hundreds then fails on sectored flash, if
       the erase of the marks is interrupted and a reset comes before
       "closed" is written.
-- [ ] **Rust**: the sizes in the table, with a new version of its format,
+- [x] **Rust**: the sizes in the table, with a new version of its format,
       hashes and copies that end with the image, the copies in advance, the
       new recovery, the repair at the end of a revert, and replacing an
       image that cannot be started. A revert checks the copies that the
       repair uses, and not what they replace. Remove the check that the end
       of the new image's last page is blank.
-- [ ] **The same in C**, with the same calls to the flash.
-- [ ] **Tests** where everything past the end of each image is unreadable:
+- [x] **The same in C**, with the same calls to the flash.
+- [x] **Tests** where everything past the end of each image is unreadable:
   - a new image that is smaller, larger or the same, by whole pages and by
     part of one
   - install and confirm, install and revert, and replacing an old image

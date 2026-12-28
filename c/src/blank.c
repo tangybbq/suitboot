@@ -5,6 +5,12 @@
 #include "buffer.h"
 #include "pages.h"
 
+uint8_t sb_blank_value(const struct sb_flash *flash)
+{
+	uint8_t erased;
+	return sb_flash_erased_value(flash, &erased) ? erased : 0;
+}
+
 /* Make memory that needs no erase blank. */
 static enum sb_error overwrite(struct sb_flash *flash, uint32_t offset,
 			       uint32_t size, const struct sb_buffer *buffer)
@@ -40,12 +46,8 @@ enum sb_error sb_blank_wipe(struct sb_flash *flash, uint32_t offset,
 bool sb_blank_is_left_out(const struct sb_flash *flash, const uint8_t *data,
 			  size_t len)
 {
-	uint8_t blank;
-	if (!sb_flash_erased_value(flash, &blank)) {
-		blank = 0;
-	}
 	return sb_flash_can_read_erased(flash) &&
-	       sb_all_equal(data, len, blank);
+	       sb_all_equal(data, len, sb_blank_value(flash));
 }
 
 /* The same as sb_blank_is_blank(), for memory that needs no erase. */

@@ -6,6 +6,7 @@
 #include "buffer.h"
 #include "operations.h"
 #include "swap.h"
+#include "trailer.h"
 
 /*
  * The two images may be unstable, though they are as they were.  On paged
@@ -70,8 +71,9 @@ static enum sb_error look(struct sb_preparation *preparation,
 			  const struct sb_upgrade *upgrade,
 			  const struct sb_buffer *buffer)
 {
-	const struct sb_page *dest = &preparation->dest;
-	const struct sb_flash *flash = &devices[sb_page_device(dest)];
+	const struct sb_slot *slot = sb_pages_upgrade_slot(preparation->pages);
+	const struct sb_flash *flash = &devices[sb_slot_device(slot)];
+	const struct sb_shared_copy *copy = &preparation->shared;
 	uint32_t table = sb_table_place_offset(&preparation->place);
 	uint32_t end = sb_table_place_end(&preparation->place);
 	uint32_t space_end = sb_table_place_space_end(&preparation->place);
@@ -80,103 +82,152 @@ static enum sb_error look(struct sb_preparation *preparation,
 	if (error != SB_OK) {
 		return error;
 	}
-	bool begun;
-	error = sb_upgrade_has_begun(upgrade, devices, SB_MARK_STARTED, buffer,
-				     &begun);
-	if (error != SB_OK) {
-		return error;
-	}
-	if (begun) {
-		preparation->is_copied = true;
-		preparation->table_from = end;
-		return SB_OK;
-	}
 	bool found;
-	error = find_last_piece(flash, table, end, buffer,
-				&preparation->table_from, &found);
+	error = sb_upgrade_has_begun(upgrade, devices, SB_MARK_STARTED, buffer,
+				     &found);
+	if (error == SB_OK && found) {
+		preparation->table_from = end;
+	} else if (error == SB_OK) {
+		error = find_last_piece(flash, table, end, buffer,
+					&preparation->table_from, &found);
+	}
 	if (error != SB_OK) {
 		return error;
 	}
 	if (found) {
-		preparation->is_copied = true;
+		preparation->are_copied = true;
+		preparation->copy_from = copy->end;
 		return SB_OK;
 	}
-	if (!sb_pages_is_shared(preparation->pages, dest)) {
+	if (!preparation->has_shared) {
 		return SB_OK;
 	}
-	uint32_t start = sb_page_offset(dest);
-	return find_last_piece(flash, start, start + sb_page_len(dest), buffer,
-			       &preparation->copy_from, &found);
+	return find_last_piece(flash, sb_page_offset(&copy->dest), copy->end,
+			       buffer, &preparation->copy_from,
+			       &preparation->are_copied);
 }
 
 /*
- * Read what goes in the piece of a copy in shared space at `at`, into the start
- * of the buffer.  This gives its length.
+ * Read what goes in the piece of the shared copy at `at`, into the start of the
+ * buffer.  The last one is padded to a whole write unit.  This gives its
+ * length.
  */
-static enum sb_error read_piece(const struct sb_preparation *preparation,
+static enum sb_error read_piece(const struct sb_shared_copy *copy,
 				const struct sb_flash *devices, uint32_t at,
 				const struct sb_buffer *buffer, uint32_t *len)
 {
-	const struct sb_page *source = &preparation->source;
-	uint32_t done = at - sb_page_offset(&preparation->dest);
-	*len = (uint32_t)sb_piece_size(sb_buffer_piece_size(buffer),
-				       sb_page_len(&preparation->dest) - done);
-	return sb_reading_read(IMAGES, &devices[sb_page_device(source)],
-			       sb_page_offset(source) + done,
-			       sb_buffer_data(buffer), *len);
+	const struct sb_page *source = &copy->source;
+	uint8_t *piece = sb_buffer_data(buffer);
+	uint32_t done = at - sb_page_offset(&copy->dest);
+	size_t size = sb_piece_size(sb_buffer_piece_size(buffer),
+				    copy->end - at);
+	size_t used = sb_piece_size(size, sb_page_len(source) - done);
+	enum sb_error error = sb_reading_read(
+		IMAGES, &devices[sb_page_device(source)],
+		sb_page_offset(source) + done, piece, used);
+	if (error != SB_OK) {
+		return error;
+	}
+	while (used < size) {
+		piece[used++] =
+			sb_blank_value(&devices[sb_page_device(&copy->dest)]);
+	}
+	*len = (uint32_t)size;
+	return SB_OK;
 }
 
-/* Check that a copy that is complete has what it should. */
-static enum sb_error check_whole_copy(const struct sb_preparation *preparation,
-				      const struct sb_flash *devices,
-				      const struct sb_buffer *buffer)
+/*
+ * Check that a copy, which is stable, is the same as its source.  This fails
+ * with SB_ERROR_PAGE_MISMATCH if not.
+ */
+static enum sb_error check_same(const struct sb_flash *devices,
+				const struct sb_page *source,
+				const struct sb_page *copy,
+				const struct sb_buffer *buffer)
 {
-	const struct sb_pages *pages = preparation->pages;
-	struct sb_contents source;
-	enum sb_error error = sb_pages_contents(
-		pages, devices, &preparation->source, IMAGES,
-		sb_buffer_data(buffer), sb_buffer_len(buffer), &source);
+	struct sb_contents expected;
+	enum sb_error error = sb_page_contents(source, devices, IMAGES,
+					       sb_buffer_data(buffer),
+					       sb_buffer_len(buffer),
+					       &expected);
 	if (error != SB_OK) {
 		return error;
 	}
-	struct sb_contents copy;
-	error = sb_pages_contents(pages, devices, &preparation->dest,
-				  SB_READING_STABLE, sb_buffer_data(buffer),
-				  sb_buffer_len(buffer), &copy);
+	struct sb_contents found;
+	error = sb_page_contents(copy, devices, SB_READING_STABLE,
+				 sb_buffer_data(buffer), sb_buffer_len(buffer),
+				 &found);
 	if (error != SB_OK) {
 		return error;
 	}
-	return sb_page_hash_equals(sb_contents_hash(&copy),
-				   sb_contents_hash(&source)) ?
+	return sb_page_hash_equals(sb_contents_hash(&found),
+				   sb_contents_hash(&expected)) ?
 		       SB_OK :
 		       SB_ERROR_PAGE_MISMATCH;
 }
 
-/* Check what is there of the copy, other than the piece to write again. */
-static enum sb_error check_copy(const struct sb_preparation *preparation,
-				const struct sb_flash *devices,
-				const struct sb_buffer *buffer)
+/* The end of the copies that have pages which can be erased. */
+static uint32_t own_pages_end(const struct sb_preparation *preparation)
 {
-	const struct sb_page *dest = &preparation->dest;
-	if (preparation->is_copied) {
-		return check_whole_copy(preparation, devices, buffer);
-	}
-	if (!sb_pages_is_shared(preparation->pages, dest)) {
-		/* Whatever it has is replaced. */
+	uint32_t end = sb_copies_end(&preparation->copies);
+	return preparation->has_shared ? end - 1 : end;
+}
+
+/* Check the copies with pages of their own, if they are complete. */
+static enum sb_error check_own_pages(const struct sb_preparation *preparation,
+				     const struct sb_flash *devices,
+				     const struct sb_buffer *buffer)
+{
+	const struct sb_copies *copies = &preparation->copies;
+	if (!preparation->are_copied) {
+		/* Whatever they have is replaced. */
 		return SB_OK;
 	}
-	const struct sb_flash *flash = &devices[sb_page_device(dest)];
+	for (uint32_t i = sb_copies_first(copies);
+	     i < own_pages_end(preparation); i++) {
+		struct sb_page source;
+		struct sb_page dest;
+		sb_copies_places(copies, preparation->pages, i, &source, &dest);
+		enum sb_error error =
+			check_same(devices, &source, &dest, buffer);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	return SB_OK;
+}
+
+/* Check what is there of the shared copy, but not the piece to write again. */
+static enum sb_error check_shared(const struct sb_preparation *preparation,
+				  const struct sb_flash *devices,
+				  const struct sb_buffer *buffer)
+{
+	const struct sb_shared_copy *copy = &preparation->shared;
+	const struct sb_flash *flash = &devices[sb_page_device(&copy->dest)];
+	struct sb_page space;
+	if (sb_pages_shared(preparation->pages, &space)) {
+		/* The old image can end before the space does. */
+		uint32_t end = sb_page_offset(&space) + sb_page_len(&space);
+		enum sb_error error = sb_blank_check(flash, copy->end,
+						     end - copy->end, buffer);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	if (preparation->copy_from == copy->end) {
+		return check_same(devices, &copy->source, &copy->dest, buffer);
+	}
 	const uint8_t *piece = sb_buffer_data(buffer);
-	uint32_t at = sb_page_offset(dest);
-	uint32_t end = at + sb_page_len(dest);
-	while (at < end) {
+	uint32_t at = sb_page_offset(&copy->dest);
+	while (at < copy->end) {
 		uint32_t len;
 		enum sb_error error =
-			read_piece(preparation, devices, at, buffer, &len);
+			read_piece(copy, devices, at, buffer, &len);
 		if (error != SB_OK) {
 			return error;
 		}
 		if (at < preparation->copy_from) {
+			/* Only the last piece can be padded, so this is not. */
 			error = sb_table_compare(flash, at, piece, len);
 		} else if (at == preparation->copy_from &&
 			   sb_blank_is_left_out(flash, piece, len)) {
@@ -202,12 +253,15 @@ static enum sb_error check(struct sb_preparation *preparation,
 	if (!sb_table_place_has_own_pages(place)) {
 		error = look(preparation, devices, upgrade, buffer);
 		if (error == SB_OK) {
-			error = check_copy(preparation, devices, buffer);
+			error = check_own_pages(preparation, devices, buffer);
+		}
+		if (error == SB_OK && preparation->has_shared) {
+			error = check_shared(preparation, devices, buffer);
 		}
 	}
 	if (error == SB_OK) {
 		error = sb_table_hash_all(devices, preparation->pages,
-					  preparation->count, IMAGES, buffer,
+					  &preparation->sizes, IMAGES, buffer,
 					  preparation->hash);
 	}
 	if (error != SB_OK) {
@@ -220,36 +274,58 @@ static enum sb_error check(struct sb_preparation *preparation,
 					  buffer);
 }
 
+/* Find the last of the copies, if it is in the page that has the trailer. */
+static void find_shared(struct sb_preparation *preparation,
+			const struct sb_layout *layout)
+{
+	struct sb_shared_copy *copy = &preparation->shared;
+	*copy = (struct sb_shared_copy){ .end = 0 };
+	preparation->has_shared = false;
+	struct sb_page space;
+	if (!sb_pages_shared(preparation->pages, &space)) {
+		return;
+	}
+	struct sb_page source;
+	struct sb_page dest;
+	sb_copies_places(&preparation->copies, preparation->pages,
+			 sb_copies_end(&preparation->copies) - 1, &source,
+			 &dest);
+	if (sb_page_device(&dest) != sb_page_device(&space) ||
+	    sb_page_offset(&dest) != sb_page_offset(&space)) {
+		return;
+	}
+	preparation->has_shared = true;
+	copy->source = source;
+	copy->dest = dest;
+	copy->end = sb_page_offset(&dest) +
+		    sb_round_up(sb_page_len(&dest),
+				sb_layout_upgrade_write_size(layout));
+}
+
 enum sb_error sb_preparation_find(struct sb_preparation *preparation,
 				  const struct sb_flash *devices,
 				  const struct sb_layout *layout,
 				  const struct sb_pages *pages,
 				  const struct sb_upgrade *upgrade,
-				  uint32_t count,
+				  const struct sb_sizes *sizes,
 				  const struct sb_buffer *buffer)
 {
-	/* This would not be copied, and the page would not match its hash. */
-	struct sb_page rest = sb_pages_rest_of_last(pages, count);
-	enum sb_error error = sb_blank_check(&devices[sb_page_device(&rest)],
-					     sb_page_offset(&rest),
-					     sb_page_len(&rest), buffer);
-	if (error != SB_OK) {
-		return as_mismatch(error);
+	if (!sb_pages_has_room_for_both(pages, sizes)) {
+		return SB_ERROR_PAGE_MISMATCH;
 	}
-
 	struct sb_trailers trailers;
-	error = sb_trailers_init(&trailers, layout);
+	enum sb_error error = sb_trailers_init(&trailers, layout);
 	if (error != SB_OK) {
 		return error;
 	}
-	sb_table_place_init(&preparation->place, layout, &trailers, count);
+	sb_table_place_init(&preparation->place, layout, &trailers, sizes);
 	sb_trailers_deinit(&trailers);
 	preparation->pages = pages;
-	preparation->count = count;
-	sb_operations_first_copy(pages, count, &preparation->source,
-				 &preparation->dest);
-	preparation->is_copied = false;
-	preparation->copy_from = sb_page_offset(&preparation->dest);
+	preparation->sizes = *sizes;
+	sb_copies_init_in_advance(&preparation->copies, pages, sizes);
+	find_shared(preparation, layout);
+	preparation->are_copied = false;
+	preparation->copy_from = sb_page_offset(&preparation->shared.dest);
 	preparation->table_from = sb_table_place_offset(&preparation->place);
 	error = check(preparation, devices, upgrade, buffer);
 	if (error != SB_OK) {
@@ -268,49 +344,49 @@ bool sb_preparation_can_be_replaced(const struct sb_preparation *preparation)
 	return sb_table_place_has_own_pages(&preparation->place);
 }
 
-/* Copy the last page of the old image to a page of its own. */
-static enum sb_error replace_copy(const struct sb_preparation *preparation,
+/* Make the copies that have pages of their own. */
+static enum sb_error write_own_pages(const struct sb_preparation *preparation,
+				     struct sb_flash *devices,
+				     const struct sb_buffer *buffer)
+{
+	const struct sb_pages *pages = preparation->pages;
+	const struct sb_copies *copies = &preparation->copies;
+	if (preparation->are_copied) {
+		return SB_OK;
+	}
+	for (uint32_t i = sb_copies_first(copies);
+	     i < own_pages_end(preparation); i++) {
+		struct sb_page source;
+		struct sb_page dest;
+		sb_copies_places(copies, pages, i, &source, &dest);
+		struct sb_contents contents;
+		enum sb_error error = sb_page_contents(
+			&source, devices, IMAGES, sb_buffer_data(buffer),
+			sb_buffer_len(buffer), &contents);
+		if (error == SB_OK) {
+			error = sb_swap_replace_page(devices, pages, &source,
+						     &dest, &contents, buffer);
+		}
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	return SB_OK;
+}
+
+/* Write what is left of the shared copy. */
+static enum sb_error write_shared(const struct sb_preparation *preparation,
 				  struct sb_flash *devices,
 				  const struct sb_buffer *buffer)
 {
-	const struct sb_pages *pages = preparation->pages;
-	const struct sb_page *dest = &preparation->dest;
-	struct sb_contents contents;
-	enum sb_error error = sb_pages_contents(
-		pages, devices, &preparation->source, IMAGES,
-		sb_buffer_data(buffer), sb_buffer_len(buffer), &contents);
-	if (error != SB_OK) {
-		return error;
-	}
-	error = sb_flash_erase(&devices[sb_page_device(dest)],
-			       sb_page_offset(dest),
-			       sb_pages_page_size(pages));
-	if (error != SB_OK) {
-		return error;
-	}
-	return sb_swap_copy_contents(devices, pages, &preparation->source, dest,
-				     &contents, buffer);
-}
-
-static enum sb_error write_copy(const struct sb_preparation *preparation,
-				struct sb_flash *devices,
-				const struct sb_buffer *buffer)
-{
-	const struct sb_page *dest = &preparation->dest;
-	if (preparation->is_copied) {
-		return SB_OK;
-	}
-	if (!sb_pages_is_shared(preparation->pages, dest)) {
-		return replace_copy(preparation, devices, buffer);
-	}
-	struct sb_flash *flash = &devices[sb_page_device(dest)];
+	const struct sb_shared_copy *copy = &preparation->shared;
+	struct sb_flash *flash = &devices[sb_page_device(&copy->dest)];
 	const uint8_t *piece = sb_buffer_data(buffer);
 	uint32_t at = preparation->copy_from;
-	uint32_t end = sb_page_offset(dest) + sb_page_len(dest);
-	while (at < end) {
+	while (at < copy->end) {
 		uint32_t len;
 		enum sb_error error =
-			read_piece(preparation, devices, at, buffer, &len);
+			read_piece(copy, devices, at, buffer, &len);
 		if (error != SB_OK) {
 			return error;
 		}
@@ -327,12 +403,24 @@ static enum sb_error write_copy(const struct sb_preparation *preparation,
 	return SB_OK;
 }
 
+static enum sb_error write_copies(const struct sb_preparation *preparation,
+				  struct sb_flash *devices,
+				  const struct sb_buffer *buffer)
+{
+	enum sb_error error = write_own_pages(preparation, devices, buffer);
+	if (error == SB_OK && preparation->has_shared) {
+		error = write_shared(preparation, devices, buffer);
+	}
+	return error;
+}
+
 static enum sb_error write_table(const struct sb_preparation *preparation,
 				 struct sb_flash *devices,
 				 const struct sb_buffer *buffer)
 {
 	const struct sb_table_place *place = &preparation->place;
-	struct sb_flash *flash = &devices[sb_page_device(&preparation->dest)];
+	struct sb_flash *flash = &devices[sb_slot_device(
+		sb_pages_upgrade_slot(preparation->pages))];
 	uint32_t at = preparation->table_from;
 	while (at < sb_table_place_end(place)) {
 		size_t len;
@@ -354,29 +442,55 @@ static enum sb_error write_table(const struct sb_preparation *preparation,
 	return SB_OK;
 }
 
-/* Check the copy against the table, and then write "started". */
+/* Check one of the copies against the table. */
+static enum sb_error check_written(const struct sb_preparation *preparation,
+				   const struct sb_flash *devices,
+				   const struct sb_table *table, uint32_t page,
+				   const struct sb_buffer *buffer)
+{
+	const struct sb_copies *copies = &preparation->copies;
+	struct sb_page source;
+	struct sb_page dest;
+	sb_copies_places(copies, preparation->pages, page, &source, &dest);
+	struct sb_contents copy;
+	enum sb_error error = sb_page_contents(&dest, devices,
+					       SB_READING_STABLE,
+					       sb_buffer_data(buffer),
+					       sb_buffer_len(buffer), &copy);
+	if (error != SB_OK) {
+		return as_mismatch(error);
+	}
+	uint8_t expected[SB_PAGE_HASH_SIZE];
+	error = sb_table_hash(table, devices, sb_copies_image(copies), page,
+			      expected);
+	if (error != SB_OK) {
+		return error;
+	}
+	return sb_page_hash_equals(sb_contents_hash(&copy), expected) ?
+		       SB_OK :
+		       SB_ERROR_PAGE_MISMATCH;
+}
+
+/* Check the table and every copy, and then write "started". */
 static enum sb_error start(const struct sb_preparation *preparation,
 			   struct sb_flash *devices,
 			   const struct sb_upgrade *upgrade,
 			   const struct sb_table *table,
 			   const struct sb_buffer *buffer)
 {
-	struct sb_contents copy;
-	enum sb_error error = sb_pages_contents(
-		preparation->pages, devices, &preparation->dest,
-		SB_READING_STABLE, sb_buffer_data(buffer),
-		sb_buffer_len(buffer), &copy);
-	if (error != SB_OK) {
-		return as_mismatch(error);
-	}
-	uint8_t expected[SB_PAGE_HASH_SIZE];
-	error = sb_table_old_hash(table, devices, preparation->count - 1,
-				  expected);
-	if (error != SB_OK) {
-		return error;
-	}
-	if (!sb_page_hash_equals(sb_contents_hash(&copy), expected)) {
+	const struct sb_sizes *sizes = sb_table_sizes(table);
+	if (sizes->old_image != preparation->sizes.old_image ||
+	    sizes->new_image != preparation->sizes.new_image) {
 		return SB_ERROR_PAGE_MISMATCH;
+	}
+	const struct sb_copies *copies = &preparation->copies;
+	for (uint32_t i = sb_copies_first(copies); i < sb_copies_end(copies);
+	     i++) {
+		enum sb_error error =
+			check_written(preparation, devices, table, i, buffer);
+		if (error != SB_OK) {
+			return error;
+		}
 	}
 	return sb_upgrade_write(upgrade, devices, SB_MARK_STARTED, buffer);
 }
@@ -389,7 +503,7 @@ enum sb_error sb_preparation_run(const struct sb_preparation *preparation,
 				 struct sb_table *table)
 {
 	enum sb_error error =
-		as_mismatch(write_copy(preparation, devices, buffer));
+		as_mismatch(write_copies(preparation, devices, buffer));
 	if (error == SB_OK &&
 	    sb_table_place_has_own_pages(&preparation->place)) {
 		error = sb_table_place_erase(&preparation->place, devices);

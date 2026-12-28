@@ -11,7 +11,7 @@ void sb_image_view_init_primary(struct sb_image_view *view,
 {
 	*view = (struct sb_image_view){
 		.pages = pages,
-		.count = sb_pages_largest_count(pages),
+		.size = sb_pages_largest_size(pages),
 		.place = SB_IMAGE_PLACE_PRIMARY,
 		.reading = reading,
 	};
@@ -22,7 +22,7 @@ void sb_image_view_init_requested(struct sb_image_view *view,
 {
 	*view = (struct sb_image_view){
 		.pages = pages,
-		.count = sb_pages_largest_count(pages),
+		.size = sb_pages_largest_size(pages),
 		.place = SB_IMAGE_PLACE_UPGRADE,
 	};
 }
@@ -34,7 +34,7 @@ void sb_image_view_init_swapped(struct sb_image_view *view,
 {
 	*view = (struct sb_image_view){
 		.pages = pages,
-		.count = sb_progress_count(progress),
+		.size = sb_progress_size(progress, image),
 		.place = SB_IMAGE_PLACE_SWAPPED,
 		.image = image,
 		.progress = *progress,
@@ -48,10 +48,7 @@ const struct sb_pages *sb_image_view_pages(const struct sb_image_view *view)
 
 uint32_t sb_image_view_size(const struct sb_image_view *view)
 {
-	/* It is within a slot, so this cannot overflow. */
-	uint32_t last = view->count - 1;
-	struct sb_page page = sb_pages_primary(view->pages, last);
-	return last * sb_pages_page_size(view->pages) + sb_page_len(&page);
+	return view->size;
 }
 
 /* Fail with SB_ERROR_IMAGE_BOUNDS if a range is not within the image. */
@@ -74,16 +71,13 @@ static struct sb_page find_page(const struct sb_image_view *view,
 		return sb_progress_place(&view->progress, view->pages,
 					 view->image, index, reading);
 	}
-	struct sb_page primary = sb_pages_primary(view->pages, index);
 	if (view->place == SB_IMAGE_PLACE_UPGRADE) {
-		struct sb_page page =
-			sb_pages_upgrade(view->pages, SB_IMAGE_NEW, index);
-		sb_page_limit_to(&page, &primary);
 		*reading = SB_READING_UNSTABLE;
-		return page;
+		return sb_pages_upgrade(view->pages, SB_IMAGE_NEW, index,
+					view->size);
 	}
 	*reading = view->reading;
-	return primary;
+	return sb_pages_primary(view->pages, index, view->size);
 }
 
 enum sb_error sb_image_view_read(const struct sb_image_view *view,
@@ -146,7 +140,7 @@ enum sb_error sb_image_view_hash(const struct sb_image_view *view,
 	return SB_OK;
 }
 
-/* Check one page of one of the images. */
+/* Check one page of one of the images, if it has that page. */
 static enum sb_error check_page(const struct sb_flash *devices,
 				const struct sb_table *table,
 				const struct sb_progress *progress,
@@ -154,11 +148,12 @@ static enum sb_error check_page(const struct sb_flash *devices,
 				const struct sb_buffer *buffer)
 {
 	const struct sb_pages *pages = sb_table_pages(table);
+	if (index >= sb_pages_count(pages, sb_progress_size(progress, image))) {
+		return SB_OK;
+	}
 	uint8_t expected[SB_PAGE_HASH_SIZE];
 	enum sb_error error =
-		image == SB_IMAGE_OLD ?
-			sb_table_old_hash(table, devices, index, expected) :
-			sb_table_new_hash(table, devices, index, expected);
+		sb_table_hash(table, devices, image, index, expected);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -166,9 +161,9 @@ static enum sb_error check_page(const struct sb_flash *devices,
 	struct sb_page page =
 		sb_progress_place(progress, pages, image, index, &reading);
 	struct sb_contents contents;
-	error = sb_pages_contents(pages, devices, &page, reading,
-				  sb_buffer_data(buffer),
-				  sb_buffer_len(buffer), &contents);
+	error = sb_page_contents(&page, devices, reading,
+				 sb_buffer_data(buffer), sb_buffer_len(buffer),
+				 &contents);
 	if (error != SB_OK) {
 		return error == SB_ERROR_ECC ? SB_ERROR_PAGE_MISMATCH : error;
 	}

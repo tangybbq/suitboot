@@ -790,7 +790,7 @@ mod tests {
         use crate::boot::boot;
         use crate::digest::{Digest, DigestHasher};
         use crate::front_end::TrustAnchor;
-        use crate::table;
+        use crate::table::{self, Sizes};
 
         let mut results = [0; 3];
         for (flash, places, unit_size) in setups() {
@@ -812,7 +812,8 @@ mod tests {
             });
             let blank = setup.upgrade.data;
             setup.with_layout(|devices, layout, buffer| {
-                table::write(devices, layout, 2, buffer).unwrap();
+                let sizes = Sizes::new(2 * page_size as u32, 2 * page_size as u32);
+                table::write(devices, layout, &sizes, buffer).unwrap();
             });
             let start = (setup.primary.clone(), [blank, setup.upgrade.data]);
 

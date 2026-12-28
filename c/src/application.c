@@ -3,7 +3,6 @@
 #include "suitboot/application.h"
 
 #include "blank.h"
-#include "operations.h"
 #include "pages.h"
 #include "upgrade.h"
 
@@ -40,39 +39,25 @@ enum sb_error sb_clean_up(struct sb_flash *devices,
 	return error;
 }
 
-static enum sb_error check_page_blank(const struct sb_flash *devices,
-				      const struct sb_page *page,
-				      const struct sb_buffer *buffer)
-{
-	return sb_blank_check(&devices[sb_page_device(page)],
-			      sb_page_offset(page), sb_page_len(page), buffer);
-}
-
 /*
- * Check what the bootloader needs to be blank of the pages before the trailer.
- * That is what the largest images could use of them.
+ * Check that the part of the trailer's page that the bootloader may need for
+ * the end of the old image is blank.  It could not erase that without the
+ * marks.
  */
-static enum sb_error check_last_pages(const struct sb_flash *devices,
-				      const struct sb_layout *layout,
-				      const struct sb_buffer *buffer)
+static enum sb_error check_shared(const struct sb_flash *devices,
+				  const struct sb_layout *layout,
+				  const struct sb_buffer *buffer)
 {
 	struct sb_pages pages;
-	enum sb_error error =
-		sb_pages_init_from_layout(&pages, devices, layout);
+	enum sb_error error = sb_pages_init_from_layout(&pages, layout);
 	if (error != SB_OK) {
 		return error;
 	}
-	uint32_t count = sb_pages_largest_count(&pages);
-	struct sb_page source;
-	struct sb_page copy;
-	sb_operations_first_copy(&pages, count, &source, &copy);
-	if (sb_pages_is_shared(&pages, &copy)) {
-		error = check_page_blank(devices, &copy, buffer);
-		if (error == SB_OK) {
-			struct sb_page rest =
-				sb_pages_rest_of_last(&pages, count);
-			error = check_page_blank(devices, &rest, buffer);
-		}
+	struct sb_page space;
+	if (sb_pages_shared(&pages, &space)) {
+		error = sb_blank_check(&devices[sb_page_device(&space)],
+				       sb_page_offset(&space),
+				       sb_page_len(&space), buffer);
 	}
 	sb_pages_deinit(&pages);
 	return error;
@@ -88,7 +73,7 @@ static enum sb_error request(const struct sb_upgrade *upgrade,
 	}
 	enum sb_error error = sb_upgrade_check_erased(upgrade, devices, buffer);
 	if (error == SB_OK) {
-		error = check_last_pages(devices, layout, buffer);
+		error = check_shared(devices, layout, buffer);
 	}
 	if (error == SB_OK) {
 		error = sb_upgrade_write(upgrade, devices, SB_MARK_REQUESTED,

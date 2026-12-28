@@ -24,21 +24,21 @@ uint32_t sb_start_offset(const struct sb_start *start)
 void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
 				  const struct sb_layout *layout,
-				  uint32_t count)
+				  const struct sb_sizes *sizes)
 {
 	pending->upgrade = upgrade;
 	pending->begin = SB_BEGIN_PREPARE;
 	pending->prepare.layout = layout;
-	pending->prepare.count = count;
+	pending->prepare.sizes = *sizes;
 }
 
 void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
-				  uint32_t count)
+				  uint32_t size)
 {
 	pending->upgrade = upgrade;
 	pending->begin = SB_BEGIN_REPLACE;
-	pending->replace.count = count;
+	pending->replace.size = size;
 }
 
 void sb_pending_swap_init_resume(struct sb_pending_swap *pending,
@@ -257,7 +257,7 @@ static enum sb_error swap_prepared(struct sb_executor *executor,
 	struct sb_preparation left;
 	enum sb_error error = sb_preparation_find(
 		&left, devices, layout, pages, pending->upgrade,
-		pending->prepare.count, buffer);
+		&pending->prepare.sizes, buffer);
 	if (error != SB_OK) {
 		return error;
 	}
@@ -282,7 +282,13 @@ static enum sb_error swap_prepared(struct sb_executor *executor,
 	if (error != SB_OK) {
 		return error;
 	}
-	error = sb_swap(devices, &table, SB_DIRECTION_INSTALL, buffer);
+	struct sb_swap swap;
+	error = sb_swap_init_whole(&swap, devices, &table,
+				   SB_DIRECTION_INSTALL);
+	if (error == SB_OK) {
+		error = sb_swap_run(&swap, devices, buffer);
+		sb_swap_deinit(&swap);
+	}
 	sb_table_deinit(&table);
 	return error;
 }
@@ -294,13 +300,13 @@ static enum sb_error swap_replacing(struct sb_executor *executor,
 				    const struct sb_pending_swap *pending,
 				    const struct sb_buffer *buffer)
 {
-	uint32_t count = pending->replace.count;
-	enum sb_error error = sb_replace_check(devices, pages, count, buffer);
+	uint32_t size = pending->replace.size;
+	enum sb_error error = sb_replace_check(devices, pages, size, buffer);
 	if (error != SB_OK) {
 		return error;
 	}
 	forget_matches(executor);
-	return sb_replace_run(devices, pages, pending->upgrade, count, buffer);
+	return sb_replace_run(devices, pages, pending->upgrade, size, buffer);
 }
 
 /* Go on with a swap that has a table. */

@@ -154,6 +154,7 @@ mod page_hash;
 mod prepare;
 mod request;
 mod search;
+mod sizes;
 mod slots;
 mod swap;
 #[allow(dead_code)]

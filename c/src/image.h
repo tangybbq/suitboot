@@ -32,16 +32,17 @@ enum sb_image_place {
 /*
  * An image to read, whose pages may be in either slot.
  *
- * The offsets are from the beginning of the image.  Nothing outside of the
- * pages that it can use is ever read.
+ * The offsets are from the beginning of the image.  Nothing after the most that
+ * it can take is ever read.  For an image of a swap, that is where it ends.
+ * For the others, only their metadata says where that is.
  *
  * This only refers to the pages, which have to outlive it.  It may be copied,
  * and needs no deinit.
  */
 struct sb_image_view {
 	const struct sb_pages *pages;
-	/* How many pages it can have. */
-	uint32_t count;
+	/* The most that it can take, in bytes. */
+	uint32_t size;
 	enum sb_image_place place;
 	/* For the primary slot: how to read it. */
 	enum sb_reading reading;
@@ -69,9 +70,7 @@ void sb_image_view_init_primary(struct sb_image_view *view,
 void sb_image_view_init_requested(struct sb_image_view *view,
 				  const struct sb_pages *pages);
 
-/*
- * One of the images of a swap.  It ends with the last page that the table has.
- */
+/* One of the images of a swap, which has the size that is in the table. */
 void sb_image_view_init_swapped(struct sb_image_view *view,
 				const struct sb_pages *pages,
 				enum sb_image image,
@@ -104,15 +103,15 @@ enum sb_error sb_image_view_hash(const struct sb_image_view *view,
  * This fails with SB_ERROR_PAGE_MISMATCH if one is not.
  *
  * Those are the pages that the rest of the swap copies from, and those that a
- * later revert would.  Before an install, that includes the copy of the last
- * page of the old image that was made first.  The one in the primary slot is
- * about to be replaced, and nothing depends on it.  It cannot be checked
- * either, as an install that was interrupted there may have left no mark of its
- * own.  The first page of the new image is the same for a revert.
+ * later revert would.  If a page is in both slots, sb_progress_place() says
+ * which one is looked at.  The other one may be about to be replaced, and
+ * cannot be checked, as an install that was interrupted there may have left no
+ * mark of its own.  Or the new image may have written over it, and it is
+ * repaired.
  *
- * To find how far it got, a swap stops at the first copy that is not complete.
- * It would only find a wrong entry after that once it got there, with part of
- * the primary slot already replaced.
+ * To find how far it got, a swap only looks at what its copies replace.  It
+ * would only find a wrong source once it got there, with part of the primary
+ * slot already replaced.
  */
 enum sb_error sb_check_pages(const struct sb_flash *devices,
 			     const struct sb_table *table,

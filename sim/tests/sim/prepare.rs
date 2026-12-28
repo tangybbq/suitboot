@@ -6,10 +6,11 @@
 //! those do not: configurations where the copy and the table take many writes, and
 //! what may be wrong when the bootloader starts.
 
-use sim::{Call, Config, Image, Machine, Search, Stats, record};
+use sim::{Call, Config, Machine, Search, Stats, record};
 use simflash::Unstable;
 use suitboot::flash::Error;
 use suitboot::layout::Slot;
+use suitboot::table::Sizes;
 
 use crate::authentication::points_to_prepare;
 use crate::damage::refusing;
@@ -23,11 +24,12 @@ upgrade_on_both! {
     resets_do_no_harm_if_there_is_progress,
     a_reset_after_every_write_ends_the_request,
     what_was_not_written_by_the_bootloader_is_refused,
+    a_copy_that_is_complete_is_checked,
     only_the_last_piece_is_written_again,
     a_blank_copy_next_to_the_table_is_not_written,
     the_old_image_need_not_be_good,
-    the_table_covers_the_larger_image,
-    the_rest_of_the_last_page_has_to_be_blank_if_it_is_used,
+    the_table_has_the_size_of_each_image,
+    what_is_past_the_new_image_does_not_matter,
 }
 
 upgrade_on_both_in_parts! {
@@ -66,6 +68,7 @@ fn a_blank_copy_next_to_the_table_is_not_written(code: Code) {
 pub fn ask(system: &System, machine: &mut Machine) {
     system.clean_up(machine).unwrap();
     crate::upgrades::download(machine, system.room, &system.new).unwrap();
+    system.limit_reads(machine);
     system.request(machine).unwrap();
 }
 
@@ -76,8 +79,8 @@ pub fn boot(system: &System, machine: &mut Machine) {
 
 /// How many points it takes to prepare the swap.
 fn points(system: &System) -> u64 {
-    points_to_prepare(&mut requested(system, 0), |devices| {
-        let anchors = [&system.old, &system.new].map(Image::trust_anchor);
+    points_to_prepare(&mut requested(system, 0), system.old.size(), |devices| {
+        let anchors = system.anchors();
         let buffer = &mut vec![0; system.buffer];
         let slots = system.config.slots();
         system
@@ -238,8 +241,15 @@ fn what_was_not_written_by_the_bootloader_is_refused(code: Code) {
     configs.retain(is_sectored);
     configs.extend(in_pieces().map(|(config, ..)| config));
     let work = configs.into_iter().flat_map(|config| {
-        // The table of small images leaves some of its space unused.
-        [largest(code, &config), ("a".into(), "b".into())].map(|images| (config.clone(), images))
+        // The table of small images leaves some of its space unused. An old image that ends
+        // early does the same in the page of the copy.
+        let (old, new) = largest(code, &config);
+        [
+            (format!("{old}."), new.clone()),
+            (old, new),
+            ("a".into(), "b".into()),
+        ]
+        .map(|images| (config.clone(), images))
     });
     for (config, (old, new)) in work {
         let system = System::new(code, &config, &old, &new);
@@ -271,9 +281,12 @@ fn what_was_not_written_by_the_bootloader_is_refused(code: Code) {
                 let mut unit = vec![erased; write_size as usize];
                 unit[write_size as usize - 1] = other;
                 machine.load_bytes(slot, offset, &unit);
+                // What is there looks as if the copies were made, so they are read. A
+                // device that refuses a write also reads what is there first.
+                machine.allow_all_reads();
                 let result = machine.run(None, |machine| {
                     refusing(machine, |devices| {
-                        let anchors = [&system.old, &system.new].map(Image::trust_anchor);
+                        let anchors = system.anchors();
                         let buffer = &mut vec![0; system.buffer];
                         code.boot(devices, config.slots(), &anchors, buffer)
                             .map(|_| ())
@@ -284,6 +297,31 @@ fn what_was_not_written_by_the_bootloader_is_refused(code: Code) {
             }
         }
     }
+}
+
+/// Once the table was begun, the copies in pages of their own count as complete, and are
+/// not made again. If one is damaged, the request is given up while the old image is whole.
+fn a_copy_that_is_complete_is_checked(code: Code) {
+    let mut count = 0;
+    for config in [Config::tiny_sectored(), Config::tiny_shared(4)] {
+        let system = System::new(code, &config, "abc", "d");
+        let slot = config.slots().upgrade();
+        let points = points(&system);
+        // The last of these are writes of the table and of "started".
+        for limit in points - 12..points {
+            for page in 1..=3 {
+                let mut machine = requested(&system, limit);
+                let result = machine.run(Some(limit), |machine| system.boot(machine));
+                assert_eq!(result, Ok(Err(Error::PowerLoss)));
+                machine.corrupt(slot, page * config.page_size() + 5, 1);
+                boot(&system, &mut machine);
+                let what = format!("page {page} after point {limit}: {config}");
+                check_given_up(&system, &mut machine, &what);
+                count += 1;
+            }
+        }
+    }
+    println!("{count} cases");
 }
 
 /// What can be wrong with the old image.
@@ -297,8 +335,8 @@ enum Problem {
     Damaged,
 }
 
-/// The number of pages that the table has, from its header.
-pub fn table_count(system: &System, machine: &Machine) -> u32 {
+/// The sizes that the table has, from its header.
+fn table_sizes(system: &System, machine: &Machine) -> Sizes {
     let slot = system.config.slots().upgrade();
     let start = system.room.trailer;
     let device = &system.config.devices()[slot.device()];
@@ -309,8 +347,11 @@ pub fn table_count(system: &System, machine: &Machine) -> u32 {
             let unit = machine.inspect(slot, at, device.write_size()).unwrap();
             unit.iter().any(|&byte| Some(byte) != device.erased_value())
         });
-    let count = machine.inspect(slot, table.unwrap() + 8, 4).unwrap();
-    u32::from_le_bytes(count.try_into().unwrap())
+    let field = |offset| {
+        let bytes = machine.inspect(slot, table.unwrap() + offset, 4).unwrap();
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    };
+    Sizes::new(field(8), field(12))
 }
 
 /// The new image is installed whatever is in the primary slot. If that cannot be
@@ -340,7 +381,7 @@ fn the_old_image_need_not_be_good(code: Code) {
             let images = [system.new.clone()];
             let anchors = match problem {
                 Problem::Unknown => vec![system.new.trust_anchor()],
-                _ => vec![system.old.trust_anchor(), system.new.trust_anchor()],
+                _ => system.anchors(),
             };
             // The old one is not accepted, so it does not come back.
             for _ in 0..2 {
@@ -358,9 +399,9 @@ fn the_old_image_need_not_be_good(code: Code) {
     }
 }
 
-/// Each image says how large it is, and the table has as many pages as the larger
-/// one. That includes pages that are blank, or that do not change.
-fn the_table_covers_the_larger_image(code: Code) {
+/// Each image says how large it is, and the table has that. It includes pages that are
+/// blank, or that do not change.
+fn the_table_has_the_size_of_each_image(code: Code) {
     let mut configs = tiny();
     configs.extend([Config::tiny_shared(3), Config::tiny_shared_pair(3)]);
     for config in configs {
@@ -372,6 +413,9 @@ fn the_table_covers_the_larger_image(code: Code) {
             ("ab-", "cd"),
             ("ab", "c--"),
             ("a-c", "a-d"),
+            ("ab/", "c."),
+            ("a/", "bcd."),
+            ("ab.", "cd/"),
         ] {
             let system = System::new(code, &config, old, new);
             if system.count > system.room.pages(&config) as u32 {
@@ -381,35 +425,31 @@ fn the_table_covers_the_larger_image(code: Code) {
             boot(&system, &mut machine);
             let what = format!("{old} and {new}: {config}");
             assert!(system.has(&machine, &system.new), "{what}");
-            assert_eq!(table_count(&system, &machine), system.count, "{what}");
+            let sizes = Sizes::new(system.old.size(), system.new.size());
+            assert_eq!(table_sizes(&system, &machine), sizes, "{what}");
             boot(&system, &mut machine);
             assert!(system.has(&machine, &system.old), "{what}");
         }
     }
 }
 
-/// The largest images cannot use all of their last page. If the new image is
-/// shorter, it says nothing about the rest, so the bootloader looks as well. It
-/// only matters if the old image is one of the largest.
-fn the_rest_of_the_last_page_has_to_be_blank_if_it_is_used(code: Code) {
+/// The largest images cannot use all of their last page. What is in the rest of that
+/// page, or in any other page after a shorter image, is not looked at.
+fn what_is_past_the_new_image_does_not_matter(code: Code) {
     for config in [Config::tiny_shared(2), Config::tiny_shared_pair(2)] {
         let slot: Slot = config.slots().upgrade();
         let write_size = config.devices()[slot.device()].write_size();
-        for (old, new, is_used) in [("ab", "c", true), ("ab", "cd", true), ("a", "c", false)] {
+        for (old, new) in [("ab", "c"), ("ab", "cd"), ("a", "c"), ("ab.", "c/")] {
             let system = System::new(code, &config, old, new);
-            let rest = system.room.image..2 * config.page_size();
+            let rest = system.new.size()..2 * config.page_size();
             assert!(!rest.is_empty());
             let start = rest.start.next_multiple_of(write_size);
             for offset in (start..rest.end).step_by(write_size as usize) {
                 let what = format!("{old} and {new}, {offset:#x}: {config}");
                 let mut machine = requested(&system, 1);
+                machine.load_erased(slot, start..rest.end);
                 machine.load_bytes(slot, offset, &vec![0x5a; write_size as usize]);
-                boot(&system, &mut machine);
-                if is_used {
-                    check_given_up(&system, &mut machine, &what);
-                } else {
-                    assert!(system.has(&machine, &system.new), "{what}");
-                }
+                install_and_revert(&system, &mut machine, &what);
             }
         }
     }
@@ -448,7 +488,7 @@ fn only_the_last_piece_is_written_again(code: Code) {
 
             let mut repeated = Vec::new();
             let result = machine.run(None, |machine| {
-                let anchors = [&system.old, &system.new].map(Image::trust_anchor);
+                let anchors = system.anchors();
                 let buffer = &mut vec![0; system.buffer];
                 let (result, calls) = record(machine.devices(), None, |devices| {
                     code.boot(devices, config.slots(), &anchors, buffer)

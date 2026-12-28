@@ -23,6 +23,7 @@ use suitboot::flash::{Error, Flash};
 use suitboot::hash::{PAGE_HASH_SIZE, PageHash};
 use suitboot::layout::Slot;
 use suitboot::swap::Direction;
+use suitboot::table::Sizes;
 
 use crate::config::Slots;
 use crate::implementation::{Implementation, Trailer, Trailers};
@@ -195,7 +196,13 @@ mod c {
         pub page_size: u32,
         pub largest_count: u32,
         pub last_len: u32,
-        pub fill: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct sb_sizes {
+        pub old_image: u32,
+        pub new_image: u32,
     }
 
     #[repr(C)]
@@ -203,7 +210,7 @@ mod c {
     pub struct sb_table {
         pub pages: sb_pages,
         pub offset: u32,
-        pub count: u32,
+        pub sizes: sb_sizes,
     }
 
     // Repeat any change here in c/check.c, which checks it.
@@ -275,11 +282,11 @@ mod c {
             buffer: *mut sb_buffer,
         ) -> sb_error;
         pub fn sb_table_deinit(table: *mut sb_table);
-        pub fn sb_table_count(table: *const sb_table) -> u32;
+        pub fn sb_table_sizes(table: *const sb_table) -> *const sb_sizes;
         pub fn sb_table_write(
             devices: *mut sb_flash,
             layout: *const sb_layout,
-            count: u32,
+            sizes: *const sb_sizes,
             buffer: *mut sb_buffer,
         ) -> sb_error;
         pub fn sb_swap(
@@ -348,7 +355,7 @@ const ERRORS: [Error; 19] = [
     Error::SlotOverlap,
     Error::SlotTooSmall,
     Error::BufferTooSmall,
-    Error::PageCount,
+    Error::ImageSize,
     Error::NotErased,
     Error::InvalidTable,
     Error::PageMismatch,
@@ -373,7 +380,7 @@ fn error_to_c(error: Error) -> c::sb_error {
         Error::SlotOverlap => 8,
         Error::SlotTooSmall => 9,
         Error::BufferTooSmall => 10,
-        Error::PageCount => 11,
+        Error::ImageSize => 11,
         Error::NotErased => 12,
         Error::InvalidTable => 13,
         Error::PageMismatch => 14,
@@ -818,13 +825,17 @@ impl Implementation for CCode {
         &self,
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
-        count: u32,
+        sizes: Sizes,
         buffer: &mut [u8],
     ) -> Result<(), Error> {
+        let sizes = c::sb_sizes {
+            old_image: sizes.old_image(),
+            new_image: sizes.new_image(),
+        };
         // SAFETY: the devices are those of the layout, which is initialized, as
         // is the buffer.
         let value = Self::with_buffer(devices, slots, buffer, |array, layout, buffer| unsafe {
-            c::sb_table_write(array, layout, count, buffer)
+            c::sb_table_write(array, layout, &sizes, buffer)
         })?;
         result_from_c(value)
     }
@@ -834,11 +845,12 @@ impl Implementation for CCode {
         devices: &mut [&mut dyn Flash],
         slots: &Slots,
         buffer: &mut [u8],
-    ) -> Result<u32, Error> {
-        // SAFETY: the table is initialized.
-        Self::with_table(devices, slots, buffer, |_, table, _| unsafe {
-            c::sb_table_count(table)
-        })
+    ) -> Result<Sizes, Error> {
+        // SAFETY: the table is initialized, and has the sizes.
+        let sizes = Self::with_table(devices, slots, buffer, |_, table, _| unsafe {
+            *c::sb_table_sizes(table)
+        })?;
+        Ok(Sizes::new(sizes.old_image, sizes.new_image))
     }
 
     fn swap(
@@ -1129,10 +1141,10 @@ mod tests {
             upgrade,
             page_size,
             largest_count,
-            last_len,
-            fill
+            last_len
         );
-        add_type!(c::sb_table, pages, offset, count);
+        add_type!(c::sb_sizes, old_image, new_image);
+        add_type!(c::sb_table, pages, offset, sizes);
         add_type!(c::sb_direction);
         for direction in [Direction::Install, Direction::Revert] {
             let value = direction_to_c(direction) as usize;

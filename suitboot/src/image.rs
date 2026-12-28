@@ -23,13 +23,14 @@ enum Place {
 
 /// An image to read, whose pages may be in either slot.
 ///
-/// The offsets are from the beginning of the image. Nothing outside of the
-/// pages that it can use is ever read.
+/// The offsets are from the beginning of the image. Nothing after the most that it
+/// can take is ever read. For an image of a swap, that is where it ends. For the
+/// others, only their metadata says where that is.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageView<'a> {
     pages: &'a Pages,
-    /// How many pages it can have.
-    count: u32,
+    /// The most that it can take, in bytes.
+    size: u32,
     place: Place,
 }
 
@@ -39,7 +40,7 @@ impl<'a> ImageView<'a> {
     pub(crate) fn primary(pages: &'a Pages, reading: Reading) -> Self {
         ImageView {
             pages,
-            count: pages.largest_count(),
+            size: pages.largest_size(),
             place: Place::Primary(reading),
         }
     }
@@ -53,17 +54,16 @@ impl<'a> ImageView<'a> {
     pub(crate) fn requested(pages: &'a Pages) -> Self {
         ImageView {
             pages,
-            count: pages.largest_count(),
+            size: pages.largest_size(),
             place: Place::Upgrade,
         }
     }
 
-    /// One of the images of a swap. It ends with the last page that the table
-    /// has.
+    /// One of the images of a swap, which has the size that is in the table.
     pub(crate) fn swapped(pages: &'a Pages, image: Image, progress: Progress) -> Self {
         ImageView {
             pages,
-            count: progress.count(),
+            size: progress.size(image),
             place: Place::Swapped(image, progress),
         }
     }
@@ -75,8 +75,7 @@ impl<'a> ImageView<'a> {
 
     /// The most that the image can take, in bytes.
     pub(crate) fn size(&self) -> u32 {
-        let last = self.count - 1;
-        last * self.pages.page_size() + self.pages.primary(last).len()
+        self.size
     }
 
     /// Fail with [`Error::ImageBounds`] if a range is not within the image.
@@ -91,11 +90,10 @@ impl<'a> ImageView<'a> {
 
     fn page(&self, index: u32) -> (Page, Reading) {
         match self.place {
-            Place::Primary(reading) => (self.pages.primary(index), reading),
+            Place::Primary(reading) => (self.pages.primary(index, self.size), reading),
             Place::Upgrade => {
-                let page = self.pages.upgrade(Image::New, index);
-                let limited = page.limited_to(&self.pages.primary(index));
-                (limited, Reading::Unstable)
+                let page = self.pages.upgrade(Image::New, index, self.size);
+                (page, Reading::Unstable)
             }
             Place::Swapped(image, progress) => progress.place(self.pages, image, index),
         }
@@ -156,15 +154,14 @@ impl<'a> ImageView<'a> {
 /// is. This fails with [`Error::PageMismatch`] if one is not.
 ///
 /// Those are the pages that the rest of the swap copies from, and those that a
-/// later revert would. Before an install, that includes the copy of the last
-/// page of the old image that was made first. The one in the primary slot
-/// is about to be replaced, and nothing depends on it. It cannot be checked
-/// either, as an install that was interrupted there may have left no mark of
-/// its own. The first page of the new image is the same for a revert.
+/// later revert would. If a page is in both slots, [`Progress::place`] says which
+/// one is looked at. The other one may be about to be replaced, and cannot be
+/// checked, as an install that was interrupted there may have left no mark of its
+/// own. Or the new image may have written over it, and it is repaired.
 ///
-/// To find how far it got, a swap stops at the first copy that is not
-/// complete. It would only find a wrong entry after that once it got there,
-/// with part of the primary slot already replaced.
+/// To find how far it got, a swap only looks at what its copies replace. It would
+/// only find a wrong source once it got there, with part of the primary slot
+/// already replaced.
 pub(crate) fn check_pages(
     devices: &[&mut dyn Flash],
     table: &Table,
@@ -174,13 +171,13 @@ pub(crate) fn check_pages(
     let pages = table.pages();
     for index in 0..table.count() {
         for image in [Image::Old, Image::New] {
-            let expected = match image {
-                Image::Old => table.old_hash(devices, index)?,
-                Image::New => table.new_hash(devices, index)?,
-            };
+            if index >= pages.count(progress.size(image)) {
+                continue;
+            }
+            let expected = table.hash(devices, image, index)?;
             let (page, reading) = progress.place(pages, image, index);
-            let contents = pages
-                .contents(devices, &page, reading, buffer.data())
+            let contents = page
+                .contents(devices, reading, buffer.data())
                 .map_err(|error| match error {
                     Error::Ecc => Error::PageMismatch,
                     error => error,

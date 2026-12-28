@@ -28,7 +28,7 @@ fn decode(rom: &mut Rom) -> Outcome {
     let (range, moves_after) = (rom.range, rom.moves_after);
     let devices: &[&mut dyn Flash] = &[rom];
     let layout = Layout::new(devices, primary, upgrade).unwrap();
-    let pages = Pages::from_layout(devices, &layout).unwrap();
+    let pages = Pages::from_layout(&layout).unwrap();
     let views = [
         ImageView::requested(&pages),
         ImageView::primary(&pages, Reading::Stable),

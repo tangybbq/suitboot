@@ -11,7 +11,7 @@ use crate::front_end::{FrontEnd, TrustAnchor};
 use crate::image::ImageView;
 use crate::layout::Layout;
 use crate::marks::Mark;
-use crate::pages::{Pages, Reading};
+use crate::pages::{Pages, Reading, Sizes};
 use crate::swap::{Direction, Swap};
 use crate::table::Table;
 use crate::upgrade::{Task, Upgrade};
@@ -43,7 +43,7 @@ pub fn boot(
     anchors: &[TrustAnchor],
     buffer: &mut Buffer<'_>,
 ) -> Result<Start, Error> {
-    let pages = Pages::from_layout(devices, layout)?;
+    let pages = Pages::from_layout(layout)?;
     let reading = match upgrade(devices, layout, &pages, anchors, buffer) {
         Err(Error::PowerLoss) => return Err(Error::PowerLoss),
         // Whatever went wrong, there may still be a good image there. It is
@@ -159,15 +159,15 @@ fn install(
     let Some(front_end) = open_requested(devices, pages, anchors, buffer)? else {
         return Ok(None);
     };
-    let Some(old_count) = count_of_old(devices, pages, anchors, buffer)? else {
+    let Some(old_size) = size_of_old(devices, pages, anchors, buffer)? else {
         return replace(devices, pages, upgrade, &front_end, buffer);
     };
     if is_refused {
         // The table is wrong, but there is an image to start.
         return Ok(None);
     }
-    let count = pages.count_for(front_end.size()).max(old_count);
-    let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, count));
+    let sizes = Sizes::new(old_size, front_end.size());
+    let pending = PendingSwap::new(upgrade, Begin::Prepare(layout, sizes));
     let image = ImageView::requested(pages);
     let is_done = swap(devices, &front_end, image, pending, buffer)?;
     Ok(is_done.then_some(Mark::Testing))
@@ -184,13 +184,15 @@ fn open_requested(
     let image = ImageView::requested(pages);
     match FrontEnd::open(devices, &image, anchors, buffer) {
         Err(error) if is_wrong(error) => Ok(None),
-        result => result.map(|front_end| Some(front_end).filter(|it| it.size() <= image.size())),
+        result => {
+            result.map(|front_end| Some(front_end).filter(|it| pages.has_room_for(it.size())))
+        }
     }
 }
 
-/// How many pages the old image has, or `None` if there is none that could be
-/// started. That one is lost, so one wrong read must not be enough for it.
-fn count_of_old(
+/// The size of the old image, or `None` if there is none that could be started.
+/// That one is lost, so one wrong read must not be enough for it.
+fn size_of_old(
     devices: &mut [&mut dyn Flash],
     pages: &Pages,
     anchors: &[TrustAnchor],
@@ -199,7 +201,7 @@ fn count_of_old(
     for _ in 0..2 {
         match check_primary(devices, pages, Reading::Unstable, anchors, buffer) {
             Err(error) if is_wrong(error) => (),
-            result => return Ok(Some(pages.count_for(result?.0.size()))),
+            result => return Ok(Some(result?.0.size())),
         }
     }
     Ok(None)
@@ -214,8 +216,7 @@ fn replace(
     front_end: &FrontEnd,
     buffer: &mut Buffer<'_>,
 ) -> Result<Option<Mark>, Error> {
-    let begin = Begin::Replace(pages.count_for(front_end.size()));
-    let pending = PendingSwap::new(upgrade, begin);
+    let pending = PendingSwap::new(upgrade, Begin::Replace(front_end.size()));
     let image = ImageView::requested(pages);
     let is_done = swap(devices, front_end, image, pending, buffer)?;
     Ok(is_done.then_some(Mark::Finished))
@@ -263,6 +264,11 @@ fn resume(
         Err(error) if is_wrong(error) => return Ok(false),
         result => result?,
     };
+    // The bootloader made the table from this. If it says something else, the swap
+    // would not end with this image, or would read past the end of it.
+    if front_end.size() != image.size() {
+        return Ok(false);
+    }
     let pending = PendingSwap::new(upgrade, Begin::Resume(found, mark));
     swap(devices, &front_end, image, pending, buffer)
 }

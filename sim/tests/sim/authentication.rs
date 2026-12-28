@@ -15,11 +15,11 @@ use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
 
 use crate::damage::{Action, Snapshot, Snapshots, refusing};
-use crate::hash_swap::{Code, Room, WrongRead, save_last_page};
+use crate::hash_swap::{Code, Room, WrongRead, copy_in_advance};
 use crate::hash_table::is_sectored;
 use crate::part;
 use crate::swap::tiny;
-use crate::upgrades::download;
+use crate::upgrades::{anchors, download};
 
 upgrade_on_both_in_parts! {
     a_new_image_that_is_not_accepted_is_not_installed,
@@ -38,14 +38,17 @@ upgrade_on_both! {
     a_damaged_page_is_not_put_back_from_its_copy,
     a_wrong_read_during_the_swap_does_not_end_the_request,
     an_image_that_is_longer_than_the_table_is_not_installed,
+    a_table_with_other_sizes_does_no_harm,
+    a_damaged_copy_of_a_longer_old_image_stops_the_revert,
     nothing_is_written_if_nothing_is_accepted,
     a_mark_that_cannot_be_written_does_not_stop_a_good_image,
 }
 
-/// Boot, and count the points before the first change to the primary slot. Until
-/// then, the bootloader only prepares the swap.
+/// Boot, and count the points before the first change to the old image, which has `old`
+/// bytes. Until then, the bootloader only prepares the swap. It can write after that image.
 pub fn points_to_prepare(
     machine: &mut Machine,
+    old: u32,
     boot: impl FnOnce(&mut [&mut dyn Flash]) -> Result<(), Error>,
 ) -> u64 {
     let config = machine.config().clone();
@@ -59,7 +62,7 @@ pub fn points_to_prepare(
                 Call::Erase(device, offset, _) => (device, offset, true),
                 _ => continue,
             };
-            let range = slot.offset()..slot.offset() + slot.size();
+            let range = slot.offset()..slot.offset() + old;
             if device == slot.device() && range.contains(&offset) {
                 break;
             }
@@ -116,7 +119,8 @@ impl System {
     }
 
     fn boot_on(&self, devices: &mut [&mut dyn Flash]) -> Result<Start, Error> {
-        let anchors: Vec<_> = self.accepted.iter().map(Image::trust_anchor).collect();
+        let accepted: Vec<_> = self.accepted.iter().collect();
+        let (anchors, _) = anchors(&accepted);
         let slots = self.config.slots();
         self.code.boot(devices, slots, &anchors, &mut self.buffer())
     }
@@ -155,7 +159,7 @@ impl System {
             self.upgrade(&mut machine, new).unwrap();
             machine
         };
-        let limit = points_to_prepare(&mut requested(), |devices| {
+        let limit = points_to_prepare(&mut requested(), self.image(old).size(), |devices| {
             self.boot_on(devices).map(|_| ())
         });
         let mut machine = requested();
@@ -503,7 +507,8 @@ fn a_wrong_entry_in_the_table_is_found_before_the_swap(code: Code) {
                 system.accept(&[old, new]);
                 // Now that the table has been written, this is the good image.
                 machine.load(slot, 0, &system.image(pages));
-                save_last_page(&mut machine, system.room, most as u32);
+                let images = [old, new].map(|pages| system.image(pages));
+                copy_in_advance(&mut machine, system.room, &images[0], &images[1]);
 
                 let before = system.pages(&machine);
                 for _ in 0..2 {
@@ -637,6 +642,40 @@ fn a_damaged_copy_of_the_last_page_stops_the_install(code: Code) {
     }
 }
 
+/// A revert repairs the end of a longer old image from the copy in the upgrade slot. If
+/// that is damaged, it is found before anything in the primary slot is written, though
+/// the page there may look right.
+fn a_damaged_copy_of_a_longer_old_image_stops_the_revert(code: Code) {
+    let mut configs = configs();
+    configs.push(Config::tiny_sectored().with_unreadable_erased());
+    for config in configs {
+        for (old, new) in [("ab", "c"), ("ab/", "c."), ("abc", "d")] {
+            let system = System::new(code, &config, &[old, new]);
+            let old_size = system.image(old).size();
+            if old.len() == 3 && !old.ends_with('/') && system.room.pages(&config) < 3 {
+                continue;
+            }
+            let page_size = config.page_size();
+            // The old image goes one page further in the upgrade slot.
+            for offset in page_size..old_size {
+                let mut machine = Machine::new(&config, 1, Unstable::Varying);
+                system.load(&mut machine, old);
+                system.upgrade(&mut machine, new).unwrap();
+                assert_eq!(system.run(&mut machine), Ok(()));
+                assert!(system.has(&machine, new));
+                let at = page_size + offset;
+                machine.corrupt(config.slots().upgrade(), at, 1 << (offset % 8));
+                for _ in 0..2 {
+                    let changes = changes_to_primary(&system, &mut machine);
+                    assert_eq!(changes, 0, "byte {offset} of {old}: {config}");
+                    assert!(system.has(&machine, new), "byte {offset}: {config}");
+                }
+                system.clean_up(&mut machine).unwrap();
+            }
+        }
+    }
+}
+
 /// If the new image is refused before the install has begun, the primary slot
 /// is good. Nothing in it is written, not even with what it already holds.
 fn a_refused_image_does_not_change_the_primary_slot(code: Code) {
@@ -748,6 +787,86 @@ fn an_image_that_is_longer_than_the_table_is_not_installed(code: Code) {
         assert!(system.pages(&machine) == before);
         system.clean_up(&mut machine).unwrap();
     }
+}
+
+/// The table is valid, but one size in it is not that of the image, or the two are
+/// exchanged. The hashes in it are of what is there, up to those sizes. If the new image
+/// is not as long as it says, that is not installed. If it is the old one, that does not
+/// come back.
+fn a_table_with_other_sizes_does_no_harm(code: Code) {
+    let (mut refused, mut kept) = (0, 0);
+    for config in configs() {
+        let slots = config.slots();
+        for (old, new) in [("ab/", "c/"), ("a/", "bc/"), ("ab", "cd/"), ("a/", "b.")] {
+            let system = System::new(code, &config, &[old, new]);
+            let [old_size, new_size] = [old, new].map(|pages| system.image(pages).size());
+            let page = config.page_size();
+            let forged = [
+                (new_size, old_size),
+                (old_size - 1, new_size),
+                (old_size + 1, new_size),
+                (old_size, new_size - 1),
+                (old_size, new_size + 1),
+                (old_size + page, new_size),
+                (old_size, new_size + page),
+                (1, 1),
+                (system.room.image, system.room.image),
+            ];
+            for (forged_old, forged_new) in forged {
+                if forged_old.max(forged_new) > system.room.image {
+                    continue;
+                }
+                let what = format!("{old} to {new}, {forged_old:#x}, {forged_new:#x}: {config}");
+                let mut machine = system.prepared(old, new);
+                machine.allow_all_reads();
+                // Make it with the pages as they are, before "started" goes back.
+                let trailer = system.room.trailer;
+                let good =
+                    machine.inspect(slots.upgrade(), trailer, slots.upgrade().size() - trailer);
+                let good = good.unwrap();
+                let mut other = Machine::new(&config, 1, Unstable::Varying);
+                for slot in [slots.primary(), slots.upgrade()] {
+                    let end = if slot == slots.upgrade() {
+                        trailer
+                    } else {
+                        slot.size()
+                    };
+                    other.load_bytes(slot, 0, &machine.inspect(slot, 0, end).unwrap());
+                }
+                let before = other
+                    .inspect(slots.upgrade(), trailer, good.len() as u32)
+                    .unwrap();
+                let sizes = suitboot::table::Sizes::new(forged_old, forged_new);
+                code.write_table(&mut other.devices(), slots, sizes, &mut system.buffer())
+                    .unwrap();
+                let table = other
+                    .inspect(slots.upgrade(), trailer, good.len() as u32)
+                    .unwrap();
+                let len = crate::hash_table::table_len(&before, &table);
+                let unit = config.devices()[slots.upgrade().device()].write_size() as usize;
+                let len = len.next_multiple_of(unit);
+                machine.load_bytes(slots.upgrade(), trailer, &table[..len]);
+
+                let pages = system.pages(&machine);
+                assert_eq!(system.run(&mut machine), Ok(()), "{what}");
+                if forged_new != new_size {
+                    assert!(system.has(&machine, old), "{what}");
+                    assert!(system.pages(&machine) == pages, "{what}");
+                    refused += 1;
+                }
+                for _ in 0..2 {
+                    assert_eq!(system.run(&mut machine), Ok(()), "{what}");
+                }
+                if system.has(&machine, new) {
+                    // The old image cannot come back, as the table has another size.
+                    kept += 1;
+                }
+                system.clean_up(&mut machine).unwrap();
+            }
+        }
+    }
+    println!("{refused} refused, {kept} kept");
+    assert!(refused > 0 && kept > 0);
 }
 
 /// If neither image is accepted, nothing is started and nothing is written.

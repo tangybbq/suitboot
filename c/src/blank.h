@@ -20,6 +20,14 @@
 #include "suitboot/error.h"
 #include "suitboot/flash.h"
 
+/*
+ * The value of every byte that is blank.
+ *
+ * It is also what a write is padded with, where an image or the table ends
+ * within a write unit.
+ */
+uint8_t sb_blank_value(const struct sb_flash *flash);
+
 /* Make whole pages blank, whatever they hold. */
 enum sb_error sb_blank_wipe(struct sb_flash *flash, uint32_t offset,
 			    uint32_t size, const struct sb_buffer *buffer);

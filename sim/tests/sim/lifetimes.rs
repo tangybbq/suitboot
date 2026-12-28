@@ -23,7 +23,7 @@ use suitboot::hash::Hasher;
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::is_sectored;
 use crate::swap::tiny;
-use crate::upgrades::{download, most_losses};
+use crate::upgrades::{anchors, download, most_losses};
 use crate::{part, seeds};
 
 upgrade_on_both_in_parts! {
@@ -132,13 +132,12 @@ struct Record {
     states: Vec<State>,
     /// How often a device had run out of rewrites when this was requested.
     exhausted: u32,
-    /// What the primary slot has with each image, as far as both of them go.
-    old: Vec<u8>,
-    new: Vec<u8>,
+    old: Image,
+    new: Image,
 }
 
 impl Record {
-    fn new(old: Vec<u8>) -> Self {
+    fn new(old: Image) -> Self {
         Record {
             step: 0,
             states: vec![State::Idle],
@@ -162,27 +161,35 @@ impl Record {
         self.states.iter().all(|&state| condition(state))
     }
 
-    /// Only keep the states that agree with what a boot did.
-    fn boot(&mut self, primary: &[u8], changed: bool) {
+    /// Only keep the states that agree with what a boot did. `has_old` and `has_new` are
+    /// whether the primary slot has these images.
+    fn boot(&mut self, has_old: bool, has_new: bool, changed: bool) {
         let before = self.states.clone();
-        let (old, new) = (self.old.clone(), self.new.clone());
         self.update(|state| {
             let (after, is_new) = state.after_boot(changed);
-            let expected = if is_new { &new } else { &old };
-            Vec::from_iter((primary == expected).then_some(after))
+            let is_expected = if is_new { has_new } else { has_old };
+            Vec::from_iter(is_expected.then_some(after))
         });
         assert!(
             !self.states.is_empty(),
             "wrong image after {before:?}: {}",
-            if primary == new {
+            if has_new {
                 "the new one"
-            } else if primary == old {
+            } else if has_old {
                 "the old one"
             } else {
                 "it is broken"
             }
         );
     }
+}
+
+/// See [`Lifetime::accepted`].
+struct Accepted {
+    images: Vec<Image>,
+    anchors: Vec<TrustAnchor>,
+    /// Whether no read has to go past the end of one. See [`anchors`].
+    is_distinct: bool,
 }
 
 /// A sequence of upgrades on one configuration.
@@ -199,7 +206,7 @@ struct Lifetime {
     buffer: usize,
     record: RefCell<Option<Record>>,
     /// Every image, and what makes the bootloader accept it.
-    accepted: OnceCell<(Vec<Image>, Vec<TrustAnchor>)>,
+    accepted: OnceCell<Accepted>,
 }
 
 impl Lifetime {
@@ -254,26 +261,25 @@ impl Lifetime {
         })
     }
 
-    fn accepted(&self) -> &(Vec<Image>, Vec<TrustAnchor>) {
+    fn accepted(&self) -> &Accepted {
         self.accepted.get_or_init(|| {
             let names = self.names().into_iter();
-            let mut images: Vec<_> = names.map(|pages| self.image(pages)).collect();
+            let images: Vec<_> = names.map(|pages| self.image(pages)).collect();
             // A blank image can still be the start of another. The first that
             // matches is used, and says how much there is to move.
-            images.sort_by_key(|image| std::cmp::Reverse(image.data().len()));
-            let anchors = images.iter().map(Image::trust_anchor).collect();
-            (images, anchors)
+            let (anchors, is_distinct) = anchors(&images.iter().collect::<Vec<_>>());
+            Accepted {
+                images,
+                anchors,
+                is_distinct,
+            }
         })
     }
 
-    fn primary(&self, machine: &Machine, len: usize) -> Vec<u8> {
+    /// Whether the primary slot has this image.
+    fn has(&self, machine: &Machine, image: &Image) -> bool {
         let slot = self.config.slots().primary();
-        machine.inspect(slot, 0, len as u32).unwrap_or_default()
-    }
-
-    /// The size of the part that a swap of `count` pages moves.
-    fn len(&self, count: usize) -> u32 {
-        self.room.image.min(count as u32 * self.config.page_size())
+        machine.check_image(slot, 0, image).is_ok()
     }
 
     fn scenario(&self) -> Scenario<'_> {
@@ -291,9 +297,9 @@ impl Lifetime {
             &self.config,
             |machine| {
                 let slot = self.config.slots().primary();
-                machine.load(slot, 0, &self.image(&self.first));
-                let primary = self.primary(machine, self.room.image as usize);
-                self.record.replace(Some(Record::new(primary)));
+                let first = self.image(&self.first);
+                machine.load(slot, 0, &first);
+                self.record.replace(Some(Record::new(first)));
             },
             |machine| {
                 let mut record = self.record.borrow_mut();
@@ -323,12 +329,12 @@ impl Lifetime {
         check_marks(machine, self.room);
         let slots = self.config.slots();
         let points = machine.board().points();
-        let (images, anchors) = self.accepted();
+        let accepted = self.accepted();
         let buffer = &mut vec![0; self.buffer];
         let result = self
             .code
-            .boot(&mut machine.devices(), slots, anchors, buffer);
-        let primary = self.primary(machine, record.old.len());
+            .boot(&mut machine.devices(), slots, &accepted.anchors, buffer);
+        let has_new = self.has(machine, &record.new);
         let stable = machine.check_stable_in(slots.primary(), 0..slots.primary().size());
         // This is the only reason to give up a request here. The application then
         // has to be able to clean up, and ask again.
@@ -339,13 +345,14 @@ impl Lifetime {
             });
         }
         if result == Err(Error::PowerLoss) {
-            let installed = stable.is_ok() && primary == record.new;
+            let installed = stable.is_ok() && has_new;
             record.update(|state| state.after_lost_boot(installed));
             return Err(Error::PowerLoss);
         }
-        machine.check_start(&result?, images).unwrap();
+        machine.check_start(&result?, &accepted.images).unwrap();
         stable.unwrap();
-        record.boot(&primary, machine.board().points() != points);
+        let has_old = self.has(machine, &record.old);
+        record.boot(has_old, has_new, machine.board().points() != points);
         if record.all(State::is_over) {
             machine.board().upgrade_finished();
         }
@@ -368,7 +375,7 @@ impl Lifetime {
                 self.check_finished(machine, record);
                 *record = Record {
                     step: record.step + 1,
-                    ..Record::new(self.primary(machine, self.room.image as usize))
+                    ..Record::new(self.image(self.running(record.step + 1)))
                 };
                 continue;
             }
@@ -415,7 +422,6 @@ impl Lifetime {
         image: &Image,
     ) -> Result<(), Error> {
         let slots = self.config.slots();
-        let page_size = self.config.page_size();
         let mut buffer = vec![0; self.buffer];
         self.code
             .clean_up(&mut machine.devices(), slots, &mut buffer)?;
@@ -423,14 +429,11 @@ impl Lifetime {
 
         download(machine, self.room, image)?;
         // The step before this left the image that is running.
-        let running = match record.step {
-            0 => self.first.len(),
-            step => self.running(step),
-        };
-        let count = running.max(image.data().len().div_ceil(page_size as usize));
-        let len = self.len(count);
-        record.old = machine.inspect(slots.primary(), 0, len).unwrap();
-        record.new = machine.inspect(slots.upgrade(), 0, len).unwrap();
+        record.old = self.image(self.running(record.step));
+        record.new = image.clone();
+        if self.accepted().is_distinct {
+            machine.limit_reads(self.room.trailer, record.old.size(), image.size());
+        }
         record.exhausted = machine.exhausted();
         let result = self
             .code
@@ -442,25 +445,24 @@ impl Lifetime {
         result
     }
 
-    /// How many pages the image has that is running before a step.
-    fn running(&self, step: usize) -> usize {
+    /// The pages of the image that is running before a step.
+    fn running(&self, step: usize) -> &str {
         self.steps[..step]
             .iter()
             .rev()
             .find(|step| step.keep)
-            .map_or(self.first.len(), |step| step.image.len())
+            .map_or(&self.first, |step| &step.image)
     }
 
     /// Check that the other image is where it should be.
     fn check_finished(&self, machine: &Machine, record: &Record) {
-        let (start, expected) = if record.states == [State::Confirmed] {
-            (self.config.page_size(), &record.old)
+        let (page, expected) = if record.states == [State::Confirmed] {
+            (1, &record.old)
         } else {
             (0, &record.new)
         };
         let slot = self.config.slots().upgrade();
-        let found = machine.inspect(slot, start, expected.len() as u32);
-        assert_eq!(found.as_ref(), Ok(expected), "in the upgrade slot");
+        machine.check_image(slot, page, expected).unwrap();
     }
 
     /// Check that nothing can replace an upgrade that is under way.
@@ -824,13 +826,22 @@ fn sample(code: Code, search: impl Fn(&Config) -> Search, index: usize) {
         for walk in 0..walks {
             let seed = number as u64 * 1000 + walk;
             let mut rng = Rng::new(seed);
-            let mut size = || 1 + rng.below(most);
-            let sizes = [size(), size(), size(), size()];
-            let (first, second) = random_pages(&mut rng, sizes[0], sizes[1]);
-            let (third, fourth) = random_pages(&mut rng, sizes[2], sizes[3]);
-            let text = format!("!{second} +{second} +{third} !{fourth}");
-            let mut lifetime = Lifetime::new(code, config, &first, steps(&text));
-            lifetime.image_seed = seed;
+            // If a blank image is the start of another, a copy that is made in advance can
+            // turn one into the other. An image with metadata says how long it is.
+            let mut lifetime = loop {
+                let mut size = || 1 + rng.below(most);
+                let sizes = [size(), size(), size(), size()];
+                let (first, second) = random_pages(&mut rng, sizes[0], sizes[1]);
+                let (third, fourth) = random_pages(&mut rng, sizes[2], sizes[3]);
+                let [second, third, fourth] =
+                    [second, third, fourth].map(|pages| pages + ["", "/", "."][rng.below(3)]);
+                let text = format!("!{second} +{second} +{third} !{fourth}");
+                let mut lifetime = Lifetime::new(code, config, &first, steps(&text));
+                lifetime.image_seed = seed;
+                if lifetime.accepted().is_distinct {
+                    break lifetime;
+                }
+            };
             lifetime.probe = true;
             lifetime.buffer += rng.below(config.page_size() as usize);
             match search(config).sample(&lifetime.scenario(), seed..seed + 3) {

@@ -8,7 +8,7 @@
 #include "trailer.h"
 
 /* The version of the format.  This is neither value that erased flash has. */
-#define VERSION 1
+#define VERSION 2
 
 /* Where the entries start. */
 #define ENTRIES (SB_TABLE_HEADER_SIZE + SB_TABLE_HASH_SIZE)
@@ -30,26 +30,28 @@ static uint32_t get_le32(const uint8_t bytes[4])
 }
 
 static void encode_header(uint8_t header[SB_TABLE_HEADER_SIZE],
-			  uint32_t count)
+			  const struct sb_sizes *sizes)
 {
 	for (size_t i = 0; i < SB_TABLE_HEADER_SIZE; i++) {
 		header[i] = 0;
 	}
 	header[0] = VERSION;
 	header[1] = SB_HASH_FUNCTION;
-	put_le32(&header[8], count);
+	put_le32(&header[8], sizes->old_image);
+	put_le32(&header[12], sizes->new_image);
 }
 
 /*
- * Get the number of pages, which has not been checked.  This is false if the
- * header is not what this version writes for it, with this hash function.
+ * Get the sizes, which have not been checked.  This is false if the header is
+ * not what this version writes for them, with this hash function.
  */
 static bool decode_header(const uint8_t header[SB_TABLE_HEADER_SIZE],
-			  uint32_t *count)
+			  struct sb_sizes *sizes)
 {
-	*count = get_le32(&header[8]);
+	sizes->old_image = get_le32(&header[8]);
+	sizes->new_image = get_le32(&header[12]);
 	uint8_t expected[SB_TABLE_HEADER_SIZE];
-	encode_header(expected, *count);
+	encode_header(expected, sizes);
 	for (size_t i = 0; i < SB_TABLE_HEADER_SIZE; i++) {
 		if (header[i] != expected[i]) {
 			return false;
@@ -59,8 +61,7 @@ static bool decode_header(const uint8_t header[SB_TABLE_HEADER_SIZE],
 }
 
 /* Find the pages of a layout, and the space for the table. */
-static enum sb_error find_space(const struct sb_flash *devices,
-				const struct sb_layout *layout,
+static enum sb_error find_space(const struct sb_layout *layout,
 				struct sb_pages *pages,
 				struct sb_table_space *space)
 {
@@ -69,7 +70,7 @@ static enum sb_error find_space(const struct sb_flash *devices,
 	if (error != SB_OK) {
 		return error;
 	}
-	sb_pages_init(pages, devices, layout, &trailers);
+	sb_pages_init(pages, layout, &trailers);
 	*space = *sb_trailers_table(&trailers);
 	sb_trailers_deinit(&trailers);
 	return SB_OK;
@@ -125,14 +126,11 @@ static enum sb_error check_hash(const struct sb_flash *flash, uint32_t offset,
 	return error;
 }
 
-/*
- * Check the table at `offset`, for images of at most `most` pages, and give its
- * number of pages.
- */
+/* Check the header and the hash of the table at `offset`.  Give the sizes. */
 static enum sb_error check_table(const struct sb_flash *flash,
-				 uint32_t offset, uint32_t most,
+				 uint32_t offset, const struct sb_pages *pages,
 				 const struct sb_buffer *buffer,
-				 uint32_t *count)
+				 struct sb_sizes *sizes)
 {
 	uint8_t header[SB_TABLE_HEADER_SIZE];
 	enum sb_error error = sb_flash_read_unstable(flash, offset, header,
@@ -147,12 +145,40 @@ static enum sb_error check_table(const struct sb_flash *flash,
 		return error;
 	}
 
-	/* The size can only be calculated once the count is known to fit. */
-	if (!decode_header(header, count) || *count == 0 || *count > most) {
+	/*
+	 * Anyone could have written the sizes, so nothing is worked out from
+	 * them before it is known that both images fit.
+	 */
+	if (!decode_header(header, sizes) ||
+	    !sb_pages_has_room_for_both(pages, sizes)) {
 		return SB_ERROR_INVALID_TABLE;
 	}
-	return check_hash(flash, offset, sb_table_size(*count), header,
-			  expected, buffer);
+	return check_hash(flash, offset,
+			  sb_table_size(sb_pages_larger_count(pages, sizes)),
+			  header, expected, buffer);
+}
+
+/* Check the hashes of the pages that only the other image has. */
+static enum sb_error check_missing(const struct sb_table *table,
+				   const struct sb_flash *devices,
+				   enum sb_image image)
+{
+	const uint8_t no_page[SB_PAGE_HASH_SIZE] = { 0 };
+	uint32_t page = sb_pages_count(&table->pages,
+				       sb_sizes_of(&table->sizes, image));
+	while (page < sb_table_count(table)) {
+		uint8_t hash[SB_PAGE_HASH_SIZE];
+		enum sb_error error =
+			sb_table_hash(table, devices, image, page, hash);
+		if (error != SB_OK) {
+			return error;
+		}
+		if (!sb_page_hash_equals(hash, no_page)) {
+			return SB_ERROR_INVALID_TABLE;
+		}
+		page++;
+	}
+	return SB_OK;
 }
 
 enum sb_error sb_table_open(struct sb_table *table,
@@ -162,20 +188,27 @@ enum sb_error sb_table_open(struct sb_table *table,
 {
 	struct sb_pages pages;
 	struct sb_table_space space;
-	enum sb_error error = find_space(devices, layout, &pages, &space);
+	enum sb_error error = find_space(layout, &pages, &space);
 	if (error != SB_OK) {
 		return error;
 	}
 
 	const struct sb_slot *slot = sb_pages_upgrade_slot(&pages);
 	uint32_t offset = sb_slot_offset(slot) + sb_table_space_offset(&space);
-	uint32_t count;
-	error = check_table(&devices[sb_slot_device(slot)], offset,
-			    sb_pages_largest_count(&pages), buffer, &count);
+	struct sb_sizes sizes;
+	error = check_table(&devices[sb_slot_device(slot)], offset, &pages,
+			    buffer, &sizes);
 	if (error == SB_OK) {
 		table->pages = pages;
 		table->offset = offset;
-		table->count = count;
+		table->sizes = sizes;
+		error = check_missing(table, devices, SB_IMAGE_OLD);
+		if (error == SB_OK) {
+			error = check_missing(table, devices, SB_IMAGE_NEW);
+		}
+		if (error != SB_OK) {
+			sb_table_deinit(table);
+		}
 	}
 	sb_pages_deinit(&pages);
 	/* The table may be unstable, so this only says that it is bad. */
@@ -184,13 +217,18 @@ enum sb_error sb_table_open(struct sb_table *table,
 
 void sb_table_deinit(struct sb_table *table)
 {
-	table->count = 0;
+	table->sizes = (struct sb_sizes){ 0 };
 	sb_pages_deinit(&table->pages);
+}
+
+const struct sb_sizes *sb_table_sizes(const struct sb_table *table)
+{
+	return &table->sizes;
 }
 
 uint32_t sb_table_count(const struct sb_table *table)
 {
-	return table->count;
+	return sb_pages_larger_count(&table->pages, &table->sizes);
 }
 
 const struct sb_pages *sb_table_pages(const struct sb_table *table)
@@ -198,12 +236,13 @@ const struct sb_pages *sb_table_pages(const struct sb_table *table)
 	return &table->pages;
 }
 
-static enum sb_error read_hash(const struct sb_table *table,
-			       const struct sb_flash *devices, uint32_t page,
-			       uint32_t within_entry,
-			       uint8_t hash[SB_PAGE_HASH_SIZE])
+enum sb_error sb_table_hash(const struct sb_table *table,
+			    const struct sb_flash *devices,
+			    enum sb_image image, uint32_t page,
+			    uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	const struct sb_slot *slot = sb_pages_upgrade_slot(&table->pages);
+	uint32_t within_entry = image == SB_IMAGE_OLD ? 0 : SB_PAGE_HASH_SIZE;
 	uint32_t offset = table->offset + ENTRIES +
 			  page * SB_TABLE_ENTRY_SIZE + within_entry;
 	enum sb_error error =
@@ -212,36 +251,49 @@ static enum sb_error read_hash(const struct sb_table *table,
 	return error == SB_ERROR_ECC ? SB_ERROR_INVALID_TABLE : error;
 }
 
-enum sb_error sb_table_old_hash(const struct sb_table *table,
-				const struct sb_flash *devices, uint32_t page,
-				uint8_t hash[SB_PAGE_HASH_SIZE])
-{
-	return read_hash(table, devices, page, 0, hash);
-}
-
-enum sb_error sb_table_new_hash(const struct sb_table *table,
-				const struct sb_flash *devices, uint32_t page,
-				uint8_t hash[SB_PAGE_HASH_SIZE])
-{
-	return read_hash(table, devices, page, SB_PAGE_HASH_SIZE, hash);
-}
-
 /*
- * The page that a hash in the table is of, where `position` counts the
- * hashes: a page of the old image, and then the same one of the new image.
+ * Work out a hash in the table, where `position` counts the hashes: a page of
+ * the old image, and then the same one of the new image.  If the image does not
+ * have that page, there is nothing to read, and this gives zero.  The rest is
+ * the same as for sb_page_contents().
  */
-static struct sb_page hashed_page(const struct sb_pages *pages,
-				  uint32_t position)
+static enum sb_error hash_at(const struct sb_pages *pages,
+			     const struct sb_flash *devices,
+			     const struct sb_sizes *sizes, uint32_t position,
+			     enum sb_reading reading, uint8_t *buf, size_t len,
+			     uint8_t hash[SB_PAGE_HASH_SIZE])
 {
+	enum sb_image image = position % 2 == 0 ? SB_IMAGE_OLD : SB_IMAGE_NEW;
 	uint32_t index = position / 2;
-	return position % 2 == 0 ? sb_pages_primary(pages, index) :
-				   sb_pages_upgrade(pages, SB_IMAGE_NEW, index);
+	uint32_t size = sb_sizes_of(sizes, image);
+	struct sb_contents contents = { .hash = { 0 } };
+	if (index < sb_pages_count(pages, size)) {
+		/* This is where both images are before an install. */
+		struct sb_page page =
+			image == SB_IMAGE_OLD ?
+				sb_pages_primary(pages, index, size) :
+				sb_pages_upgrade(pages, image, index, size);
+		enum sb_error error = sb_page_contents(
+			&page, devices, reading, buf, len, &contents);
+		if (error != SB_OK) {
+			return error;
+		}
+	}
+	for (size_t i = 0; i < SB_PAGE_HASH_SIZE; i++) {
+		hash[i] = contents.hash[i];
+	}
+	return SB_OK;
 }
 
 void sb_table_place_init(struct sb_table_place *place,
 			 const struct sb_layout *layout,
-			 const struct sb_trailers *trailers, uint32_t count)
+			 const struct sb_trailers *trailers,
+			 const struct sb_sizes *sizes)
 {
+	struct sb_pages pages;
+	sb_pages_init(&pages, layout, trailers);
+	uint32_t count = sb_pages_larger_count(&pages, sizes);
+	sb_pages_deinit(&pages);
 	const struct sb_slot *slot = sb_layout_upgrade(layout);
 	const struct sb_table_space *space = sb_trailers_table(trailers);
 	place->device = sb_slot_device(slot);
@@ -250,7 +302,7 @@ void sb_table_place_init(struct sb_table_place *place,
 				  sb_layout_upgrade_write_size(layout));
 	place->space = sb_table_space_size(space);
 	place->own_pages = sb_table_space_has_own_pages(space);
-	place->count = count;
+	place->sizes = *sizes;
 }
 
 uint32_t sb_table_place_offset(const struct sb_table_place *place)
@@ -306,10 +358,12 @@ enum sb_error sb_table_place_fill(const struct sb_table_place *place,
 	uint8_t *buf = sb_buffer_data(buffer);
 	size_t size = sb_piece_size(len, sb_table_place_end(place) - at);
 	uint8_t start[ENTRIES];
-	encode_header(start, place->count);
+	encode_header(start, &place->sizes);
 	copy_part(&start[SB_TABLE_HEADER_SIZE], SB_TABLE_HASH_SIZE, hash,
 		  SB_PAGE_HASH_SIZE);
 
+	uint32_t end =
+		sb_table_size(sb_pages_larger_count(pages, &place->sizes));
 	size_t done = 0;
 	while (done < size) {
 		/*
@@ -322,24 +376,23 @@ enum sb_error sb_table_place_fill(const struct sb_table_place *place,
 					  &start[offset], ENTRIES - offset);
 			continue;
 		}
-		if (offset >= sb_table_size(place->count)) {
+		if (offset >= end) {
 			/* It is padded to a whole write unit. */
-			buf[done++] = sb_pages_fill(pages);
+			buf[done++] = sb_blank_value(&devices[place->device]);
 			continue;
 		}
 		uint32_t position = (offset - ENTRIES) / SB_PAGE_HASH_SIZE;
 		uint32_t within = (offset - ENTRIES) % SB_PAGE_HASH_SIZE;
-		struct sb_page page = hashed_page(pages, position);
-		struct sb_contents contents;
+		uint8_t page_hash[SB_PAGE_HASH_SIZE];
 		/* The buffer has some left, as there is something to fill. */
-		enum sb_error error = sb_pages_contents(
-			pages, devices, &page, reading, &buf[done],
-			sb_buffer_len(buffer) - done, &contents);
+		enum sb_error error =
+			hash_at(pages, devices, &place->sizes, position,
+				reading, &buf[done],
+				sb_buffer_len(buffer) - done, page_hash);
 		if (error != SB_OK) {
 			return error;
 		}
-		done += copy_part(&buf[done], size - done,
-				  &sb_contents_hash(&contents)[within],
+		done += copy_part(&buf[done], size - done, &page_hash[within],
 				  SB_PAGE_HASH_SIZE - within);
 	}
 	*filled = size;
@@ -372,13 +425,15 @@ enum sb_error sb_table_place_check_until(
 }
 
 enum sb_error sb_table_hash_all(const struct sb_flash *devices,
-				const struct sb_pages *pages, uint32_t count,
+				const struct sb_pages *pages,
+				const struct sb_sizes *sizes,
 				enum sb_reading reading,
 				const struct sb_buffer *buffer,
 				uint8_t hash[SB_PAGE_HASH_SIZE])
 {
 	uint8_t header[SB_TABLE_HEADER_SIZE];
-	encode_header(header, count);
+	encode_header(header, sizes);
+	uint32_t count = sb_pages_larger_count(pages, sizes);
 	struct sb_hasher hasher;
 	enum sb_error error = sb_hasher_init(&hasher);
 	if (error != SB_OK) {
@@ -386,14 +441,12 @@ enum sb_error sb_table_hash_all(const struct sb_flash *devices,
 	}
 	error = sb_hasher_update(&hasher, header, sizeof(header));
 	for (uint32_t i = 0; error == SB_OK && i < 2 * count; i++) {
-		struct sb_page page = hashed_page(pages, i);
-		struct sb_contents contents;
-		error = sb_pages_contents(pages, devices, &page, reading,
-					  sb_buffer_data(buffer),
-					  sb_buffer_len(buffer), &contents);
+		uint8_t page_hash[SB_PAGE_HASH_SIZE];
+		error = hash_at(pages, devices, sizes, i, reading,
+				sb_buffer_data(buffer), sb_buffer_len(buffer),
+				page_hash);
 		if (error == SB_OK) {
-			error = sb_hasher_update(&hasher,
-						 sb_contents_hash(&contents),
+			error = sb_hasher_update(&hasher, page_hash,
 						 SB_PAGE_HASH_SIZE);
 		}
 	}
@@ -465,7 +518,7 @@ static enum sb_error write_at(struct sb_flash *devices,
 	}
 	uint8_t hash[SB_PAGE_HASH_SIZE];
 	if (error == SB_OK) {
-		error = sb_table_hash_all(devices, pages, place->count,
+		error = sb_table_hash_all(devices, pages, &place->sizes,
 					  SB_READING_STABLE, buffer, hash);
 	}
 	if (error == SB_OK && place->own_pages) {
@@ -478,7 +531,8 @@ static enum sb_error write_at(struct sb_flash *devices,
 }
 
 enum sb_error sb_table_write(struct sb_flash *devices,
-			     const struct sb_layout *layout, uint32_t count,
+			     const struct sb_layout *layout,
+			     const struct sb_sizes *sizes,
 			     struct sb_buffer *buffer)
 {
 	struct sb_trailers trailers;
@@ -486,16 +540,16 @@ enum sb_error sb_table_write(struct sb_flash *devices,
 	if (error != SB_OK) {
 		return error;
 	}
-	if (count == 0 || count > sb_trailers_largest_count(&trailers)) {
-		error = SB_ERROR_PAGE_COUNT;
+	struct sb_pages pages;
+	sb_pages_init(&pages, layout, &trailers);
+	if (!sb_pages_has_room_for_both(&pages, sizes)) {
+		error = SB_ERROR_IMAGE_SIZE;
 	} else {
-		struct sb_pages pages;
 		struct sb_table_place place;
-		sb_pages_init(&pages, devices, layout, &trailers);
-		sb_table_place_init(&place, layout, &trailers, count);
+		sb_table_place_init(&place, layout, &trailers, sizes);
 		error = write_at(devices, &pages, &place, buffer);
-		sb_pages_deinit(&pages);
 	}
+	sb_pages_deinit(&pages);
 	sb_trailers_deinit(&trailers);
 	return error;
 }

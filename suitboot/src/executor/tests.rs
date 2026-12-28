@@ -22,6 +22,9 @@ use cases::{CONTENT, PAGE, PRIMARY_SLOT, UPGRADE_SLOT, image};
 /// Where an image starts: the device, and the offset in it.
 type Started = Result<Option<(usize, u32)>, Error>;
 
+/// Both images fill two pages.
+const SIZES: Sizes = Sizes::new(2 * PAGE as u32, 2 * PAGE as u32);
+
 struct Setup {
     flash: TestFlash,
 }
@@ -55,7 +58,7 @@ impl Setup {
         flash.data[UPGRADE_SLOT + 2 * PAGE..][..PAGE].copy_from_slice(&image(1)[PAGE..]);
         let mut setup = Setup { flash };
         setup.with_layout(|devices, layout, buffer| {
-            table::write(devices, layout, 2, buffer).unwrap();
+            table::write(devices, layout, &SIZES, buffer).unwrap();
         });
         setup.flash.changes = 0;
         setup
@@ -78,7 +81,7 @@ impl Setup {
     /// Run commands for the image in the primary slot.
     fn primary(&mut self, content: Content, commands: &[Command]) -> Started {
         self.with_layout(|devices, layout, buffer| {
-            let pages = Pages::from_layout(devices, layout).unwrap();
+            let pages = Pages::from_layout(layout).unwrap();
             let image = ImageView::primary(&pages, Reading::Stable);
             let mut executor = Executor::for_primary(content, image);
             run(&mut executor, devices, commands, buffer)
@@ -89,7 +92,7 @@ impl Setup {
     /// after commands that succeed.
     fn matches(&mut self, commands: &[Command]) -> bool {
         self.with_layout(|devices, layout, buffer| {
-            let pages = Pages::from_layout(devices, layout).unwrap();
+            let pages = Pages::from_layout(layout).unwrap();
             let image = ImageView::primary(&pages, Reading::Stable);
             let mut executor = Executor::for_primary(CONTENT, image);
             let result = run(&mut executor, devices, commands, buffer);
@@ -116,9 +119,9 @@ impl Setup {
     fn prepare(&mut self, commands: &[Command]) -> (Started, bool) {
         self.with_layout(|devices, layout, buffer| {
             let upgrade = Upgrade::open(devices, layout, buffer).unwrap();
-            let pages = Pages::from_layout(devices, layout).unwrap();
+            let pages = Pages::from_layout(layout).unwrap();
             let image = ImageView::requested(&pages);
-            let pending = PendingSwap::new(&upgrade, Begin::Prepare(layout, 2));
+            let pending = PendingSwap::new(&upgrade, Begin::Prepare(layout, SIZES));
             let mut executor = Executor::for_install(CONTENT, image, pending);
             let result = run(&mut executor, devices, commands, buffer);
             (result, executor.has_swapped())

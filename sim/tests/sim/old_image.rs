@@ -6,7 +6,7 @@
 //! There is nothing to keep of an image that could not be started, and a new one
 //! may be the only way to repair the device.
 
-use sim::{Config, Image, Machine, Scenario, Search, Stats};
+use sim::{Config, Image, Machine, Past, Scenario, Search, Stats};
 use simflash::Unstable;
 use suitboot::flash::Error;
 
@@ -19,7 +19,7 @@ use crate::request::System;
 use crate::swap::tiny;
 
 upgrade_on_both! {
-    a_good_image_that_cannot_be_copied_is_kept,
+    what_is_past_a_good_image_need_not_be_readable,
     a_wrong_read_does_not_lose_the_old_image,
     a_repair_with_the_same_image_is_complete,
     a_replace_that_repairs_the_old_image_goes_on,
@@ -31,7 +31,7 @@ upgrade_on_both! {
     a_finished_replace_is_not_started_again,
     cleaning_up_after_a_replace_can_be_interrupted,
     a_wrong_read_does_not_end_a_replace,
-    a_new_image_that_cannot_be_copied_changes_nothing,
+    what_is_past_a_new_image_need_not_be_readable,
 }
 
 upgrade_on_both_in_parts! {
@@ -145,17 +145,6 @@ pub fn check_over(system: &System, machine: &mut Machine, what: &str) {
         ..*system
     };
     ask(&next, machine);
-    let slot = system.config.slots().primary();
-    let len = system
-        .room
-        .image
-        .min(next.count * system.config.page_size());
-    if machine.inspect(slot, 0, len).is_err() {
-        // What comes after the image was not replaced, and still has bad ECC.
-        boot(&next, machine);
-        assert!(next.has(machine, &next.old), "{what}");
-        return;
-    }
     for image in [&next.new, &next.old] {
         boot(&next, machine);
         assert!(next.has(machine, image), "{what}");
@@ -405,6 +394,8 @@ fn an_image_can_go_bad_after_the_table_was_made(code: Code) {
                     let mut machine = Machine::new(&config, seed, Unstable::Varying);
                     system.load(&mut machine);
                     ask(system, &mut machine);
+                    // The old image does not stay good.
+                    machine.allow_all_reads();
                     cut(system, &mut machine, first);
                     machine
                 };
@@ -453,7 +444,7 @@ fn a_mark_that_cannot_be_finished_costs_nothing_else(code: Code) {
             for _ in 0..3 {
                 let result = machine.run(None, |machine| {
                     refusing(machine, |devices| {
-                        let anchors = [system.old.trust_anchor(), system.new.trust_anchor()];
+                        let anchors = system.anchors();
                         let buffer = &mut vec![0; system.buffer];
                         code.boot(devices, config.slots(), &anchors, buffer)
                             .map(|_| ())
@@ -615,7 +606,7 @@ fn a_wrong_read_does_not_end_a_replace(code: Code) {
             }
             let case = Case::new(code, &config, old, new, Problem::Unknown);
             let system = &case.system;
-            let anchors = [&system.old, &system.new].map(Image::trust_anchor);
+            let anchors = system.anchors();
             for fails in [false, true] {
                 for number in 0.. {
                     let mut machine = case.requested(1);
@@ -639,25 +630,22 @@ fn a_wrong_read_does_not_end_a_replace(code: Code) {
     println!("{count} wrong reads");
 }
 
-/// The new image is good, but something after it in its last page cannot be read.
-/// That is found before anything changes.
-fn a_new_image_that_cannot_be_copied_changes_nothing(code: Code) {
+/// The new image is good, but what is after it in its last page cannot be read. It
+/// replaces an old one that is not good all the same.
+fn what_is_past_a_new_image_need_not_be_readable(code: Code) {
     let mut count = 0;
     for config in configs().into_iter().filter(has_ecc) {
-        let slot = config.slots().upgrade();
-        let write_size = config.devices()[slot.device()].write_size();
-        if write_size == config.page_size() {
-            continue;
+        for new in ["b/", "b.", "bc.", "b"] {
+            let mut case = Case::new(code, &config, "a", new, Problem::Unknown);
+            case.system.past = Past::Bad;
+            if case.system.count > case.system.room.pages(&config) as u32 {
+                continue;
+            }
+            let mut machine = case.requested(1);
+            boot(&case.system, &mut machine);
+            check_over(&case.system, &mut machine, &case.what());
+            count += 1;
         }
-        let mut case = Case::new(code, &config, "a", "b", Problem::Unknown);
-        case.system.new = case.system.new.truncated(1);
-        let system = &case.system;
-        let mut machine = case.requested(1);
-        machine.damage(slot, write_size);
-        let result = machine.run(None, |machine| system.boot(machine));
-        assert_eq!(result, Ok(Err(Error::NotAuthenticated)), "{config}");
-        assert_eq!(machine.board().points(), 0, "{config}");
-        count += 1;
     }
     assert!(count > 0);
 }
@@ -689,6 +677,9 @@ fn an_unstable_old_image_does_no_harm(code: Code, index: usize) {
                         interrupt_primary(&config, machine, is_erase, point);
                         let result = machine.run(None, |machine| {
                             ask(&system, machine);
+                            // The old image can look bad in one boot, and is then not
+                            // the only one that the front end for tests looks for.
+                            machine.allow_all_reads();
                             Ok(())
                         });
                         assert_eq!(result, Ok(Ok(())));
@@ -744,12 +735,14 @@ fn a_wrong_read_does_not_lose_the_old_image(code: Code) {
             }
             let system = System::new(code, &config, old, new);
             let slots = config.slots();
-            let anchors = [&system.old, &system.new].map(Image::trust_anchor);
+            let anchors = system.anchors();
             for fails in [false, true] {
                 for number in 0.. {
                     let mut machine = Machine::new(&config, 1, Unstable::Varying);
                     system.load(&mut machine);
                     ask(&system, &mut machine);
+                    // A good image can then look bad.
+                    machine.allow_all_reads();
                     let wrong = WrongRead::new(number, fails);
                     // It can stop anywhere, and the next boot goes on from there.
                     let _ = wrong.run(&mut machine, |devices| {
@@ -780,9 +773,9 @@ fn a_wrong_read_does_not_lose_the_old_image(code: Code) {
     assert!(kept > 0 && installed > 0);
 }
 
-/// Something after the end of a good old image cannot be read, but a swap would
-/// copy it. The request is refused. The old image starts, and is left alone.
-fn a_good_image_that_cannot_be_copied_is_kept(code: Code) {
+/// Something after the end of a good old image cannot be read, wherever that is. The
+/// new image is installed, and the old one can come back.
+fn what_is_past_a_good_image_need_not_be_readable(code: Code) {
     let mut count = 0;
     for config in configs().into_iter().filter(has_ecc) {
         let (slot, page_size) = (config.slots().primary(), config.page_size());
@@ -809,15 +802,16 @@ fn a_good_image_that_cannot_be_copied_is_kept(code: Code) {
             let what = format!("{len:#x} to {new}, bad at {bad:#x}: {config}");
             for _ in 0..2 {
                 ask(&system, &mut machine);
-                boot(&system, &mut machine);
-                assert!(system.has(&machine, &system.old), "{what}");
-                // The request is over, so nothing is tried again.
+                for image in [&system.new, &system.old] {
+                    boot(&system, &mut machine);
+                    assert!(system.has(&machine, image), "{what}");
+                }
                 boot(&system, &mut machine);
                 assert_eq!(machine.board().points(), 0, "{what}");
                 count += 1;
             }
         }
     }
-    println!("{count} were kept");
+    println!("{count} were installed and reverted");
     assert!(count > 0);
 }

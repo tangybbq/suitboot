@@ -81,6 +81,7 @@ mod front_end;
 mod image;
 mod raw_signature;
 mod signature;
+mod sizes;
 mod system;
 mod tampering;
 mod upgrades;

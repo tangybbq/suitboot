@@ -31,7 +31,10 @@ void sb_start_init(struct sb_start *start, size_t device, uint32_t offset);
 
 /* How to begin a swap. */
 enum sb_begin {
-	/* Make the table, from two images that have not changed. */
+	/*
+	 * Make the table, from two images that have not changed, and have these
+	 * sizes.
+	 */
 	SB_BEGIN_PREPARE,
 	/* Only copy the new image.  There is no old one to keep. */
 	SB_BEGIN_REPLACE,
@@ -50,12 +53,11 @@ struct sb_pending_swap {
 	union {
 		struct {
 			const struct sb_layout *layout;
-			/* How many pages the larger image has. */
-			uint32_t count;
+			struct sb_sizes sizes;
 		} prepare;
 		struct {
-			/* How many pages the new image has. */
-			uint32_t count;
+			/* The size of the new image in bytes. */
+			uint32_t size;
 		} replace;
 		struct {
 			struct sb_swap *swap;
@@ -69,10 +71,10 @@ struct sb_pending_swap {
 void sb_pending_swap_init_prepare(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
 				  const struct sb_layout *layout,
-				  uint32_t count);
+				  const struct sb_sizes *sizes);
 void sb_pending_swap_init_replace(struct sb_pending_swap *pending,
 				  const struct sb_upgrade *upgrade,
-				  uint32_t count);
+				  uint32_t size);
 void sb_pending_swap_init_resume(struct sb_pending_swap *pending,
 				 const struct sb_upgrade *upgrade,
 				 struct sb_swap *swap, enum sb_mark mark);

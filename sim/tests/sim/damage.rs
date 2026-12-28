@@ -13,6 +13,7 @@ use std::ops::Range;
 use sim::{Config, Image, Machine, Rng, Start, TrustAnchor};
 use simflash::Unstable;
 use suitboot::flash::{Error, Flash};
+use suitboot::table::Sizes;
 
 use crate::hash_swap::{Code, Room};
 use crate::hash_table::{is_sectored, table_len};
@@ -61,8 +62,6 @@ pub struct Snapshots {
     code: Code,
     config: Config,
     pub room: Room,
-    /// The number of pages in each image.
-    count: u32,
     old: Vec<u8>,
     new: Vec<u8>,
     /// Both images.
@@ -95,14 +94,12 @@ impl Snapshots {
     /// The images have to have the same number of pages.
     pub fn with_images(code: Code, config: &Config, old: &str, new: &str) -> Self {
         let room = Room::new(code, config);
-        let count = old.len() as u32;
         let image = |pages| Image::new(config, 1, pages).truncated(room.image);
         let (old, new) = (image(old), image(new));
         let mut snapshots = Snapshots {
             code,
             config: config.clone(),
             room,
-            count,
             old: old.data().to_vec(),
             new: new.data().to_vec(),
             anchors: [&old, &new].map(Image::trust_anchor),
@@ -245,8 +242,9 @@ impl Snapshots {
         self.restore(&mut machine, &self.list[0]);
         machine.load_bytes(slots.upgrade(), 0, new);
         let buffer = &mut vec![0; self.room.buffer as usize];
+        let sizes = Sizes::new(self.old.len() as u32, new.len() as u32);
         self.code
-            .write_table(&mut machine.devices(), slots, self.count, buffer)
+            .write_table(&mut machine.devices(), slots, sizes, buffer)
             .unwrap();
         self.trailer(&machine)
     }

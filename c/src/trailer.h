@@ -40,8 +40,8 @@ uint32_t sb_trailers_largest_count(const struct sb_trailers *trailers);
 
 /*
  * The space for the hash table.  It has room for the table of the largest
- * image.  The table is always at its start, so it can be found before the
- * number of pages is known.
+ * image.  The table is always at its start, so it can be found before the size
+ * of the images is known.
  */
 const struct sb_table_space *
 sb_trailers_table(const struct sb_trailers *trailers);

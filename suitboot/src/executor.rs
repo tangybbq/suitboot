@@ -15,7 +15,7 @@ use crate::front_end::Content;
 use crate::image::{ImageView, check_pages};
 use crate::layout::Layout;
 use crate::marks::Mark;
-use crate::pages::Reading;
+use crate::pages::{Reading, Sizes};
 use crate::prepare::Preparation;
 use crate::replace;
 use crate::swap::{Direction, Swap};
@@ -49,10 +49,9 @@ impl Start {
 /// How to begin a swap.
 #[derive(Debug)]
 pub(crate) enum Begin<'a> {
-    /// Make the table, from two images that have not changed. The larger one has
-    /// this many pages.
-    Prepare(&'a Layout, u32),
-    /// Only copy the new image, which has this many pages. There is no old one to
+    /// Make the table, from two images that have not changed, and have these sizes.
+    Prepare(&'a Layout, Sizes),
+    /// Only copy the new image, which has this size in bytes. There is no old one to
     /// keep.
     Replace(u32),
     /// Go on from what the table shows, with this mark to record before the next
@@ -264,9 +263,9 @@ impl<'a> Executor<'a> {
         let upgrade = pending.upgrade;
         // Before anything is written, find whatever could stop the swap later.
         match pending.begin {
-            Begin::Prepare(layout, count) => {
+            Begin::Prepare(layout, sizes) => {
                 let pages = image.pages();
-                let left = Preparation::find(devices, layout, pages, upgrade, count, buffer)?;
+                let left = Preparation::find(devices, layout, pages, upgrade, &sizes, buffer)?;
                 self.forget_matches();
                 // The table is made from the pages as they are, so there is no
                 // need to compare them with it.
@@ -278,13 +277,13 @@ impl<'a> Executor<'a> {
                 // ever, and the application could not clean up.
                 self.has_written = can_be_replaced || !matches!(result, Err(Error::PageMismatch));
                 let table = result?;
-                Swap::find(devices, &table, Direction::Install, buffer)?.run(devices, buffer)?;
+                Swap::whole(devices, &table, Direction::Install)?.run(devices, buffer)?;
             }
-            Begin::Replace(count) => {
+            Begin::Replace(size) => {
                 let pages = image.pages();
-                replace::check(devices, pages, count, buffer)?;
+                replace::check(devices, pages, size, buffer)?;
                 self.forget_matches();
-                replace::run(devices, pages, upgrade, count, buffer)?;
+                replace::run(devices, pages, upgrade, size, buffer)?;
             }
             Begin::Resume(swap, mark) => {
                 check_pages(devices, swap.table(), &swap.progress(), buffer)?;

@@ -80,9 +80,9 @@ void sb_buffer_deinit(struct sb_buffer *);
 enum sb_error sb_table_open(struct sb_table *, const struct sb_flash *,
 			    const struct sb_layout *, struct sb_buffer *);
 void sb_table_deinit(struct sb_table *);
-uint32_t sb_table_count(const struct sb_table *);
+const struct sb_sizes *sb_table_sizes(const struct sb_table *);
 enum sb_error sb_table_write(struct sb_flash *, const struct sb_layout *,
-			     uint32_t, struct sb_buffer *);
+			     const struct sb_sizes *, struct sb_buffer *);
 enum sb_error sb_swap(struct sb_flash *, const struct sb_table *,
 		      enum sb_direction, struct sb_buffer *);
 enum sb_error sb_boot(struct sb_flash *, const struct sb_layout *,
@@ -186,7 +186,7 @@ bool sb_check_known_error(enum sb_error error)
 	case SB_ERROR_SLOT_OVERLAP:
 	case SB_ERROR_SLOT_TOO_SMALL:
 	case SB_ERROR_BUFFER_TOO_SMALL:
-	case SB_ERROR_PAGE_COUNT:
+	case SB_ERROR_IMAGE_SIZE:
 	case SB_ERROR_NOT_ERASED:
 	case SB_ERROR_INVALID_TABLE:
 	case SB_ERROR_PAGE_MISMATCH:
@@ -248,7 +248,7 @@ size_t sb_check_abi(size_t index, size_t *value)
 		SB_ERROR_SLOT_OVERLAP,
 		SB_ERROR_SLOT_TOO_SMALL,
 		SB_ERROR_BUFFER_TOO_SMALL,
-		SB_ERROR_PAGE_COUNT,
+		SB_ERROR_IMAGE_SIZE,
 		SB_ERROR_NOT_ERASED,
 		SB_ERROR_INVALID_TABLE,
 		SB_ERROR_PAGE_MISMATCH,
@@ -383,11 +383,13 @@ size_t sb_check_abi(size_t index, size_t *value)
 		FIELD(struct sb_pages, page_size),
 		FIELD(struct sb_pages, largest_count),
 		FIELD(struct sb_pages, last_len),
-		FIELD(struct sb_pages, fill),
+		TYPE(struct sb_sizes),
+		FIELD(struct sb_sizes, old_image),
+		FIELD(struct sb_sizes, new_image),
 		TYPE(struct sb_table),
 		FIELD(struct sb_table, pages),
 		FIELD(struct sb_table, offset),
-		FIELD(struct sb_table, count),
+		FIELD(struct sb_table, sizes),
 		TYPE(enum sb_direction),
 		SB_DIRECTION_INSTALL,
 		SB_DIRECTION_REVERT,

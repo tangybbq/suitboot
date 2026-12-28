@@ -177,6 +177,29 @@ impl SimFlash {
         self.units[units].fill(Unit::ERASED);
     }
 
+    /// Set contents that are unstable, as an application would leave them if it began
+    /// to replace them and was reset. As with [`load`](Self::load), this is not an
+    /// operation.
+    ///
+    /// They still read right in this boot and the next, and for as long as
+    /// interrupted flash [is held](crate::Unstable::Held).
+    ///
+    /// # Panics
+    ///
+    /// As for that.
+    pub fn load_unstable(&mut self, offset: u32, data: &[u8]) {
+        self.load(offset, data);
+        let range = self.harness_range("load_unstable", offset, data.len());
+        let (operation, unfinished) = match self.params.erased_value() {
+            Some(erased) => (Operation::Erase, vec![erased; data.len()]),
+            None => (Operation::Write, data.iter().map(|byte| !byte).collect()),
+        };
+        let state = self.interrupt(operation, Point::Started, &range);
+        let units = self.units_in(&range);
+        self.units[units].fill(Unit { state, rewrites: 0 });
+        self.data[range].copy_from_slice(&unfinished);
+    }
+
     /// Make the unit at `offset` have bad ECC, as if it had worn out or been
     /// interrupted long ago. See [`damage_range`](Self::damage_range).
     ///

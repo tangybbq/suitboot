@@ -9,6 +9,7 @@ use sim::{CCode, Implementation, Slots};
 use suitboot::digest::{Digest, DigestHasher};
 use suitboot::flash::{Error, Flash};
 use suitboot::layout::Slot;
+use suitboot::table::Sizes;
 
 use crate::test_flash::TestFlash;
 
@@ -40,7 +41,12 @@ impl Setup {
         flash.data[UPGRADE_SLOT + 2 * PAGE..][..PAGE].copy_from_slice(&image(1)[PAGE..]);
         let devices: &mut [&mut dyn Flash] = &mut [&mut flash];
         CCode
-            .write_table(devices, &slots(), 2, &mut [0; PAGE])
+            .write_table(
+                devices,
+                &slots(),
+                Sizes::new(2 * PAGE as u32, 2 * PAGE as u32),
+                &mut [0; PAGE],
+            )
             .unwrap();
         flash.changes = 0;
         Setup { flash }
