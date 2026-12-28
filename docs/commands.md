@@ -128,7 +128,8 @@ check.** If it could give other data after the signature was checked, it
 could give commands with the digest of another body, and that would be
 started. For the MCUboot format the digest stays in RAM, so the body that
 is hashed is always the one that was signed. In either format, nothing
-helps if the slot changes after the check.
+helps if the slot changes after the check. This is a requirement on the
+platform, as [security.md](security.md#running-from-external-flash) says.
 
 **A revert needs the old image to have an install sequence.** If it has
 none, it cannot be put back. An upgrade is not refused for that, as it
@@ -338,7 +339,15 @@ mistake by whoever signed the image, as for one that leaves out a check.
 ends.** The new image is there by then, and is started if it authenticates.
 But "testing" is never written, so the image cannot be confirmed or
 reverted, and the application cannot clean up for another one. Each boot
-runs the sequence again, and finds the same mistake.
+runs the sequence again, and finds the same mistake. Nothing in suitboot
+gets such a device out of this.
+
+This is not checked before the swap starts. It takes an image that was
+signed with the mistake in it, so it is an error in making the image, and
+not an attack. Whoever signs images has to avoid it: use a tool that only
+makes sequences known to work, and test each image on a device before it is
+released. The test has to install the image as an upgrade, and check that
+it can be confirmed.
 
 Everything that is wrong with the data gives the same error as a bad
 signature. An error from reading is passed up as it is, and is never taken
@@ -414,12 +423,6 @@ accepted, and leaves out most of the code.
 
 ## Open questions
 
-- Whether to find a mistake in the install sequence before the swap starts,
-  as the upgrade otherwise never ends.
-- Whether to protect the commands in the primary slot against flash that
-  gives other data later. Each read of the manifest could hash all of it
-  again, and only use what went into a hash that is right. That needs no
-  copy, but more time.
 - Whether to support try-each and run-sequence for SUIT. The draft's own
   template for A/B images uses them.
 - What to do on a revert if the conditions in the old image's manifest

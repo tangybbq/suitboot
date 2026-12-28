@@ -39,10 +39,30 @@ anything from past the end of the new image, so what someone puts there
 does not get into the primary slot.
 
 These assume that the primary slot does not change from the beginning of
-the check until the code runs. If it is in external flash and is executed
-in place, someone who can control that flash while the device runs can
-defeat the check. That is outside what this design can prevent. With SUIT,
-a change during the check is enough, as [commands.md](commands.md) says.
+the check until the code runs. See [Running from external
+flash](#running-from-external-flash).
+
+## Running from external flash
+
+Some devices execute the primary slot in place from external flash. The
+main example is the RP2 family, such as the RP2040. Someone with access to
+the board can then replace that flash, or drive its bus, and give the
+bootloader one image and the processor another. **This design does not
+protect against that**, and there is little that a bootloader could do. A
+check only covers what was read at the time, and the code is read again
+each time it runs.
+
+- **With either format, a change after the check is enough.**
+- **With SUIT, a change during the check is enough too**, as
+  [commands.md](commands.md#the-front-end) says. The commands are read
+  again after the signature was checked. Hashing the manifest again on each
+  read would close this, but not the first case, so it is not done.
+
+An image that is not properly signed is still refused if it was written
+before the check, and does not change after that. Protecting against more
+than this takes hardware, such as internal flash, or enough RAM to
+copy the image there and check the copy. Running from RAM is a separate
+mode, which [features.md](features.md) lists.
 
 ## What is not guaranteed
 

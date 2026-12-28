@@ -77,6 +77,15 @@ This records what has been decided and what has not. Paths starting with
 - **Any sequence of supported commands is accepted** in a manifest. The
   executor's own checks are what is relied on. This may be looked at again
   if an analysis finds an attack.
+- **A mistake in the install sequence is not looked for before the swap.**
+  If it comes after the swap, the upgrade never ends. That takes a mistake
+  by whoever signed the image, so it is documented and not checked. See
+  [commands.md](commands.md#the-suit-format).
+- **The primary slot must not change from the start of the check until the
+  code runs.** This is a requirement on the platform. It cannot be met
+  against someone who controls external flash that code runs from, as on
+  the RP2 family. See
+  [security.md](security.md#running-from-external-flash).
 - **Interrupted flash is assumed to keep reading the same way until the
   upgrade finishes**, when recovering from more than one loss. What is
   interrupted while cleaning up is covered until the next upgrade finishes.
