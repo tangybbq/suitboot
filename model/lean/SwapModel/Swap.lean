@@ -12,91 +12,164 @@ and the page as well, if it is encrypted.
 
 namespace SwapModel
 
-/-- The images to exchange, for any number of pages. -/
+/-- The images to exchange, for any number of pages in each. -/
 structure Images where
-  pages : Nat
+  olds : Nat
+  news : Nat
   old : Nat → Content
   new : Nat → Content
+
+namespace Images
+
+/-- The number of pages in the larger one. -/
+def pages (i : Images) : Nat := max i.olds i.news
+
+/-- Count both images as having every page, in full. -/
+def stretched (i : Images) : Images :=
+  let stretch (count : Nat) (image : Nat → Content) (page : Nat) : Content :=
+    if page < count then
+      { image page with rest := (image page).rest.getD .unknown }
+    else { first := .unknown, rest := some .unknown }
+  { olds := i.pages, news := i.pages
+    old := stretch i.olds i.old, new := stretch i.news i.new }
+
+end Images
 
 inductive Direction where
   | install
   | revert
   deriving DecidableEq, Repr
 
-/-- One page to copy, and what is in both places before and after. -/
-structure Op where
+/-- One page to copy. Only as much of either page is read as the image has
+there. -/
+structure Copy where
   source : Loc
-  needed : Value
+  /-- What is in the source. -/
+  contents : Content
   dest : Loc
-  before : Value
-  after : Value
+  /-- What the destination held, or none if that is unknown. -/
+  before : Option Content
+  after : Content
 
 structure Swap where
   cfg : Config
   pair : Nat
   images : Images
 
+def Swap.new (cfg : Config) (pair : Nat) (images : Images) : Swap where
+  cfg := cfg
+  pair := pair
+  images := if cfg.follows .lengths then images else images.stretched
+
 namespace Swap
 
 variable (s : Swap)
 
 /-- How a page of an image reads in the upgrade slot. -/
-def inU (image : Image) (page : Nat) : Value :=
-  if s.cfg.encrypted then .sealed image page
-  else match image with
-    | .old => (s.images.old page).value
-    | .new => (s.images.new page).value
-
-def oldAt (i : Nat) : Loc × Value := (.P s.pair i, (s.images.old i).value)
-def newAt (i : Nat) : Loc × Value := (.P s.pair i, (s.images.new i).value)
-
-def pageNumbers : List Nat := List.range s.images.pages
+def inU (image : Image) (page : Nat) : Content :=
+  let contents := match image with
+    | .old => s.images.old page
+    | .new => s.images.new page
+  if s.cfg.encrypted then
+    { first := .sealed image page, rest := contents.rest.map fun _ => .full }
+  else contents
 
 /-- The primary slot with each image, and the new one as it is delivered. -/
-def oldImage : List (Loc × Value) := s.pageNumbers.map s.oldAt
-def newImage : List (Loc × Value) := s.pageNumbers.map s.newAt
-def download : List (Loc × Value) :=
-  s.pageNumbers.map fun i => (.U s.pair i, s.inU .new i)
+def oldImage : List (Loc × Content) :=
+  (List.range s.images.olds).map fun i => (.P s.pair i, s.images.old i)
+def newImage : List (Loc × Content) :=
+  (List.range s.images.news).map fun i => (.P s.pair i, s.images.new i)
+def download : List (Loc × Content) :=
+  (List.range s.images.news).map fun i => (.U s.pair i, s.inU .new i)
+/-- The old image, where an install puts it. -/
+def saved : List (Loc × Content) :=
+  (List.range s.images.olds).map fun i => (.U s.pair (i + 1), s.inU .old i)
 
-/-- An operation is left out if it would not change its destination. An
-application could not tell if the slots are encrypted. -/
-def changes (op : Op) : Bool :=
-  op.before ≠ op.after || !s.cfg.follows .leaveOut
+/-! The new image starts at `U[0]`, and the old one is moved to `U[1]`. -/
 
-/-! The new image is in `U[0..k-1]`. `old[k-1]` was copied to `U[k]` before
-this, and neither direction writes `U[0]` or `U[k]`. -/
+/-- Move a page of the old image out of the way. -/
+def saveOld (i : Nat) (before : Option Content) : Copy where
+  source := .P s.pair i
+  contents := s.images.old i
+  dest := .U s.pair (i + 1)
+  before := before
+  after := s.inU .old i
 
-def installPage (i : Nat) : List Op :=
-  (if i + 1 < s.images.pages then
-    [{ source := .P s.pair i, needed := (s.images.old i).value
-       dest := .U s.pair (i + 1)
-       before := s.inU .new (i + 1), after := s.inU .old i }]
+/-- Put a page of the new image in its place. -/
+def placeNew (i : Nat) (before : Option Content) : Copy where
+  source := .U s.pair i
+  contents := s.inU .new i
+  dest := .P s.pair i
+  before := before
+  after := s.images.new i
+
+/-- The copies that do not overwrite any of either image, which are made in
+advance. They are past the end of the new image in the upgrade slot, or of the
+old one in the primary slot. -/
+def pastEnds : List Copy :=
+  (List.range' (s.images.news - 1) (s.images.olds - (s.images.news - 1))).map
+    (s.saveOld · none)
+  ++ (List.range' s.images.olds (s.images.news - s.images.olds)).map
+    (s.placeNew · none)
+
+/-- The rest overwrite one image with the other. -/
+def installPage (i : Nat) : List Copy :=
+  (if i + 1 < s.images.news then [s.saveOld i (some (s.inU .new (i + 1)))]
+   else [])
+  ++ [s.placeNew i (some (s.images.old i))]
+
+def revertPage (i : Nat) : List Copy :=
+  (if 0 < i ∧ i ≤ s.images.olds then
+    [{ source := .P s.pair i, contents := s.images.new i, dest := .U s.pair i
+       before := some (s.inU .old (i - 1)), after := s.inU .new i }]
   else [])
-  ++ [{ source := .U s.pair i, needed := s.inU .new i
-        dest := .P s.pair i
-        before := (s.images.old i).value, after := (s.images.new i).value }]
+  ++ if i < s.images.olds then
+    [{ source := .U s.pair (i + 1), contents := s.inU .old i
+       dest := .P s.pair i
+       before := some (s.images.new i), after := s.images.old i }]
+  else []
 
-def revertPage (i : Nat) : List Op :=
-  (if 0 < i then
-    [{ source := .P s.pair i, needed := (s.images.new i).value
-       dest := .U s.pair i
-       before := s.inU .old (i - 1), after := s.inU .new i }]
-  else [])
-  ++ [{ source := .U s.pair (i + 1), needed := s.inU .old i
-        dest := .P s.pair i
-        before := (s.images.new i).value, after := (s.images.old i).value }]
+/-- A copy is left out if its destination has the same already, and is as long.
+An application could not tell if the slots are encrypted. -/
+def changes (copy : Copy) : Bool :=
+  match copy.before with
+  | none => true
+  | some before =>
+    if !s.cfg.follows .leaveOut then true
+    else if !s.cfg.follows .sameLength then
+      s.cfg.filled before ≠ s.cfg.filled copy.after
+    else before ≠ copy.after
 
-def ops : Direction → List Op
-  | .install => (s.pageNumbers.reverse.flatMap s.installPage).filter s.changes
-  | .revert => (s.pageNumbers.flatMap s.revertPage).filter s.changes
+def overwrites : Direction → List Copy
+  | .install =>
+    ((List.range (min s.images.olds s.images.news)).reverse.flatMap
+      s.installPage).filter s.changes
+  | .revert =>
+    ((List.range s.images.news).flatMap s.revertPage).filter s.changes
 
-/-- The swap never writes the first page of the upgrade slot, or the one
-after the image, so both always hold what they did at the start. -/
-theorem ops_dest {d : Direction} {op : Op} (h : op ∈ s.ops d) :
-    (∃ i < s.images.pages, op.dest = .P s.pair i) ∨
-    (∃ i, 0 < i ∧ i < s.images.pages ∧ op.dest = .U s.pair i) := by
+def advance : List Copy :=
+  (if s.cfg.follows .advance then s.pastEnds else [])
+  ++ if !s.cfg.follows .longer && s.images.olds < s.images.news then
+    [s.saveOld (s.images.olds - 1) none]
+  else []
+
+def copies : Direction → List Copy
+  | .install =>
+    (if s.cfg.follows .advance then [] else s.pastEnds.reverse)
+      ++ s.overwrites .install
+  | .revert => s.overwrites .revert
+
+/-- A swap only overwrites pages that both images have, each in its own place.
+So what was there before is always known. It never writes the first page of the
+upgrade slot, or one after the new image, and neither does a revert. -/
+theorem overwrites_dest {d : Direction} {copy : Copy}
+    (h : copy ∈ s.overwrites d) :
+    (∃ i, i < s.images.olds ∧ i < s.images.news ∧
+      copy.dest = .P s.pair i) ∨
+    (∃ i, 0 < i ∧ i < s.images.news ∧ i ≤ s.images.olds ∧
+      copy.dest = .U s.pair i) := by
   cases d <;>
-    simp only [ops, pageNumbers, List.mem_filter, List.mem_flatMap,
+    simp only [overwrites, List.mem_filter, List.mem_flatMap,
       List.mem_reverse, List.mem_range] at h <;>
     obtain ⟨⟨i, hi, h⟩, _⟩ := h
   · simp only [installPage, List.mem_append, List.mem_singleton] at h
@@ -104,26 +177,63 @@ theorem ops_dest {d : Direction} {op : Op} (h : op ∈ s.ops d) :
     · split at h
       · next hk =>
         simp only [List.mem_singleton] at h
-        exact .inr ⟨i + 1, by omega, hk, by rw [h]⟩
+        exact .inr ⟨i + 1, by omega, hk, by omega, by rw [h]; rfl⟩
       · simp at h
-    · exact .inl ⟨i, hi, by rw [h]⟩
-  · simp only [revertPage, List.mem_append, List.mem_singleton] at h
+    · exact .inl ⟨i, by omega, by omega, by rw [h]; rfl⟩
+  · simp only [revertPage, List.mem_append] at h
     rcases h with h | h
     · split at h
       · next hk =>
         simp only [List.mem_singleton] at h
-        exact .inr ⟨i, hk, hi, by rw [h]⟩
+        exact .inr ⟨i, hk.1, hi, hk.2, by rw [h]⟩
       · simp at h
-    · exact .inl ⟨i, hi, by rw [h]⟩
+    · split at h
+      · next hk =>
+        simp only [List.mem_singleton] at h
+        exact .inl ⟨i, hk, hi, by rw [h]⟩
+      · simp at h
+
+/-- The copies that are made in advance only write past the end of the image
+that is in that slot, so they can be made again until the swap starts. -/
+theorem pastEnds_dest {copy : Copy} (h : copy ∈ s.pastEnds)
+    (hnews : 0 < s.images.news) :
+    (∃ i, s.images.olds ≤ i ∧ i < s.images.news ∧
+      copy.dest = .P s.pair i) ∨
+    (∃ i, s.images.news ≤ i ∧ i ≤ s.images.olds ∧
+      copy.dest = .U s.pair i) := by
+  simp only [pastEnds, List.mem_append, List.mem_map, List.mem_range'_1] at h
+  rcases h with ⟨i, hi, h⟩ | ⟨i, hi, h⟩
+  · exact .inr ⟨i + 1, by omega, by omega, by rw [← h]; rfl⟩
+  · exact .inl ⟨i, by omega, by omega, by rw [← h]; rfl⟩
+
+/-- Both slots before an upgrade. What is past the end of an image is
+unknown. -/
+def delivered : List (Loc × Cell) :=
+  let past : Content := { first := .unknown, rest := some .unknown }
+  let primary := (List.range s.images.pages).map fun i =>
+    (Loc.P s.pair i, if i < s.images.olds then s.images.old i else past)
+  let upgrade := (List.range (s.images.pages + 1)).map fun i =>
+    (Loc.U s.pair i, if i < s.images.news then s.inU .new i else past)
+  (primary ++ upgrade).map fun (loc, c) =>
+    let v := Value.page c.first (c.rest.getD .unknown)
+    -- As it would be after the copy, if that can be.
+    let chance := (s.advance ++ s.copies .install).find? fun copy =>
+      copy.dest = loc && (c.first = .unknown || c.first = copy.after.first)
+    let isPast := v = .unknown || c.rest.getD .unknown = .unknown
+    let v := match chance with
+      | some copy => if s.cfg.lucky && isPast then s.cfg.filled copy.after
+        else v
+      | none => v
+    (loc, { firm v with
+      suspect := c.first = .unknown || c.rest = some .unknown })
 
 /-- What is in both slots at the start of an install or a revert. -/
-def contents : Direction → List (Loc × Value)
-  | .install =>
-    s.oldImage ++ s.download
-      ++ [(.U s.pair s.images.pages, s.inU .old (s.images.pages - 1))]
-  | .revert =>
-    s.newImage ++ [(.U s.pair 0, s.inU .new 0)]
-      ++ s.pageNumbers.map fun i => (.U s.pair (i + 1), s.inU .old i)
+def start (d : Direction) : List (Loc × Cell) :=
+  s.delivered ++
+    (s.advance ++ match d with
+      | .install => []
+      | .revert => s.copies .install).map fun copy =>
+        (copy.dest, firm (s.cfg.filled copy.after))
 
 end Swap
 
@@ -133,71 +243,99 @@ structure Plan where
   oldImage := swap.oldImage
   newImage := swap.newImage
   download := swap.download
-  install := swap.ops .install
-  revert := swap.ops .revert
+  advance := swap.advance
+  install := swap.copies .install
+  revert := swap.copies .revert
 
 namespace Plan
 
-def ops (p : Plan) : Direction → List Op
+def copies (p : Plan) : Direction → List Copy
   | .install => p.install
   | .revert => p.revert
 
-/-- Whether an install has not visibly changed anything yet. -/
+/-- Whether the destination shows that a copy had started. That is so if it no
+longer has its old contents. -/
+def hasBegun (cfg : Config) (copy : Copy) : BootM Bool :=
+  match copy.before with
+  | some before => not <$> holds copy.dest before
+  | none =>
+    if !cfg.follows .unknownBegun then return true
+    else if !cfg.follows .unknownDone then holds copy.dest copy.after
+    else return false
+
+/-- Whether both images are still as they were before an install. -/
 def isUntouched (p : Plan) : BootM Bool :=
-  match p.install with
-  | [] => return true
-  | op :: _ => sees op.dest op.before
+  let cfg := p.swap.cfg
+  go cfg (if cfg.follows .lookAtAll then p.install else p.install.take 1)
+where
+  go (cfg : Config) : List Copy → BootM Bool
+    | [] => return true
+    | copy :: rest => do
+      if ← hasBegun cfg copy then return false else go cfg rest
 
-/-- Skip the operations that look done. Returns the last of them, and the
-rest. -/
-def skipDone (last : Option Op) : List Op → BootM (Option Op × List Op)
-  | [] => return (last, [])
-  | op :: rest => do
-    if ← sees op.dest op.after then skipDone (some op) rest
-    else return (last, op :: rest)
+/-- What is left, from the last copy that had started. Those before it are
+complete, but it may not be, even if it looks like it. `left` has the ones from
+the last that was found so far. -/
+def fromLastBegun (cfg : Config) (left : List Copy) :
+    List Copy → BootM (List Copy)
+  | [] => return left
+  | copy :: rest => do
+    if ← hasBegun cfg copy then
+      if !cfg.follows .redo then
+        if ← holds copy.dest copy.after then
+          return ← fromLastBegun cfg rest rest
+      fromLastBegun cfg (copy :: rest) rest
+    else fromLastBegun cfg left rest
 
-/-- Whether the last operation that looks done may have been interrupted. -/
-def mustRedo (cfg : Config) (last : Op) (rest : List Op) : BootM Bool := do
-  if !cfg.follows .redo then return false
-  if !cfg.follows .nextDestination then return ← sees last.source last.needed
-  match rest with
-  | [] => return true
-  | next :: _ => sees next.dest next.before
+/-- What this did before: stop at the first destination that does not look
+complete, and decide whether to do the copy before it again. -/
+def fromFirstWrong (cfg : Config) (last : Option Copy) :
+    List Copy → BootM (List Copy)
+  | [] => return last.toList
+  | copy :: rest => do
+    if ← holds copy.dest copy.after then fromFirstWrong cfg (some copy) rest
+    else if last.isNone || (← hasBegun cfg copy) then return copy :: rest
+    else return last.toList ++ copy :: rest
 
-def copyAll : List Op → BootM Unit
+def copyAll (cfg : Config) : List Copy → BootM Unit
   | [] => return
-  | op :: rest => do
-    unless ← sees op.source op.needed do throw (.sourceLost op.source)
-    replace op.dest op.after
-    copyAll rest
+  | copy :: rest => do
+    unless ← holds copy.source copy.contents do
+      throw (.sourceLost copy.source)
+    replace copy.dest (cfg.filled copy.after)
+    copyAll cfg rest
 
 /-- Start, or resume, from what the hashes show. -/
 def run (p : Plan) (d : Direction) : BootM Unit := do
-  let (last, rest) ← skipDone none (p.ops d)
-  match last with
-  | none => copyAll rest
-  | some last =>
-    if ← mustRedo p.swap.cfg last rest then copyAll (last :: rest)
-    else copyAll rest
+  let cfg := p.swap.cfg
+  let copies := p.copies d
+  copyAll cfg <| ←
+    if cfg.follows .oldContents then fromLastBegun cfg copies copies
+    else fromFirstWrong cfg none copies
 
 end Plan
 
-/-- A state with these contents, and everything else blank. -/
+/-- A state with these contents, and everything else erased. -/
 def Setup.fill (setup : Setup) (pairs : Nat) (contents : List (Loc × Cell)) :
     State where
   cells := contents.foldl
     (fun cells (loc, c) => cells.setIfInBounds (setup.index loc) c)
-    (Array.replicate (setup.size pairs) (firm .blank))
+    (Array.replicate (setup.size pairs) (firm setup.cfg.erased))
 
 /-! ## The swap alone
 
 The table and the direction are taken as given. -/
 
+/-- Both images, once a swap is complete. -/
+def Swap.result (s : Swap) : Direction → List (Loc × Content)
+  | .install => s.newImage ++ s.saved
+  | .revert => s.oldImage ++ s.download
+
 def Plan.bootSwap (p : Plan) (d : Direction) : BootM Unit := do
   p.run d
-  for op in p.ops d do
-    if (← cellAt op.dest) ≠ firm op.after then
-      throw (.leftSuspect op.dest)
+  for (loc, c) in p.swap.result d do
+    if (← cellAt loc).suspect then throw (.leftSuspect loc)
+    unless ← holds loc c do throw (.wrongResult loc)
   mayReset
 
 /-- Run part of a boot, and return what it could have left behind. -/
@@ -210,7 +348,7 @@ def Boot.run (setup : Setup) (part : BootM Unit) (b : Boot) :
 def swapSystem (cfg : Config) (images : Images) (d : Direction) :
     System State Reading Failure :=
   let setup : Setup := { cfg, pages := images.pages }
-  let plan : Plan := { swap := { cfg, pair := 0, images } }
+  let plan : Plan := { swap := .new cfg 0 images }
   { inputs := State.readings
     step := fun state reading =>
       ((Boot.start cfg state reading).run setup (plan.bootSwap d)).map
@@ -218,9 +356,8 @@ def swapSystem (cfg : Config) (images : Images) (d : Direction) :
 
 def checkSwap (cfg : Config) (images : Images) (d : Direction) :
     Verdict Failure :=
-  let swap : Swap := { cfg, pair := 0, images }
   let setup : Setup := { cfg, pages := images.pages }
   (swapSystem cfg images d).explore <|
-    setup.fill 1 ((swap.contents d).map fun (loc, v) => (loc, firm v))
+    setup.fill 1 ((Swap.new cfg 0 images).start d)
 
 end SwapModel

@@ -13,6 +13,9 @@ damages nothing, so it is allowed at any time and is not counted.  Where an
 old image is only replaced, that includes a reset after a page of the
 primary slot is erased and before it is written.
 
+An image can end part way through its last page.  What flash holds past the
+end of an image is unknown, and the model fails if anything reads it.
+
 Run with no arguments to check everything docs/swap.md claims.  The exit
 status is nonzero if any result differs from what is expected.
 """
@@ -26,8 +29,12 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 
-BLANK = "-"     # erased; also the contents of a blank page.  Without an
-                # erase, this is a value like any other.
+# A page is two halves, with a character for each.  A page of an image is a
+# string of both, or only of the first if the image ends there.
+BLANK = "--"    # a blank page of an image.  It is the same as erased flash,
+                # unless that cannot be read.
+UNREADABLE = "."        # half of an erased page, if that cannot be read
+UNKNOWN = "?"   # half of a page that is past the end of what was there
 BAD = "#"       # reads as neither valid nor blank
 
 
@@ -81,16 +88,33 @@ class Config:
     # Which page of the old image cannot be read, so that it cannot be started.
     # "All" means that none of it is known, and that it may be unstable.
     bad_old: object = None
+    # Reading erased flash is an error, and a separate check finds it.
+    erased_fails: bool = False
+    # What is past the end of an image by chance reads as what a copy would
+    # put there, but may be unstable.  Otherwise, nothing may read it.
+    lucky: bool = False
     # Rules left out, to show that they are needed.
     without: frozenset = field(default_factory=frozenset)
 
     def __post_init__(self):
         if self.no_erase and self.sectored:
             raise ValueError("sectored marks need an erase")
+        if self.no_erase and self.erased_fails:
+            raise ValueError("nothing is erased")
 
     @property
     def sectored(self):
         return self.encoding == "sectored"
+
+    @property
+    def erased(self):
+        """What flash holds after an erase."""
+        return 2 * UNREADABLE if self.erased_fails else BLANK
+
+    def filled(self, contents):
+        """What a page holds after a copy.  The rest of it is erased.  Without
+        an erase, it is overwritten."""
+        return (contents + self.erased)[:2]
 
 
 class Boot:
@@ -119,6 +143,26 @@ class Boot:
         (value,) = self.cells[loc].values
         return value
 
+    def data(self, loc, like):
+        """Read as much of a page as `like` has, which must be within what was
+        put there."""
+        found = self.read(loc)
+        if found == BAD:
+            return BAD
+        found = found[:len(like)]
+        if UNKNOWN in found and not self.cfg.lucky:
+            raise Failure(f"read {loc} past the end of an image")
+        return BAD if UNREADABLE in found else found
+
+    def holds(self, loc, contents):
+        return self.data(loc, contents) == contents
+
+    def is_erased(self, loc):
+        """Whether flash looks erased, though it may not be stable."""
+        if self.cfg.erased_fails and "erased-check" in self.cfg.without:
+            return False        # it cannot be read
+        return self.read(loc) == self.cfg.erased
+
     def end_assumption(self):
         """Let interrupted flash change after this boot."""
         for loc, cell in list(self.cells.items()):
@@ -138,7 +182,8 @@ class Boot:
     def erase(self, locs):
         """Erase cells that share an erase region."""
         self.cut(0)
-        used = [a for a in locs if self.cells[a] != firm(BLANK)]
+        erased = firm(self.cfg.erased)
+        used = [a for a in locs if self.cells[a] != erased]
         if self.cfg.assume:
             # Each cell either still reads as before, or is bad.  With many
             # cells, try none, all, each one, and all but each one.
@@ -161,7 +206,7 @@ class Boot:
                 after[a] = Cell(self.cells[a].values | {BAD}, True)
             self.cut(1, after)
         for a in locs:
-            self.set(a, firm(BLANK))
+            self.set(a, erased)
 
     def replace(self, locs, loc, value, gap=False):
         """Erase, then write one cell: a single operation.
@@ -175,8 +220,13 @@ class Boot:
                 self.overwrite(loc, value)
             return
         self.erase(locs)
-        if value != BLANK:          # a blank page is never written
+        if self.must_write(value):
             self.write(loc, value, continued=not gap)
+
+    def must_write(self, value):
+        """A blank page is not written, if erased flash can be read."""
+        return value != self.cfg.erased and (
+            value != BLANK or "write-blank" not in self.cfg.without)
 
     def overwrite(self, loc, value):
         """Write to memory that needs no erase, whatever it holds."""
@@ -213,12 +263,12 @@ class Boot:
         if cell.suspect and cell.writing is None:
             raise Failure(f"wrote to {loc} after an interrupted erase")
         if cell.writing not in (None, value) or not (
-                cell.suspect or cell == firm(BLANK)):
+                cell.suspect or cell == firm(self.cfg.erased)):
             raise Failure(f"wrote different data to {loc}")
         if not continued:
             self.cut(0)
         if not cell.suspect:
-            anything = frozenset({value, BAD, BLANK})
+            anything = frozenset({value, BAD, self.cfg.erased})
             torn, later = [anything], frozenset()
             if self.cfg.assume:
                 torn, later = [frozenset({v}) for v in anything], anything
@@ -264,6 +314,17 @@ def explore(cfg, cells, boot, choices, outcome=None, max_losses=None):
 # ----------------------------------------------------------------------
 # The swap
 
+@dataclass(frozen=True)
+class Copy:
+    """One page to copy.  Only as much of either page is read as the image has
+    there."""
+    source: tuple
+    contents: str       # in the source
+    dest: tuple
+    before: object      # in the destination, or None if that is unknown
+    after: str
+
+
 class Swap:
     """The swap of one pair of slots.
 
@@ -273,96 +334,165 @@ class Swap:
     """
 
     def __init__(self, cfg, old, new, pair=0):
+        k = self.k = max(len(old), len(new))
+        if "lengths" in cfg.without:
+            # Both images count as having every page, in full.
+            old, new = ([(v + 2 * UNKNOWN)[:2] for v in image]
+                        + [2 * UNKNOWN] * (k - len(image))
+                        for image in (old, new))
         self.cfg, self.old, self.new = cfg, tuple(old), tuple(new)
-        k = self.k = len(old)
         self.P = [(f"P{pair}", i) for i in range(k)]
         self.U = [(f"U{pair}", i) for i in range(k + 1)]
         P, U = self.P, self.U
-        self.old_in_U = [self.in_U("old", i) for i in range(k)]
-        self.new_in_U = [self.in_U("new", i) for i in range(k)]
-        old_in_U, new_in_U = self.old_in_U, self.new_in_U
+        olds, news = len(old), len(new)
+        old_in_U = self.old_in_U = [self.in_U("old", i) for i in range(olds)]
+        new_in_U = self.new_in_U = [self.in_U("new", i) for i in range(news)]
 
-        # Each operation is (source, its contents, destination, contents).
-        # The new image is in U[0..k-1].  old[k-1] was copied to U[k] before
-        # this, and neither direction writes U[0] or U[k].
+        # The new image starts at U[0], and the old one is moved to U[1].
         #
-        # An operation is left out if it would not change its destination.
-        # An application could not tell if the slots are encrypted.
-        def changes(before, after):
-            return before != after or "leave-out" in cfg.without
+        # Copies that do not overwrite any of either image are made in advance.
+        # They are past the end of the new image in the upgrade slot, or of the
+        # old one in the primary slot.
+        self.advance = [Copy(P[i], old[i], U[i + 1], None, old_in_U[i])
+                        for i in range(news - 1, olds)]
+        self.advance += [Copy(U[i], new_in_U[i], P[i], None, new[i])
+                         for i in range(olds, news)]
+        if "longer" in cfg.without and news > olds:
+            self.advance.append(Copy(P[olds - 1], old[-1], U[olds], None,
+                                     old_in_U[-1]))
+
+        # The rest overwrite one image with the other.  A copy is left out if
+        # its destination has the same already, and is as long.  An application
+        # could not tell if the slots are encrypted.
+        def changes(copy):
+            if "leave-out" in cfg.without:
+                return True
+            if "same-length" in cfg.without:
+                return cfg.filled(copy.before) != cfg.filled(copy.after)
+            return copy.before != copy.after
 
         self.install, self.revert = [], []
-        for i in reversed(range(k)):
-            if i + 1 < k and changes(new_in_U[i + 1], old_in_U[i]):
-                self.install.append((P[i], old[i], U[i + 1], old_in_U[i]))
-            if changes(old[i], new[i]):
-                self.install.append((U[i], new_in_U[i], P[i], new[i]))
-        for i in range(k):
-            if i > 0 and changes(old_in_U[i - 1], new_in_U[i]):
-                self.revert.append((P[i], new[i], U[i], new_in_U[i]))
-            if changes(old[i], new[i]):
-                self.revert.append((U[i + 1], old_in_U[i], P[i], old[i]))
+        for i in reversed(range(min(olds, news))):
+            if i + 1 < news:
+                self.install.append(Copy(P[i], old[i], U[i + 1],
+                                         new_in_U[i + 1], old_in_U[i]))
+            self.install.append(Copy(U[i], new_in_U[i], P[i], old[i], new[i]))
+        for i in range(news):
+            if 0 < i <= olds:
+                self.revert.append(Copy(P[i], new[i], U[i], old_in_U[i - 1],
+                                        new_in_U[i]))
+            if i < olds:
+                self.revert.append(Copy(U[i + 1], old_in_U[i], P[i], new[i],
+                                        old[i]))
+        self.install = [c for c in self.install if changes(c)]
+        self.revert = [c for c in self.revert if changes(c)]
+        for copy in self.install + self.revert:
+            assert copy.dest not in (U[0], U[k])
 
-        for _, _, dest, _ in self.install + self.revert:
-            assert dest not in (U[0], U[k])
-
-        self.before = {
-            "install": {**dict(zip(P, old)), **dict(zip(U, new_in_U))},
-            "revert": {**dict(zip(P, new)), **dict(zip(U[1:], old_in_U))},
-        }
+        if "advance" in cfg.without:
+            self.install = self.advance[::-1] + self.install
+            self.advance = []
 
     def in_U(self, image, page):
         """How a page of an image reads in the upgrade slot."""
         contents = getattr(self, image)[page]
         if not self.cfg.encrypted:
             return contents
-        return f"{image}{page}({contents})"
+        return len(contents) * chr(ord("A" if image == "old" else "N") + page)
+
+    def delivered(self):
+        """Both slots before an upgrade.  What is past the end of an image is
+        unknown."""
+        cells = {a: 2 * UNKNOWN for a in self.P + self.U}
+        cells.update(zip(self.P, self.old))
+        cells.update(zip(self.U, self.new_in_U))
+        found = {}
+        for a, contents in cells.items():
+            value = (contents + UNKNOWN)[:2]
+            if self.cfg.lucky and UNKNOWN in value:
+                # As it would be after the copy, if that can be.
+                known = value.rstrip(UNKNOWN)
+                value = next((self.cfg.filled(c.after)
+                              for c in self.advance + self.install
+                              if c.dest == a and c.after.startswith(known)),
+                             value)
+            found[a] = Cell(frozenset({value}), UNKNOWN in contents)
+        return found
 
     def flash(self, direction):
         """Contents at the start of an install or a revert."""
-        pages = dict(self.before[direction])
-        if direction == "install":
-            pages[self.U[self.k]] = self.old_in_U[-1]
-        else:
-            pages[self.U[0]] = self.new_in_U[0]
-        return {a: firm(v) for a, v in pages.items()}
+        cells = self.delivered()
+        for copy in self.advance + (self.install if direction == "revert"
+                                    else []):
+            cells[copy.dest] = firm(self.cfg.filled(copy.after))
+        return cells
+
+    def has_begun(self, boot, copy):
+        """Whether the destination shows that a copy had started.  That is so
+        if it no longer has its old contents."""
+        if copy.before is None:
+            if "unknown-begun" in self.cfg.without:
+                return True
+            return "unknown-done" in self.cfg.without \
+                and boot.holds(copy.dest, copy.after)
+        return not boot.holds(copy.dest, copy.before)
 
     def is_untouched(self, boot):
-        """Whether an install has not visibly changed anything yet."""
-        return not self.install or boot.read(self.install[0][2]) \
-            == self.before["install"][self.install[0][2]]
+        """Whether both images are still as they were before an install."""
+        copies = self.install
+        if "look-at-all" in self.cfg.without:
+            copies = copies[:1]
+        return not any(self.has_begun(boot, c) for c in copies)
+
+    def resume_at(self, boot, copies):
+        """Find the last copy that had started.  Those before it are complete,
+        but it may not be, even if it looks like it."""
+        if "old-contents" in self.cfg.without:
+            return self.resume_at_first_wrong(boot, copies)
+        begun = [n for n, c in enumerate(copies) if self.has_begun(boot, c)]
+        if not begun:
+            return 0
+        last = copies[begun[-1]]
+        if "redo" in self.cfg.without and boot.holds(last.dest, last.after):
+            return begun[-1] + 1
+        return begun[-1]
+
+    def resume_at_first_wrong(self, boot, copies):
+        """What this did before: stop at the first destination that does not
+        look complete, and decide whether to do the copy before it again."""
+        done = 0
+        while done < len(copies) and boot.holds(copies[done].dest,
+                                                copies[done].after):
+            done += 1
+        if done == 0 or (done < len(copies)
+                         and self.has_begun(boot, copies[done])):
+            return done
+        return done - 1
 
     def run(self, boot, direction):
         """Start, or resume, from what the hashes show."""
-        ops = getattr(self, direction)
-        done = 0
-        while done < len(ops) and boot.read(ops[done][2]) == ops[done][3]:
-            done += 1
-        if done and "redo" not in self.cfg.without:
-            if "next-destination" in self.cfg.without:
-                source, contents, _, _ = ops[done - 1]
-                redo = boot.read(source) == contents
-            else:
-                following = ops[done][2] if done < len(ops) else None
-                redo = (following is None or boot.read(following)
-                        == self.before[direction].get(following))
-            if redo:
-                done -= 1
-        for source, needed, dest, contents in ops[done:]:
-            if boot.read(source) != needed:
-                raise Failure(f"source {source} lost")
-            boot.replace([dest], dest, contents)
+        copies = getattr(self, direction)
+        for copy in copies[self.resume_at(boot, copies):]:
+            if not boot.holds(copy.source, copy.contents):
+                raise Failure(f"source {copy.source} lost")
+            boot.replace([copy.dest], copy.dest, self.cfg.filled(copy.after))
 
 
 def check_swap(cfg, old, new, direction):
     """The page swap alone, with the table and direction taken as given."""
     swap = Swap(cfg, old, new)
+    images = {"install": (swap.new, swap.old_in_U, 1),
+              "revert": (swap.old, swap.new_in_U, 0)}
+    primary, upgrade, offset = images[direction]
+    result = list(zip(swap.P, primary)) + list(zip(swap.U[offset:], upgrade))
 
     def boot(run, _):
         swap.run(run, direction)
-        for _, _, dest, contents in getattr(swap, direction):
-            if run.cells[dest] != firm(contents):
-                raise Failure(f"{dest} left suspect")
+        for a, contents in result:
+            if run.cells[a].suspect:
+                raise Failure(f"{a} left suspect")
+            if not run.holds(a, contents):
+                raise Failure(f"{a} is wrong")
         run.cut(0)
 
     return explore(cfg, swap.flash(direction), boot, [None])
@@ -417,17 +547,17 @@ class Upgrade:
     def flash(self):
         cells = {self.count: firm(0), self.ended: firm(False)}
         for swap, table in zip(self.swaps, self.tables):
-            cells.update(swap.flash("install"))
+            cells.update(swap.delivered())
             if self.cfg.bad_old in ("first", "last"):
-                bad = 0 if self.cfg.bad_old == "first" else -1
+                bad = 0 if self.cfg.bad_old == "first" else len(swap.old) - 1
                 cells[swap.P[bad]] = firm(BAD)
             elif self.cfg.bad_old:
-                cells.update({a: Cell(frozenset({v, BAD, BLANK}), True)
-                              for a, v in zip(swap.P, swap.old)})
-            cells[swap.U[-1]] = firm("z")
-            cells[table] = firm(BLANK)
+                cells.update({a: Cell(cells[a].values | {BAD, self.cfg.erased},
+                                      True)
+                              for a, _ in zip(swap.P, swap.old)})
+            cells[table] = firm(self.cfg.erased)
         for places in self.where.values():
-            cells.update({a: firm(BLANK) for a in places})
+            cells.update({a: firm(self.cfg.erased) for a in places})
         return cells
 
     # Marks.  They mean the same in every upgrade, so old ones always count.
@@ -480,11 +610,11 @@ class Upgrade:
         return all(str(run.read(a)).startswith("table") for a in self.tables)
 
     def is_new(self, run):
-        return all(run.read(a) == v for swap in self.swaps
+        return all(run.holds(a, v) for swap in self.swaps
                    for a, v in zip(swap.P, swap.new))
 
     def is_old(self, run):
-        return all(run.read(a) == v for swap in self.swaps
+        return all(run.holds(a, v) for swap in self.swaps
                    for a, v in zip(swap.P, swap.old))
 
     def wrong(self, reason):
@@ -598,10 +728,10 @@ class Upgrade:
         pages = [(p, u, v, w) for swap in self.swaps
                  for p, u, v, w in zip(swap.P, swap.U, swap.new,
                                        swap.new_in_U)]
-        if any(run.read(u) != w for p, u, v, w in pages):
+        if not all(run.holds(u, w) for p, u, v, w in pages):
             raise Failure("no whole image to copy")
         if self.cfg.sectored:
-            if any(run.read(a) != BLANK for a in self.where["finished"]) \
+            if not all(map(run.is_erased, self.where["finished"])) \
                     and (self.is_new(run)
                          or "check-copy" in self.cfg.without):
                 # The copy was complete before this was written, and was not
@@ -624,7 +754,7 @@ class Upgrade:
             for a in pair:
                 run.replace([a], a, "replacing")
         for p, u, v, w in pages:
-            run.replace([p], p, v, gap=True)
+            run.replace([p], p, self.cfg.filled(v), gap=True)
         self.finish(run)
         run.outcome = "confirmed"
 
@@ -640,38 +770,49 @@ class Upgrade:
             swap.is_untouched(run) for swap in self.swaps)
 
     def prepare(self, run):
-        """Make the first copy and write the table, for each pair.
+        """Make the copies that overwrite nothing, and write the table, for
+        each pair.
 
         This needs both images as they were, so it can be repeated until
         "started" is written.  Something that is not blank shows that what
         comes before it is complete.  That only works for what cleaning up
-        erased, which does not include the copies unless they share a sector
-        with the table.
+        erased.  Among the copies, that is only one that shares a sector with
+        the table.
         """
-        steps = [(swap.U[-1], swap.P[-1], swap.old_in_U[-1])
-                 for swap in self.swaps]
+        steps = [(copy.dest, copy) for swap in self.swaps
+                 for copy in swap.advance]
         if "copy-last" in self.cfg.without:
             steps = []
-        steps += [(table, None, None) for table in self.tables]
-        order = [step[0] for step in steps] + self.where["started"]
-        for n, (loc, source, contents) in enumerate(steps):
-            # Paged flash can have old marks and copies in these places, and
-            # everything is just written again.
-            later = order[n + 1:] if self.cfg.sectored \
-                or "stale-copies" in self.cfg.without else []
-            if any(run.read(a) != BLANK for a in later):
+        steps += [(table, None) for table in self.tables]
+        shared = self.tables + self.where["started"]
+        if self.cfg.sectored:
+            shared = shared + [swap.U[-1] for swap in self.swaps]
+        order = [loc for loc, _ in steps] + self.where["started"]
+        for n, (loc, copy) in enumerate(steps):
+            # Pages of their own can have old copies, and paged flash can have
+            # old marks as well.  Those are just written again.
+            later = [a for a in order[n + 1:] if a in shared] \
+                if self.cfg.sectored else []
+            if "stale-copies" in self.cfg.without:
+                later = order[n + 1:]
+            if not all(map(run.is_erased, later)):
                 continue
-            if source is None:
+            if copy is None:
                 swap = self.swaps[loc[1]]
-                for a, v in swap.before["install"].items():
-                    if run.read(a) != v:
-                        raise Failure("made a table from the wrong pages")
+                if not all(run.holds(a, v) for a, v in
+                           [*zip(swap.P, swap.old),
+                            *zip(swap.U, swap.new_in_U)]):
+                    raise Failure("made a table from the wrong pages")
                 contents = "table"
-            elif run.read(source) != self.swaps[int(loc[0][1:])].old[-1]:
-                raise Failure("copied the wrong last page")
-            if self.cfg.sectored:
+            else:
+                if not run.holds(copy.source, copy.contents):
+                    raise Failure("copied the wrong page")
+                contents = self.cfg.filled(copy.after)
+            if self.cfg.sectored and loc in shared:
                 # It shares a sector with "requested", so this cannot erase.
-                if contents != BLANK:
+                if run.must_write(contents) and (
+                        contents != BLANK
+                        or "blank-copy" not in self.cfg.without):
                     run.repeat(loc, contents)
             else:
                 run.replace([loc], loc, contents)
@@ -679,11 +820,20 @@ class Upgrade:
     def start_image(self, run):
         if self.cfg.bad_old and run.outcome in (None, "reverted"):
             return      # nothing was asked for, so this is as it was
-        if any(run.cells[a].suspect for swap in self.swaps for a in swap.P):
-            raise Failure("booted a suspect page")
-        old, new = self.is_old(run), self.is_new(run)
+        images = [[(a, v) for swap in self.swaps
+                   for a, v in zip(swap.P, getattr(swap, image))]
+                  for image in ("old", "new")]
+        # Whatever is past the end of an image does not matter.  This only
+        # looks at the result, so it can see that.
+        old, new = [all(run.read(a)[:len(v)] == v for a, v in image)
+                    for image in images]
         if not old and not new:
             raise Failure("booted a broken image")
+        # Both can only seem to be there if one is the start of the other.  A
+        # real image says how long it is, so take the one that should be.
+        is_new = new and not (old and run.outcome in (None, "reverted"))
+        if any(run.cells[a].suspect for a, _ in images[is_new]):
+            raise Failure("booted a suspect page")
         if old and new:
             return
         if run.outcome == "reverted" and new:
@@ -715,7 +865,8 @@ class Upgrade:
             run.cells[self.ended] = firm(False)
             for swap in self.swaps:
                 for a, value in zip(swap.U, swap.new_in_U):
-                    run.replace([a], a, value)
+                    # Nothing says what a tool leaves after the end.
+                    run.replace([a], a, (value + UNKNOWN)[:2])
             self.mark(run, "requested")
             run.outcome = "requested"
 
@@ -770,7 +921,7 @@ class Upgrade:
         """Erase a page that has to stop being valid."""
         if self.cfg.no_erase:
             # Erasing would leave it as it is.
-            run.overwrite(address, BLANK)
+            run.overwrite(address, self.cfg.erased)
         else:
             run.erase([address])
 
@@ -785,22 +936,64 @@ def check_upgrade(cfg, pairs, max_losses):
 # ----------------------------------------------------------------------
 # What is expected
 
-def patterns(k):
-    """Pairs of images, including repeated and blank pages."""
-    contents = "ab" + BLANK
-    if k == 2:
-        contents = "abcd" + BLANK
-    pages = list(itertools.product(contents, repeat=k))
+def patterns(olds, news, short=False):
+    """Pairs of images with these numbers of pages, including repeated and
+    blank pages.
+
+    With `short`, at least one of them ends part way through its last page.
+    The pages that share a place with that may then also have the same first
+    half, and a blank second one.
+    """
+    letters = "abcd" if not short and olds + news in (3, 4) else "ab"
+    full = [2 * c for c in letters] + [BLANK]
+    halves = [*letters, BLANK[0]]
+    more = full + [c + BLANK[1] for c in letters]
     seen = set()
-    for old, new in itertools.product(pages, repeat=2):
-        # Skip pairs that only differ in the names of the contents.
-        names = {BLANK: BLANK}
-        for c in old + new:
-            names.setdefault(c, "abcd"[len(names) - 1])
-        pair = (tuple(names[c] for c in old), tuple(names[c] for c in new))
-        if pair not in seen:
-            seen.add(pair)
-            yield pair
+    for short_old, short_new in ((True, False), (False, True), (True, True)) \
+            if short else ((False, False),):
+        old, new = [full] * olds, [full] * news
+        if short_old:
+            new = [more if i in (olds - 1, olds) else full
+                   for i in range(news)]
+        if short_new:
+            old = [more if i in (news - 2, news - 1) else full
+                   for i in range(olds)]
+        if short_old:
+            old = old[:-1] + [halves]
+        if short_new:
+            new = new[:-1] + [halves]
+        for pages in itertools.product(*old, *new):
+            # Skip pairs that only differ in the names of the contents.
+            names = {BLANK[0]: BLANK[0]}
+            for c in "".join(pages):
+                if c not in names:
+                    names[c] = letters[len(names) - 1]
+            pages = tuple("".join(names[c] for c in page) for page in pages)
+            if pages not in seen:
+                seen.add(pages)
+                yield pages[:olds], pages[olds:]
+
+
+def few(olds, news):
+    """Some of these for larger images, with each way for the last pages to be
+    short: every page different, all the same, and only the first different."""
+    different = "abcdef"[:olds + news]
+    for letters in (different, "a" * (olds + news),
+                    "acd"[:olds] + "bcd"[:news]):
+        pages = tuple(2 * c for c in letters)
+        old, new = pages[:olds], pages[olds:]
+        for short_old, short_new in itertools.product((False, True),
+                                                      repeat=2):
+            yield (old[:-1] + (old[-1][:1],) if short_old else old,
+                   new[:-1] + (new[-1][:1],) if short_new else new)
+
+
+# Numbers of pages, of the old and the new image.
+ONE = ((1, 1),)
+UP_TO_2 = tuple(itertools.product((1, 2), repeat=2))
+UP_TO_3 = tuple(itertools.product((1, 2, 3), repeat=2))
+UNEQUAL = ((1, 2), (2, 1))
+LONGER = ((1, 3),)
 
 
 @dataclass(frozen=True)
@@ -815,19 +1008,40 @@ class Check:
     limit: object
     fails: object = None
     swap_only: bool = False
-    pages: tuple = (1, 2)
+    sizes: tuple = UP_TO_2
     pairs: int = 1
+    # Which images: of whole "pages", "short" ones as well, or a "few" of both.
+    # "Different" is one with whole pages that are all different.
+    images: str = "pages"
+
+    def patterns(self):
+        for size in self.sizes:
+            if self.images == "few":
+                yield from few(*size)
+            elif self.images == "different":
+                yield next(few(*size))
+            else:
+                yield from patterns(*size)
+                if self.images == "short":
+                    yield from patterns(*size, short=True)
 
     def cases(self):
-        for k in self.pages:
-            if self.swap_only:
-                for old, new in patterns(k):
-                    for direction in ("install", "revert"):
-                        yield check_swap, (self.cfg, old, new, direction)
-            else:
-                for pairs in itertools.product(patterns(k),
-                                               repeat=self.pairs):
-                    yield check_upgrade, (self.cfg, pairs, self.limit)
+        if self.swap_only:
+            for old, new in self.patterns():
+                for direction in ("install", "revert"):
+                    yield check_swap, (self.cfg, old, new, direction)
+        else:
+            for pairs in itertools.product(self.patterns(),
+                                           repeat=self.pairs):
+                yield check_upgrade, (self.cfg, pairs, self.limit)
+
+
+def swap(name, cfg, fails=None, sizes=UP_TO_2, images="short"):
+    return Check(name, cfg, None, fails, True, sizes, images=images)
+
+
+def few_of_3(name, cfg, limit, fails=None, sizes=UP_TO_3):
+    return Check(name, cfg, limit, fails, sizes=sizes, images="few")
 
 
 def without(*rules, encoding="grouped", assume=False, **options):
@@ -840,13 +1054,16 @@ def held(encoding, units=2, outcomes=False, no_erase=False):
 
 SECTIONS = {
     "Swap only, given the table and direction": [
-        Check("no assumption", Config(), None, 2, True, (1, 2, 3)),
-        Check("assumption", Config(assume=True), None, None, True,
-              (1, 2, 3)),
-        Check("no assumption, no erase", Config(no_erase=True), None, 2,
-              True, (1, 2, 3)),
-        Check("assumption, no erase", Config(assume=True, no_erase=True),
-              None, None, True, (1, 2, 3)),
+        swap("no assumption", Config(), 2, UP_TO_3),
+        swap("assumption", Config(assume=True), None, UP_TO_3),
+        swap("no assumption, no erase", Config(no_erase=True), 2, UP_TO_3),
+        swap("assumption, no erase", Config(assume=True, no_erase=True),
+             None, UP_TO_3),
+        swap("no assumption, erased fails", Config(erased_fails=True), 2),
+        swap("assumption, erased fails",
+             Config(assume=True, erased_fails=True)),
+        swap("no assumption, lucky", Config(lucky=True), 2),
+        swap("assumption, lucky", Config(assume=True, lucky=True)),
     ],
     "Whole upgrade, no assumption, any wrong result": [
         Check("grouped", Config(), 2, 2),
@@ -857,28 +1074,52 @@ SECTIONS = {
         Check("grouped", Config(assume=True), None),
         Check("grouped, no erase", Config(assume=True, no_erase=True), 3, 3),
         Check("sectored, 1 page", held("sectored", outcomes=True), 3, 3,
-              pages=(1,)),
-        Check("sectored, 2 pages", held("sectored", outcomes=True), 2,
-              pages=(2,)),
+              sizes=ONE),
+        Check("sectored, up to 2 pages", held("sectored", outcomes=True), 2),
+    ],
+    "Up to 3 pages, some short, any wrong result": [
+        few_of_3("grouped", Config(), 1),
+        few_of_3("grouped, assumption", Config(assume=True), None),
+        few_of_3("grouped, no erase", Config(no_erase=True), 1),
+        few_of_3("sectored", Config("sectored"), 1),
+        few_of_3("grouped, lucky", Config(lucky=True), 1),
+        few_of_3("sectored, lucky", Config("sectored", lucky=True), 1),
+        few_of_3("grouped, erased fails", Config(erased_fails=True), 1),
+        few_of_3("sectored, erased fails",
+                 Config("sectored", erased_fails=True), 1),
+        *(few_of_3(f"last of old is bad{name}",
+                   Config(encoding, bad_old="last", **options), 1)
+          for name, encoding, options in (
+              ("", "grouped", {}),
+              (", no erase", "grouped", {"no_erase": True}),
+              (", sectored", "sectored", {}),
+              (", erased fails", "grouped", {"erased_fails": True}),
+              (", both", "sectored", {"erased_fails": True}))),
+        few_of_3("last of old is bad, assumption",
+                 Config(assume=True, bad_old="last"), None,
+                 sizes=((1, 3), (3, 1))),
     ],
     "Encrypted upgrade slot, any wrong result": [
-        Check("swap, no assumption", Config(encrypted=True), None, 2, True,
-              (1, 2, 3)),
-        Check("swap, assumption", Config(assume=True, encrypted=True), None,
-              None, True, (1, 2, 3)),
+        swap("swap, no assumption", Config(encrypted=True), 2, UP_TO_3),
+        swap("swap, assumption", Config(assume=True, encrypted=True), None,
+             UP_TO_3),
         Check("grouped", Config(encrypted=True), 2, 2),
         Check("grouped, assumption", Config(assume=True, encrypted=True),
               None),
         Check("grouped, no erase", Config(no_erase=True, encrypted=True), 1),
         Check("sectored", Config("sectored", encrypted=True), 1),
     ],
-    "Two images in one upgrade, 1 page each, any wrong result": [
-        Check("grouped", Config(), 1, pages=(1,), pairs=2),
-        Check("grouped, assumption", Config(assume=True), None, pages=(1,),
+    "Two images in one upgrade, any wrong result": [
+        Check("grouped", Config(), 1, sizes=ONE, pairs=2),
+        Check("grouped, assumption", Config(assume=True), None, sizes=ONE,
               pairs=2),
-        Check("grouped, no erase", Config(no_erase=True), 1, pages=(1,),
+        Check("grouped, no erase", Config(no_erase=True), 1, sizes=ONE,
               pairs=2),
-        Check("sectored", Config("sectored"), 1, pages=(1,), pairs=2),
+        Check("sectored", Config("sectored"), 1, sizes=ONE, pairs=2),
+        Check("grouped, different sizes", Config(), 1, sizes=UNEQUAL,
+              pairs=2, images="different"),
+        Check("sectored, different sizes", Config("sectored"), 1,
+              sizes=UNEQUAL, pairs=2, images="different"),
     ],
     "Permanent upgrade, any wrong result": [
         Check("grouped", Config(permanent=True), 1),
@@ -907,8 +1148,34 @@ SECTIONS = {
               1),
     ],
     "Controls: a rule left out, which should fail sooner": [
-        Check("encrypted: unchanged pages not left out",
-              without("leave-out", encrypted=True), 1, 1, True),
+        swap("pages counted as in the larger image", without("lengths"), 0),
+        few_of_3("the same, whole upgrade", without("lengths"), 0, 0),
+        few_of_3("first copy made early for a longer image",
+                 without("longer"), 0, 0),
+        swap("copies in order, all taken as begun",
+             without("advance", "unknown-begun"), 0, LONGER, "few"),
+        swap("copies in order, redo the last correct",
+             without("advance", "unknown-done", lucky=True), 0, LONGER,
+             "few"),
+        swap("swap: stop at the first wrong page",
+             without("old-contents", lucky=True), 1),
+        swap("the same, encrypted, unchanged not left out",
+             without("leave-out", "old-contents", encrypted=True), 1,
+             images="pages"),
+        swap("swap: a shorter page counts as the same",
+             without("same-length"), 0),
+        few_of_3("only the first copy shows a start",
+                 without("look-at-all"), 1, 1),
+        few_of_3("sectored: old copies taken as evidence",
+                 without("stale-copies", encoding="sectored"), 0, 0),
+        few_of_3("sectored, erased fails: no check for it",
+                 without("erased-check", encoding="sectored",
+                         erased_fails=True), 0, 0),
+        swap("erased fails: blank not written",
+             without("write-blank", erased_fails=True), 0),
+        Check("sectored, erased fails: blank not copied",
+              without("blank-copy", encoding="sectored", erased_fails=True),
+              0, 0),
         Check("table made again without looking first",
               without("look-first"), 1, 1),
         Check('no erase: "finished" not written again',
@@ -918,19 +1185,18 @@ SECTIONS = {
         Check('no erase: only the second "finished" written again',
               without("first-again", assume=True, no_erase=True), 2, 2),
         Check("two images: old copies taken as evidence",
-              without("stale-copies"), 0, 0, pages=(1,), pairs=2),
+              without("stale-copies"), 0, 0, sizes=ONE, pairs=2),
         Check("two images: tables erased before marks",
-              without("marks-first"), 1, 1, pages=(1,), pairs=2),
+              without("marks-first"), 1, 1, sizes=ONE, pairs=2),
         Check("the same, sectored",
               without("marks-first", encoding="sectored"), 1, 1,
-              pages=(1,), pairs=2),
+              sizes=ONE, pairs=2),
         Check('permanent: "requested" not put back',
               without("request-again", assume=True, permanent=True), 3, 3),
-        Check("swap: no redo", without("redo"), 1, 1, True),
-        Check("swap: no redo, no erase", without("redo", no_erase=True), 1,
-              1, True),
-        Check("swap: blank not written, no erase",
-              without("write-blank", no_erase=True), 0, 0, True),
+        swap("swap: no redo", without("redo"), 1),
+        swap("swap: no redo, no erase", without("redo", no_erase=True), 1),
+        swap("swap: blank not written, no erase",
+             without("write-blank", no_erase=True), 0),
         Check("old marks not erased", without("erase-marks"), 0, 0),
         Check("old marks not erased, no erase",
               without("erase-marks", no_erase=True), 0, 0),
@@ -947,18 +1213,31 @@ SECTIONS = {
     ],
     # Compare with grouped above.
     "A rule left out, assumption, any wrong result": [
-        Check("swap: redo if source valid",
-              without("next-destination", assume=True), None, None, True),
+        swap("copies in order, none taken as begun",
+             without("advance", assume=True)),
+        swap("encrypted: unchanged pages not left out",
+             without("leave-out", assume=True, encrypted=True)),
         Check('no "started"', without("started", assume=True), None),
         Check('no "revert"', without("revert", assume=True), None),
     ],
     "A rule left out, no assumption, any wrong result": [
+        swap("copies in order, none taken as begun", without("advance"), 2),
+        swap("encrypted: unchanged pages not left out",
+             without("leave-out", encrypted=True), 2),
         Check('no "revert"', without("revert"), 2, 2),
     ],
 }
 
-# Encodings that were considered and not chosen, only checked with --all.
-REJECTED = {
+# Only checked with --all: every image with a short page, and the encodings
+# that were considered and not chosen.
+MORE = {
+    "Every short image of up to 2 pages, any wrong result": [
+        Check("grouped", Config(), 1, images="short"),
+        Check("grouped, no erase", Config(no_erase=True), 1, images="short"),
+        Check("sectored", Config("sectored"), 1, images="short"),
+        Check("sectored, erased fails", Config("sectored", erased_fails=True),
+              1, images="short"),
+    ],
     "Not chosen, no assumption, any wrong result": [
         Check("write-once", Config("write-once"), 2, 2),
         Check("alternating", Config("alternating"), 2, 2),
@@ -992,12 +1271,13 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show a failing case for each check that fails")
     parser.add_argument("-a", "--all", action="store_true",
-                        help="also check the encodings that were not chosen")
+                        help="also check every short image, and the encodings "
+                             "that were not chosen")
     parser.add_argument("-o", "--only", default="", metavar="TEXT",
                         help="only the sections with this in the title")
     options = parser.parse_args()
 
-    sections = {**SECTIONS, **(REJECTED if options.all else {})}
+    sections = {**SECTIONS, **(MORE if options.all else {})}
     sections = {title: section for title, section in sections.items()
                 if options.only.lower() in title.lower()}
     checks = [c for section in sections.values() for c in section]
@@ -1030,7 +1310,7 @@ def main():
             if options.verbose and fails is not None:
                 _, reason, args = worst
                 pairs = [args[1:3]] if check.swap_only else args[1]
-                images = ", ".join(f"{''.join(old)} -> {''.join(new)}"
+                images = ", ".join(f"{' '.join(old)} -> {' '.join(new)}"
                                    for old, new in pairs)
                 print(f"      {images}: {reason}")
             i += 1

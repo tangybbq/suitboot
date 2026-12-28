@@ -93,8 +93,7 @@ afterwards, recovery also has to rewrite it or establish it some other way.
 
 Hash swap uses hashes to work out how far a swap got, so it does read data
 that may have been interrupted. It limits the risk by redoing the last
-operation that appears complete, unless there is evidence that the next one
-had started.
+operation that is known to have started, even if it appears complete.
 
 To survive further losses, it also assumes that interrupted flash keeps
 reading the same way after a restart, until the upgrade finishes. Anything

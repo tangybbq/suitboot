@@ -107,7 +107,8 @@ This records what has been decided and what has not. Paths starting with
   image has to be written over it. See [swap.md](swap.md).
 - **The application has to erase the end of the last page** if an image has
   as many pages as fit and that page is limited. A request fails if it is
-  not blank. See [swap.md](swap.md#sectored-encoding).
+  not blank. This rule goes away once the code stops reading past the end
+  of an image. See [swap.md](swap.md#what-the-code-does-now).
 - **A new image gets one test boot**, and is reverted at the next boot if
   it was not confirmed.
 - **The boot state is the hash table and a few marks**, as in
@@ -115,6 +116,12 @@ This records what has been decided and what has not. Paths starting with
   assumption in
   [suit/design-embedded-suit.md](suit/design-embedded-suit.md) that
   MCUboot's trailer is unchanged does not apply here.
+- **A swap never reads past the end of either image**, not even in the rest
+  of its last page. What is there may be unreadable, and must not stop an
+  upgrade. The table has the size of both images. The copies that overwrite
+  nothing are made before the swap starts, and recovery only looks at pages
+  that both images have. This is not in the code yet. See
+  [swap.md](swap.md#sequence).
 - **Marks have no upgrade ID**, and mean the same in every upgrade. They
   are erased before each new one. An ID that came from the table would need
   the application to read it. See [swap.md](swap.md#no-upgrade-id).
@@ -188,6 +195,40 @@ The working design is hash swap, in [swap.md](swap.md). It keeps the
 sequence of swap-offset, but recovers from hashes of the pages instead of a
 progress log. What remains is to settle its open questions, and to confirm
 the recovery argument with the simulator or a proof.
+
+### Erased flash
+
+On at least one device, reading erased flash is an error, and there is a
+separate call to check for it. Others treat flash that is all erased as a
+special case, and return the erased value. How the flash interface shows
+this is not settled. The proposal has two parts:
+
+- **A property**: whether erased flash can be read. Only a device with ECC
+  can say that it cannot. It then has to tell erased flash from flash that
+  the erased value was written to.
+- **An operation** that checks whether a range looks erased. It works on
+  every device that has an erased value. Where erased flash can be read, it
+  can just compare. As with reading, it does not show that an erase was
+  completed.
+
+The reasons:
+
+- Several decisions depend on whether something is blank, such as whether a
+  mark had begun to be written. An error alone cannot answer that, as an
+  interrupted write gives one too.
+- The operation alone is not enough. Blank data that is copied next to the
+  table is left out now. That is right only if it can be read back.
+- The swap needs neither, as it only reads what was written.
+
+An alternative is to leave it to the driver. When a read fails, it can do
+the check, and return the erased value. The core would then need no change,
+and every such device would look like the second kind above. But each
+driver would have to get this right, for ranges that are only partly erased
+as well.
+
+[swap.md](swap.md#flash-that-cannot-be-read-once-erased) lists every place
+that can meet erased flash. Which devices behave in which way still has to
+be confirmed from their documentation, or on hardware.
 
 ### Tampering with the upgrade slot
 

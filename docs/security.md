@@ -24,11 +24,19 @@ This rests on a few rules:
 4. **Everything used to start the image is authenticated**, including the
    entry point and load address.
 5. **The table and marks are parsed as hostile input.** In particular, the
-   number of pages must fit the slots, so that no operation can read or
-   write outside them. A mistake here could overwrite something else, and
-   authenticating the image would not catch it.
+   size of each image must fit the slots, so that no operation can read or
+   write outside them, or write to the table and the marks. A mistake here
+   could overwrite something else, and authenticating the image would not
+   catch it. The code has one number of pages for both images so far (see
+   [swap.md](swap.md#what-the-code-does-now)).
 6. **Anti-rollback checks, if enabled, apply on every path**, including a
    revert. See [Downgrades](#downgrades).
+
+**What is past the end of an image is not authenticated.** It can be part
+of an older image, or have been interrupted. Nothing in the bootloader
+depends on it, and an application must not either. A swap does not copy
+anything from past the end of the new image, so what someone puts there
+does not get into the primary slot. The code still copies it.
 
 These assume that the primary slot cannot be changed between the check and
 the code running. If it is in external flash and is executed in place,
@@ -69,11 +77,19 @@ checked:
   table. The swap would otherwise only find that out when it reached the
   page, with part of the primary slot already overwritten.
 
-One page is left out of the second check: the first that the swap replaces.
-That is the last page of the primary slot for an install, and the first for
-a revert. The upgrade slot already has a copy of it, which is checked
-instead, and nothing reads the original. It cannot be checked. If replacing
-it was interrupted, there may be no sign that the swap had started.
+Some pages are in both slots, and which one is checked matters:
+
+- **The first page that the swap replaces** cannot be checked. If replacing
+  it was interrupted, there may be no sign that the swap had started. The
+  copy in the other slot is checked instead, and nothing reads the original
+  again. For an install, this is the last page of the old image, or if the
+  new one is longer, the page of it that is in the way. For a revert, it is
+  the first page of the new image.
+- **Pages of the primary slot that the swap leaves alone**, although the
+  image that it leads to has them, are checked there and not in the copy.
+  They are what will be started. An install to a longer image has some, and
+  so does a revert to one. Checking the copy could approve a swap that ends
+  with a broken image.
 
 What happens next is the first of these that applies:
 

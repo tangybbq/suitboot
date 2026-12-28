@@ -86,8 +86,8 @@ Only the upgrade slot is encrypted, so each page has two forms. The device
 has a key that unwraps the key of each image. The application may have
 neither, so only the bootloader can do what needs both forms:
 
-- **It makes the first copy of a swap.** The application would leave the
-  last page of the old image in the clear.
+- **It makes the copies that a swap needs in advance.** The application
+  would leave the last page of the old image in the clear.
 - **It makes the table.** Only the bootloader can see which pages are the
   same in both images. Recovery would not be safe without knowing that.
 - **The old image needs a wrapped key too**, or it cannot be encrypted as

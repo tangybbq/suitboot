@@ -16,7 +16,8 @@ def usage : String :=
 
   -j, --jobs N      cases to run at once (default: half of the processors)
   -v, --verbose     show a failing case for each check that fails
-  -a, --all         also check the encodings that were not chosen
+  -a, --all         also check every short image, and the encodings that were
+                    not chosen
   -o, --only TEXT   only the sections with this in the title
   -c, --cases FILE  also write the result of each case, as a line of JSON
   -h, --help        show this"
@@ -71,10 +72,11 @@ do not run alone at the end. -/
 def Job.cost (j : Job) : Nat :=
   match j.case with
   | .swap .. => 0
-  | .upgrade pages pairs =>
+  | .upgrade pairs =>
     let limit := match j.limit with
       | some n => n
       | none => 4
+    let pages := (pairs.map fun (old, new) => old.length + new.length).sum
     (if j.cfg.sectored then 4 else 1) * (if j.cfg.assume then 4 else 1)
       * 4 ^ limit * pages * pairs.length ^ 2
 
@@ -85,8 +87,8 @@ def Result.json (r : Result) (ms : Nat) : String :=
   let images := r.job.case.images.map fun (old, new) =>
     s!"[{quote (showPages old)}, {quote (showPages new)}]"
   let direction := match r.job.case with
-    | .swap _ _ .install => quote "install"
-    | .swap _ _ .revert => quote "revert"
+    | .swap _ .install => quote "install"
+    | .swap _ .revert => quote "revert"
     | .upgrade .. => "null"
   let (losses, reason) := match r.verdict with
     | .holds _ => ("null", "")
@@ -174,7 +176,7 @@ def check (o : Options) : IO UInt32 := do
   let jobCount ← match o.jobs with
     | some n => pure n
     | none => pure (max 1 ((← Std.Async.System.getCPUInfo).size / 2))
-  let wanted := (sections ++ if o.all then rejected else []).filter
+  let wanted := (sections ++ if o.all then more else []).filter
     fun s => (s.title.toLower.splitOn o.only.toLower).length > 1
       || o.only.isEmpty
   let checks := wanted.flatMap fun s => s.checks.map (s.title, ·)

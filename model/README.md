@@ -6,7 +6,7 @@ images can reach, with power lost during any erase or write, and finds the
 fewest losses that cause a failure.
 
 ```
-python3 swap_model.py        # check everything, in several minutes
+python3 swap_model.py        # check everything, in about an hour
 python3 swap_model.py -v     # also show a failing case for each failure
 python3 swap_model.py -o two # only the sections with this in the title
 ```
@@ -18,7 +18,15 @@ change it here too, along with the expected results in `SECTIONS`.
 It covers flash that has to be erased, and memory such as MRAM that does
 not. For the second, only the paged encodings of the marks are modeled,
 with each mark overwritten in place. Encodings that were not chosen are
-only checked with `--all`.
+only checked with `--all`, as is every image of up to two pages that ends
+within a page.
+
+The two images have separate sizes. A page is modeled as two halves, and an
+image can end after the first half of its last page. What is past the end
+is unknown, and the search fails if anything reads it. In the checks that
+are called "lucky", it instead reads as exactly what a copy would put
+there, and is unstable. In those called "erased fails", reading erased
+flash is an error, and a separate check finds it.
 
 It also covers a primary slot with nothing to keep, an encrypted upgrade
 slot, two images that are upgraded together, and upgrades that are never
@@ -36,11 +44,16 @@ cover:
 - the contents of the table and marks, or hash collisions
 - how writing the first copy or a table is resumed part way, as each is a
   single write
-- images of different sizes
-- read errors from ECC
-- verification of the images
-- images of more than two pages, or three for the swap alone, or one if two
-  images are upgraded together
+- the sizes in the table, and what happens if they are forged
+- an image that ends anywhere but halfway through a page, or a page that is
+  limited because it shares a sector with the table
+- read errors from ECC, other than a page that reads as bad
+- verification of the images. If one image is the same as the start of the
+  other, the model takes the one that is meant to be there.
+- images of more than three pages. For the whole upgrade, there are only a
+  few patterns with three pages, and with images that end within a page.
+- more than one page each if two images are upgraded together, except for
+  two checks with one loss
 
 With the assumption, a power loss while erasing a sector with many marks in
 it tries only some combinations of which ones become unreadable.
@@ -56,7 +69,7 @@ keep the two in step. It needs the version of Lean in
 ```
 cd lean
 lake build
-.lake/build/bin/swap-model              # the same checks, much faster
+.lake/build/bin/swap-model              # the same checks, in two minutes
 .lake/build/bin/swap-model -v -o two    # the same options as the Python
 .lake/build/bin/swap-model -c out.jsonl # also write each result as JSON
 ```
@@ -65,8 +78,9 @@ lake build
 - `Sound.lean`: a proof that if the search finds no failure, then no state
   that can be reached fails
 - `Flash.lean`: what flash may read as, and the operations on it
-- `Swap.lean`: the swap of one pair of slots, with a proof that it never
-  writes `U[0]` or `U[k]`
+- `Swap.lean`: the swap of one pair of slots, with a proof that it only
+  writes pages that both images have, and never `U[0]`. Another shows that
+  the copies in advance only write past the end of the image in that slot.
 - `Upgrade.lean`: the bootloader, the application and the marks
 - `Checks.lean`: the checks, with the same titles and expected results as
   in the Python

@@ -11,15 +11,38 @@ boot. This follows `Cell`, `Config` and `Boot` in `../swap_model.py`.
 
 namespace SwapModel
 
-/-- What is in a page of an image. -/
-inductive Content where
-  | blank
-  | data (n : Nat)
-  deriving DecidableEq, Repr
-
 inductive Image where
   | old
   | new
+  deriving DecidableEq, Repr
+
+/-- The first half of a page. -/
+inductive Half where
+  | blank
+  /-- Past the end of what was there. -/
+  | unknown
+  | data (n : Nat)
+  /-- Encrypted. Each image has its own key, so it does not matter what is in
+  the page, and it is never blank. -/
+  | sealed (image : Image) (page : Nat)
+  deriving DecidableEq, Repr
+
+/-- The second half of a page. -/
+inductive Rest where
+  /-- Like the first half. -/
+  | full
+  | blank
+  /-- Erased, where that cannot be read. -/
+  | erased
+  /-- Past the end of what was there. -/
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- What an image has in one of its pages. -/
+structure Content where
+  first : Half
+  /-- None if the image ends after the first half. -/
+  rest : Option Rest
   deriving DecidableEq, Repr
 
 inductive Mark where
@@ -44,84 +67,133 @@ end Mark
 
 /-- What a page, or a writable unit, reads as. -/
 inductive Value where
-  /-- Erased, and also a blank page of an image. Without an erase, this is a
-  value like any other. -/
+  /-- A blank page of an image. It is the same as erased flash, unless that
+  cannot be read. Without an erase, this is a value like any other. -/
   | blank
   /-- Reads as neither valid nor blank. -/
   | bad
-  /-- Left from before the first upgrade. -/
-  | stale
+  /-- Erased, where that cannot be read. -/
+  | erased
+  /-- Past the end of an image, so nothing is known about it. -/
+  | unknown
   | table
   /-- Replaces the first page of the upgrade slot, once it is free. -/
   | closed
   | mark (m : Mark)
-  | data (n : Nat)
-  /-- A page of an image, encrypted. Each image has its own key, so it does
-  not matter what is in the page, and it is never blank. -/
-  | sealed (image : Image) (page : Nat)
+  /-- Any other page. Use `page` to make one. -/
+  | part (first : Half) (rest : Rest)
   deriving DecidableEq, Repr
-
-def Content.value : Content → Value
-  | .blank => .blank
-  | .data n => .data n
 
 /-! ## Sets of values
 
 A set is a number with a bit for each value, so that equal sets are equal
 numbers. There is no limit on the number of values. -/
 
-namespace Value
+def Rest.code : Rest → Nat
+  | full => 0 | blank => 1 | erased => 2 | unknown => 3
 
-def code : Value → Nat
+def Rest.ofCode : Nat → Rest
+  | 0 => full | 1 => blank | 2 => erased | _ => unknown
+
+def Half.code : Half → Nat
   | blank => 0
-  | bad => 1
-  | stale => 2
-  | table => 3
-  | closed => 4
-  | mark m => 5 + m.index
-  | data n => 12 + 3 * n
-  | sealed .old i => 13 + 3 * i
-  | sealed .new i => 14 + 3 * i
+  | unknown => 1
+  | data n => 2 + 3 * n
+  | sealed .old i => 3 + 3 * i
+  | sealed .new i => 4 + 3 * i
 
-def ofCode : Nat → Value
+def Half.ofCode : Nat → Half
   | 0 => blank
-  | 1 => bad
-  | 2 => stale
-  | 3 => table
-  | 4 => closed
-  | 5 => mark .requested
-  | 6 => mark .started
-  | 7 => mark .testing
-  | 8 => mark .confirmed
-  | 9 => mark .revert
-  | 10 => mark .finished
-  | 11 => mark .replacing
-  | n + 12 =>
+  | 1 => unknown
+  | n + 2 =>
     match n % 3 with
     | 0 => data (n / 3)
     | 1 => sealed .old (n / 3)
     | _ => sealed .new (n / 3)
 
-/-- No two values share a bit. -/
-theorem ofCode_code (v : Value) : ofCode v.code = v := by
-  match v with
-  | blank | bad | stale | table | closed => rfl
-  | mark m => cases m <;> rfl
+theorem Half.ofCode_code (h : Half) : ofCode h.code = h := by
+  match h with
+  | blank | unknown => rfl
   | data n =>
-    have h : (data n).code = 3 * n + 12 := by simp [code]; omega
+    have h : (data n).code = 3 * n + 2 := by simp [code]; omega
     have h0 : 3 * n % 3 = 0 := by omega
     have h1 : 3 * n / 3 = n := by omega
     simp [h, ofCode, h0, h1]
   | sealed .old n =>
-    have h : (sealed .old n).code = (3 * n + 1) + 12 := by simp [code]; omega
+    have h : (sealed .old n).code = (3 * n + 1) + 2 := by simp [code]; omega
     have h0 : (3 * n + 1) % 3 = 1 := by omega
     have h1 : (3 * n + 1) / 3 = n := by omega
     simp [h, ofCode, h0, h1]
   | sealed .new n =>
-    have h : (sealed .new n).code = (3 * n + 2) + 12 := by simp [code]; omega
+    have h : (sealed .new n).code = (3 * n + 2) + 2 := by simp [code]; omega
     have h0 : (3 * n + 2) % 3 = 2 := by omega
     have h1 : (3 * n + 2) / 3 = n := by omega
     simp [h, ofCode, h0, h1]
+
+namespace Value
+
+def page : Half → Rest → Value
+  | .blank, .full | .blank, .blank => .blank
+  | .unknown, _ => .unknown
+  | first, rest => .part first rest
+
+def code : Value → Nat
+  | blank => 0
+  | bad => 1
+  | erased => 2
+  | unknown => 3
+  | table => 4
+  | closed => 5
+  | mark m => 6 + m.index
+  | part first rest => 13 + 4 * first.code + rest.code
+
+def ofCode : Nat → Value
+  | 0 => blank
+  | 1 => bad
+  | 2 => erased
+  | 3 => unknown
+  | 4 => table
+  | 5 => closed
+  | 6 => mark .requested
+  | 7 => mark .started
+  | 8 => mark .testing
+  | 9 => mark .confirmed
+  | 10 => mark .revert
+  | 11 => mark .finished
+  | 12 => mark .replacing
+  | n + 13 => part (.ofCode (n / 4)) (.ofCode (n % 4))
+
+/-- No two values share a bit. -/
+theorem ofCode_code (v : Value) : ofCode v.code = v := by
+  match v with
+  | blank | bad | erased | unknown | table | closed => rfl
+  | mark m => cases m <;> rfl
+  | part first rest =>
+    have hr : rest.code < 4 := by cases rest <;> decide
+    have h : (part first rest).code
+        = (4 * first.code + rest.code) + 13 := by simp [code]; omega
+    have h0 : (4 * first.code + rest.code) / 4 = first.code := by omega
+    have h1 : (4 * first.code + rest.code) % 4 = rest.code := by omega
+    have h2 : Rest.ofCode rest.code = rest := by cases rest <;> rfl
+    rw [h, ofCode, h0, h1, h2, Half.ofCode_code]
+
+/-- Whether it reads the same as a page of an image, as far as that goes. -/
+def shows (v : Value) (c : Content) : Bool :=
+  match c.rest with
+  | some rest => v = page c.first rest
+  | none =>
+    match v with
+    | blank => c.first = .blank
+    | unknown => c.first = .unknown
+    | part first _ => first = c.first
+    | _ => false
+
+/-- Whether any of what `c` has is past the end of what was there. -/
+def isPast (v : Value) (c : Content) : Bool :=
+  match v with
+  | unknown => true
+  | part _ .unknown => c.rest.isSome
+  | _ => false
 
 end Value
 
@@ -207,10 +279,24 @@ inductive Rule where
   | mark (m : Mark)
   /-- Leave out an operation that changes nothing. -/
   | leaveOut
+  /-- Only leave it out if both pages are as long. -/
+  | sameLength
+  /-- Take each image to be as long as it is, not as long as the larger. -/
+  | lengths
+  /-- Do not make the first copy in advance if the new image is longer. -/
+  | longer
+  /-- Make the copies past the end of an image in advance. -/
+  | advance
+  /-- Do not take unknown contents as a copy that had started. -/
+  | unknownBegun
+  /-- Do not take them as a complete one if they look right. -/
+  | unknownDone
+  /-- Resume at the last copy whose destination lost its old contents. -/
+  | oldContents
   | redo
-  /-- Decide whether to redo from the next destination, not the source. -/
-  | nextDestination
   | writeBlank
+  /-- The same, for a copy next to the table. -/
+  | blankCopy
   | finishBoth
   | finishAgain
   | firstAgain
@@ -218,6 +304,10 @@ inductive Rule where
   | replacingBoth
   | checkCopy
   | lookFirst
+  /-- Look at every destination for a sign that an install had started. -/
+  | lookAtAll
+  /-- Use the separate check for erased flash. -/
+  | erasedCheck
   | copyLast
   /-- Do not take old copies as evidence. -/
   | staleCopies
@@ -241,6 +331,11 @@ structure Config where
   /-- The upgrade is not tested, and cannot be reverted. -/
   permanent : Bool := false
   badOld : Option BadOld := none
+  /-- Reading erased flash is an error, and a separate check finds it. -/
+  erasedFails : Bool := false
+  /-- What is past the end of an image by chance reads as what a copy would put
+  there, but may be unstable. Otherwise, nothing may read it. -/
+  lucky : Bool := false
   without : List Rule := []
 
 namespace Config
@@ -256,6 +351,19 @@ def needsErase (cfg : Config) : Bool :=
   | .paged _ needsErase => needsErase
 
 def follows (cfg : Config) (rule : Rule) : Bool := !cfg.without.contains rule
+
+/-- What flash holds after an erase. -/
+def erased (cfg : Config) : Value :=
+  if cfg.erasedFails then .erased else .blank
+
+/-- What a page holds after a copy. The rest of it is erased. Without an erase,
+it is overwritten. -/
+def filled (cfg : Config) (c : Content) : Value :=
+  .page c.first (c.rest.getD (if cfg.erasedFails then .erased else .blank))
+
+/-- A blank page is not written, if erased flash can be read. -/
+def mustWrite (cfg : Config) (v : Value) : Bool :=
+  v ≠ cfg.erased && (v ≠ .blank || cfg.follows .writeBlank)
 
 end Config
 
@@ -276,7 +384,7 @@ inductive Loc where
 /-- What does not change from one boot to the next. -/
 structure Setup where
   cfg : Config
-  /-- The number of pages in an image. -/
+  /-- The number of pages in the larger image of any pair. -/
   pages : Nat
 
 namespace Setup
@@ -360,6 +468,8 @@ inductive Failure where
   | wroteOther (loc : Loc)
   | sourceLost (loc : Loc)
   | leftSuspect (loc : Loc)
+  | wrongResult (loc : Loc)
+  | pastEnd (loc : Loc)
   | notRecorded (m : Mark)
   | noTableToRevert
   | noTableToInstall
@@ -409,10 +519,28 @@ end Boot
   let i := (← read).index loc
   return (← get).state.cells.getD i default
 
+/-- Whether a page reads as `c`. Only as much as `c` has is read, which must be
+within what was put there. -/
+def holds (loc : Loc) (c : Content) : BootM Bool := do
+  let v ← see loc
+  if v.isPast c && !(← read).cfg.lucky then throw (.pastEnd loc)
+  return v.shows c
+
 /-- Whether everything listed reads as it should. -/
-def allSeen : List (Loc × Value) → BootM Bool
+def allHold : List (Loc × Content) → BootM Bool
   | [] => return true
-  | (loc, v) :: rest => do if ← sees loc v then allSeen rest else return false
+  | (loc, c) :: rest => do if ← holds loc c then allHold rest else return false
+
+/-- Whether flash looks erased, which does not show that it is stable. -/
+def isErased (loc : Loc) : BootM Bool := do
+  let cfg := (← read).cfg
+  -- Without the check, it cannot be read.
+  if cfg.erasedFails && !cfg.follows .erasedCheck then return false
+  sees loc cfg.erased
+
+def allErased : List Loc → BootM Bool
+  | [] => return true
+  | loc :: rest => do if ← isErased loc then allErased rest else return false
 
 @[inline] def getOutcome : BootM Outcome := return (← get).state.outcome
 
@@ -460,7 +588,7 @@ def erase (locs : List Loc) : BootM Unit := do
   let cells := (← get).state.cells
   let used := (locs.map setup.index).filterMap fun i =>
     let c := cells.getD i default
-    if c = firm .blank then none else some (i, c)
+    if c = firm setup.cfg.erased then none else some (i, c)
   if setup.cfg.assume then
     -- Each cell either still reads as before, or is bad.
     let changed := used.map fun (i, c) =>
@@ -474,7 +602,7 @@ def erase (locs : List Loc) : BootM Unit := do
   else
     mayLose <| used.map fun (i, c) =>
       (i, { values := c.values ∪ {.bad}, suspect := true })
-  for loc in locs do settle loc .blank
+  for loc in locs do settle loc setup.cfg.erased
 
 /-- Write to memory that needs no erase, whatever it holds. -/
 def overwrite (loc : Loc) (v : Value) : BootM Unit := do
@@ -497,18 +625,19 @@ that a device makes some progress between losses. -/
 def write (loc : Loc) (v : Value) (continued : Bool := false) :
     BootM Unit := do
   let c ← cellAt loc
+  let clear := (← read).cfg.erased
   if c.suspect then
     match c.writing with
     | none => throw (.wroteAfterErase loc)
     | some w => if w ≠ v then throw (.wroteOther loc)
-  else if c ≠ firm .blank then
+  else if c ≠ firm clear then
     throw (.wroteOther loc)
   unless continued do mayReset
   unless c.suspect do
     let i := (← read).index loc
-    let any : ValueSet := {v, .bad, .blank}
+    let any : ValueSet := {v, .bad, clear}
     if (← read).cfg.assume then
-      for value in [v, .bad, .blank] do
+      for value in [v, .bad, clear] do
         mayLose [(i, { values := {value}, suspect := true, writing := some v,
                        later := any })]
     else
@@ -529,8 +658,7 @@ def replace (loc : Loc) (v : Value) (gap : Bool := false) : BootM Unit := do
   let cfg := (← read).cfg
   if cfg.needsErase then
     erase [loc]
-    -- A blank page is never written.
-    if v ≠ .blank then write loc v (continued := !gap)
+    if cfg.mustWrite v then write loc v (continued := !gap)
   else if v ≠ .blank || cfg.follows .writeBlank then
     overwrite loc v
 

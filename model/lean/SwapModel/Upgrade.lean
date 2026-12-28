@@ -28,15 +28,10 @@ structure Upgrade where
   /-- One for each pair of slots. -/
   plans : List Plan
 
-/-- The images of every pair have the same number of pages. -/
-structure Pairs where
-  pages : Nat
-  images : List ((Nat → Content) × (Nat → Content))
-
-def Upgrade.new (cfg : Config) (pairs : Pairs) : Upgrade where
-  setup := { cfg, pages := pairs.pages }
-  plans := pairs.images.zipIdx.map fun ((old, new), pair) =>
-    { swap := { cfg, pair, images := { pages := pairs.pages, old, new } } }
+def Upgrade.new (cfg : Config) (pairs : List Images) : Upgrade where
+  setup := { cfg, pages := (pairs.map (·.pages)).foldl max 0 }
+  plans := pairs.zipIdx.map fun (images, pair) =>
+    { swap := .new cfg pair images }
 
 /-! ## Where the marks go -/
 
@@ -76,8 +71,9 @@ def first : Loc := .U 0 0
 
 def tables : List Loc := u.plans.map (.table ·.swap.pair)
 
-/-- The copy that is made before the swap. -/
-def lastCopy (p : Plan) : Loc := .U p.swap.pair p.swap.images.pages
+/-- The page after the larger image, which is the only one of the swap that
+can share a sector with the table. -/
+def sharedPage (p : Plan) : Loc := .U p.swap.pair p.swap.images.pages
 
 /-! ## Marks
 
@@ -142,8 +138,8 @@ where
     | [] => return true
     | p :: rest => do if ← test p then go rest else return false
 
-def isNew : BootM Bool := u.everyPlan (allSeen ·.newImage)
-def isOld : BootM Bool := u.everyPlan (allSeen ·.oldImage)
+def isNew : BootM Bool := u.everyPlan (allHold ·.newImage)
+def isOld : BootM Bool := u.everyPlan (allHold ·.oldImage)
 
 /-- A valid image is booted, but not the right one. -/
 def wrong (reason : Failure) : BootM Unit := do
@@ -180,9 +176,9 @@ It stays whole in the upgrade slot, so this can always start again. The mark
 shows that it has to, whatever is in the primary slot. That can look like the
 new image, or even like the old one, if this happens to repair it. -/
 def replaceOld : BootM Unit := do
-  unless ← u.everyPlan (allSeen ·.download) do throw .noImageToCopy
+  unless ← u.everyPlan (allHold ·.download) do throw .noImageToCopy
   if u.cfg.sectored then
-    if !(← allSee .blank (u.cfg.places .finished)) then
+    if !(← allErased (u.cfg.places .finished)) then
       if !u.cfg.follows .checkCopy || (← u.isNew) then
         -- The copy was complete before this was written, and was not started
         -- again in a boot that did not see it.
@@ -193,7 +189,7 @@ def replaceOld : BootM Unit := do
   else if u.cfg.follows (.mark .replacing) then
     u.markReplacing
   for p in u.plans do
-    for (loc, v) in p.newImage do replace loc v (gap := true)
+    for (loc, c) in p.newImage do replace loc (u.cfg.filled c) (gap := true)
   u.finish
   setOutcome .confirmed
 
@@ -210,51 +206,58 @@ def isUnprepared : BootM Bool := do
 
 /-- One write that prepares a swap. -/
 inductive Step where
-  | copyLast (p : Plan)
+  | copy (c : Copy)
   | makeTable (p : Plan)
 
 def Step.dest : Step → Loc
-  | copyLast p => lastCopy p
-  | makeTable p => .table p.swap.pair
+  | .copy c => c.dest
+  | .makeTable p => .table p.swap.pair
 
 /-- What to write, after a check that the source is as it should be. -/
-def Step.contents : Step → BootM Value
-  | copyLast p => do
-    let last := p.swap.images.pages - 1
-    let (source, v) := p.swap.oldAt last
-    unless ← sees source v do throw .copiedWrongPage
-    return p.swap.inU .old last
-  | makeTable p => do
-    unless ← allSeen p.oldImage <&&> allSeen p.download do
+def Step.contents (cfg : Config) : Step → BootM Value
+  | .copy c => do
+    unless ← holds c.source c.contents do throw .copiedWrongPage
+    return cfg.filled c.after
+  | .makeTable p => do
+    unless ← allHold p.oldImage <&&> allHold p.download do
       throw .tableOfWrongPages
     return .table
+
+/-- What is in a sector with "requested", and was erased with it. -/
+def shared : List Loc :=
+  if u.cfg.sectored then
+    u.tables ++ u.cfg.places .started ++ u.plans.map sharedPage
+  else []
 
 def runSteps : List Step → BootM Unit
   | [] => return
   | step :: rest => do
     -- Something that is not blank shows that what comes before it is
-    -- complete. Paged flash can have old marks and copies in these places,
-    -- and everything is just written again.
+    -- complete. Pages of their own can have old copies, and paged flash can
+    -- have old marks as well. Those are just written again.
+    let later := rest.map Step.dest ++ u.cfg.places .started
     let evidence :=
-      if u.cfg.sectored || !u.cfg.follows .staleCopies then
-        rest.map Step.dest ++ u.cfg.places .started
-      else []
-    if ← allSee .blank evidence then
-      let v ← step.contents
-      if !u.cfg.sectored then replace step.dest v
+      if !u.cfg.follows .staleCopies then later
+      else later.filter u.shared.contains
+    if ← allErased evidence then
+      let v ← step.contents u.cfg
+      if !u.shared.contains step.dest then replace step.dest v
       -- It shares a sector with "requested", so this cannot erase.
-      else if v ≠ .blank then rewrite step.dest v
+      else if u.cfg.mustWrite v && (v ≠ .blank || u.cfg.follows .blankCopy) then
+        rewrite step.dest v
     runSteps rest
 
-/-- Make the first copy and write the table, for each pair.
+/-- Make the copies that overwrite nothing, and write the table, for each pair.
 
 This needs both images as they were, so it can be repeated until "started" is
 written. Taking what is not blank as evidence only works for what cleaning up
-erased, which does not include the copies unless they share a sector with the
+erased. Among the copies, that is only one that shares a sector with the
 table. -/
 def prepare : BootM Unit :=
   u.runSteps <|
-    (if u.cfg.follows .copyLast then u.plans.map .copyLast else [])
+    (if u.cfg.follows .copyLast then
+      u.plans.flatMap fun p => p.advance.map .copy
+    else [])
       ++ u.plans.map .makeTable
 
 /-! ## The bootloader -/
@@ -339,18 +342,29 @@ def bootloader : BootM Unit := do
   else if ← u.has .confirmed then u.bootConfirmed
   else if ← u.has .started <||> u.has .requested then u.bootInstall
 
+/-- Whether an image is there. What is past its end does not matter. This only
+looks at the result, so it can see that. -/
+def shown : List (Loc × Content) → BootM Bool
+  | [] => return true
+  | (loc, c) :: rest => do
+    if (← see loc).shows c then shown rest else return false
+
 /-- Check what is about to be started. -/
 def startImage : BootM Unit := do
   let outcome ← getOutcome
   -- Nothing was asked for, so this is as it was.
   if u.cfg.badOld.isSome && (outcome = .none || outcome = .reverted) then
     return
-  for p in u.plans do
-    for (loc, _) in p.oldImage do
-      if (← cellAt loc).suspect then throw .bootedSuspect
-  let old ← u.isOld
-  let new ← u.isNew
+  let oldImage := u.plans.flatMap (·.oldImage)
+  let newImage := u.plans.flatMap (·.newImage)
+  let old ← shown oldImage
+  let new ← shown newImage
   if !old && !new then throw .bootedBroken
+  -- Both can only seem to be there if one is the start of the other. A real
+  -- image says how long it is, so take the one that should be.
+  let isNew := new && !(old && (outcome = .none || outcome = .reverted))
+  for (loc, _) in if isNew then newImage else oldImage do
+    if (← cellAt loc).suspect then throw .bootedSuspect
   if old && new then return
   if outcome = .reverted && new then u.wrong .revertedCameBack
   if (outcome = .requested || outcome = .confirmed) && old then
@@ -375,7 +389,7 @@ def cleanSectors : BootM Unit := do
   -- interrupted, and could still count later.
   for p in if u.cfg.follows .marksFirst then u.plans else u.plans.reverse do
     let marks := if p.swap.pair = 0 then Mark.all.flatMap u.cfg.places else []
-    erase (lastCopy p :: .table p.swap.pair :: marks)
+    erase (sharedPage p :: .table p.swap.pair :: marks)
 
 /-- Remove the marks from paged flash. -/
 def cleanPages : BootM Unit := do
@@ -422,7 +436,9 @@ def request : BootM Unit := do
         outcome := .none
         ended := false } }
   for p in u.plans do
-    for (loc, v) in p.download do replace loc v
+    for (loc, c) in p.download do
+      -- Nothing says what a tool leaves after the end.
+      replace loc (.page c.first (c.rest.getD .unknown))
   u.mark .requested
   setOutcome .requested
 
@@ -536,21 +552,25 @@ theorem bootAll_ok {state : State} {reading : Reading} {all}
 
 /-! ## Checking it -/
 
-def oldCells (p : Plan) : List (Loc × Cell) :=
-  let last := p.swap.images.pages - 1
-  p.oldImage.zipIdx.map fun ((loc, v), i) =>
-    (loc, match u.cfg.badOld with
-      | some .all => { values := {v, .bad, .blank}, suspect := true }
-      | some .first => if i = 0 then firm .bad else firm v
-      | some .last => if i = last then firm .bad else firm v
-      | none => firm v)
+/-- What an old image that cannot be started may read as. -/
+def damage (p : Plan) : List (Loc × Cell) :=
+  let last := p.swap.images.olds - 1
+  let changed : List (Loc × Cell) :=
+    p.oldImage.zipIdx.filterMap fun ((loc, c), i) =>
+      let v := Value.page c.first (c.rest.getD .unknown)
+      match u.cfg.badOld with
+      | some .all =>
+        some (loc, { values := {v, .bad, u.cfg.erased}, suspect := true })
+      | some .first => if i = 0 then some (loc, firm .bad) else none
+      | some .last => if i = last then some (loc, firm .bad) else none
+      | none => none
+  changed
 
 /-- Before the first upgrade. The new image is already there, although the
 application writes it again. -/
 def start : State :=
   u.setup.fill u.plans.length <| u.plans.flatMap fun p =>
-    u.oldCells p ++ p.download.map (fun (loc, v) => (loc, firm v))
-      ++ [(lastCopy p, firm .stale)]
+    p.swap.delivered ++ u.damage p
 
 def system : System State Reading Failure where
   inputs := State.readings
@@ -558,7 +578,7 @@ def system : System State Reading Failure where
 
 end Upgrade
 
-def checkUpgrade (cfg : Config) (pairs : Pairs) (limit : Option Nat) :
+def checkUpgrade (cfg : Config) (pairs : List Images) (limit : Option Nat) :
     Verdict Failure :=
   let u := Upgrade.new cfg pairs
   u.system.explore u.start limit
@@ -566,7 +586,7 @@ def checkUpgrade (cfg : Config) (pairs : Pairs) (limit : Option Nat) :
 /-- If a check finds no failure, then no boot fails from any state that can be
 reached within the limit, however it reads and whatever the application
 does. -/
-theorem checkUpgrade_holds {cfg : Config} {pairs : Pairs}
+theorem checkUpgrade_holds {cfg : Config} {pairs : List Images}
     {limit : Option Nat} {n losses : Nat} {state : State} {reading : Reading}
     (h : checkUpgrade cfg pairs limit = .holds n) :
     let u := Upgrade.new cfg pairs

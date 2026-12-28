@@ -6,8 +6,11 @@ at the start of its slot. It is not final. The details depend on the exact
 requirements of the exchange algorithm, which are still being worked out.
 [Open questions](#open-questions) are at the end.
 
-The Rust and the C both follow this document, except that encryption,
-several images and permanent upgrades are only in the model.
+The Rust and the C both follow this document, with two exceptions:
+
+- Encryption, several images and permanent upgrades are only in the model.
+- **Reading no further than the end of each image is only in the model.**
+  [What the code does now](#what-the-code-does-now) has the differences.
 
 "Page" here means the unit that is erased and copied, whether the flash is
 paged or sectored (see [Flash types](#flash-types)).
@@ -67,55 +70,90 @@ three losses for one short upgrade on paged flash, and two otherwise.
 
 ## Sequence
 
-`k` is the number of pages in whichever image is larger. The primary slot
-is `P`, the upgrade slot is `U`, and `old` and `new` are the images.
+The primary slot is `P`, the upgrade slot is `U`, and `old` and `new` are
+the images. They have `n_old` and `n_new` pages.
 
 | | Before | After install |
 |---|---|---|
-| `old` | `P[0..k-1]` | `U[1..k]` |
-| `new` | `U[0..k-1]` | `P[0..k-1]` |
+| `old` | `P[0..n_old-1]` | `U[1..n_old]` |
+| `new` | `U[0..n_new-1]` | `P[0..n_new-1]` |
 
-The upgrade slot needs one page more than the image. Before the swap
-starts, the bootloader puts a copy of the last page of `old` there:
+The upgrade slot needs one page more than the old image.
+
+**Nothing past the end of either image is ever read.** What is there is
+unknown. It can be left from another image, or have been interrupted. On
+flash with ECC, reading it can be an error, and on some parts so is reading
+flash that is merely erased. The end of an image is usually within a page,
+so this applies to the rest of its last page too.
+
+**Some copies overwrite nothing of either image.** Their destination is
+past the end of the image that is in that slot. The bootloader makes these
+in advance, before the swap starts:
 
 ```
-U[k] = P[k-1]
+if n_new <= n_old:
+    for i in n_new-1 .. n_old-1:
+        U[i+1] = P[i]    (the end of the old image)
+else:
+    for i in n_old .. n_new-1:
+        P[i] = U[i]      (the end of the new image)
 ```
 
-Install works from the end to the beginning:
+If both have the same number of pages, that is one copy, `U[n] = P[n-1]`.
+The swap itself is the rest. Each of its copies overwrites a page of one
+image with a page of the other. Install works from the end to the
+beginning:
 
 ```
-for i in k-1 .. 0:
-    U[i+1] = P[i]    (old page i; already done for the last page)
+for i in min(n_old, n_new)-1 .. 0:
+    U[i+1] = P[i]    (old page i; only if i+1 < n_new)
     P[i] = U[i]      (new page i)
 ```
 
 Revert undoes this, from the beginning to the end:
 
 ```
-for i in 0 .. k-1:
-    U[i] = P[i]      (new page i; U[0] still has the first page)
-    P[i] = U[i+1]    (old page i)
+for i in 0 .. n_new-1:
+    U[i] = P[i]      (new page i; only if 0 < i <= n_old)
+    P[i] = U[i+1]    (old page i; only if i < n_old)
 ```
 
-Three properties matter below:
+A revert only has to restore what the swap overwrote. Of the pages that
+were copied in advance, that is the source of one at most: `P[n_new-1]`, or
+`U[n_old]` if the new image is longer. The other sources are past the end
+of the image that is now in that slot, so nothing has written over them.
+They still hold what the revert would put there, unless something other
+than the bootloader wrote to them (see [Open
+questions](#sequencing-and-recovery)).
+
+These properties matter below:
 
 - Within one install or one revert, each page is written at most once.
-- Each write overwrites the source of the operation before it. At any
-  moment, only one page of the data exists twice.
-- Neither direction writes `U[0]` or `U[k]`, so both always hold what they
-  did at the start.
+- Each copy overwrites the source of the one before it. The first one
+  overwrites a page that is already in the other slot as well. In an
+  install, that is the source of a copy that was made in advance, and in a
+  revert it is the first page of the new image, which `U[0]` still has. At
+  any moment, only one page of the data that is being moved exists twice.
+- **Both images have every page that the swap writes**, each in its own
+  place. So it is always known what was there before, and how much of it
+  there was. Recovery depends on this.
+- Neither direction writes `U[0]`, or a page of the upgrade slot from
+  `U[n_new]` on.
 
-The bootloader makes this copy as part of [preparing the
+The old image's last page cannot always be copied in advance. If the new
+image is longer, `U[n_old]` still has a page of it. By the time that the
+swap overwrites that page, its copy is in the primary slot.
+
+The bootloader makes these copies as part of [preparing the
 swap](#preparing-the-swap). An application may not be able to. If the
 upgrade slot is encrypted, it has no key to encrypt the page with. If there
 is a secure and a non-secure image, the one that is running cannot read the
 other.
 
-`U[k]` can share a sector with the table and the marks, where the
-bootloader must not erase it. It never has to. The new image ends before
-`U[k]`, so nothing is there until this copy, and [cleaning
-up](#cleaning-up) has left it blank.
+The page after the largest image that fits can share a sector with the
+table and the marks, where the bootloader must not erase it. It never has
+to. No new image reaches that page, so nothing is there until it is copied
+in advance, and [cleaning up](#cleaning-up) has left it blank.
 
 MCUboot's swap-offset puts the new image at the second page instead, and
 installs from the beginning to the end. The copies are the same, with the
@@ -137,6 +175,15 @@ chosen at compile time, and SHA-256 is the first one, cut to the length of
 an entry. The length is one constant, provisionally 8 bytes. The table's
 header says which function was used.
 
+**A hash covers only what the image has in that page.** For the last page,
+that can be less than the whole of it. The table has the size of both
+images in bytes, which says how much. Two pages of different lengths then
+have different hashes, even if the longer one only has more of the erased
+value. That matters for [leaving out copies](#operation-list).
+
+`k` is the number of pages in whichever image is larger. The table has an
+entry with two hashes for each of those pages. An entry for a page that one
+of the images does not have is zero, and the table is refused if it is not.
 The table takes `2 * k * hash size` bytes. With 8-byte hashes that is one
 page in 32 for 512-byte pages, and one in 256 for 4 KB pages.
 
@@ -148,15 +195,21 @@ know its format.
 
 A concern was that a revert would erase the table while restoring the
 upgrade slot, and so would need a copy in the primary slot. It appears that
-it does not. The only page a table could share with the image is `U[k]`,
-which neither direction writes. One table, in the upgrade slot, then
-serves both directions. The primary slot would be the worse place, as both
-directions write all of it.
+it does not. The only page a table could share with an image is the one
+after the largest new image, which neither direction writes. One table, in
+the upgrade slot, then serves both directions. The primary slot would be
+the worse place, as both directions write all of it.
 
 The table starts with a header: the version of its format, the hash
-function and the number of pages. A hash covers the header and every entry,
-and nothing in the table is used unless it matches. The version is there
-because the bootloader itself may be replaced.
+function and the size of each image. A hash covers the header and every
+entry, and nothing in the table is used unless it matches. The version is
+there because the bootloader itself may be replaced.
+
+The sizes are needed because a revert has only the table to go by. They are
+hostile input. Each has to be at least one byte, and no more than the
+largest image that fits, before anything is worked out from them. No copy
+can then leave the slots, or write to a page with the table or the marks in
+it. See [security.md](security.md).
 
 A matching hash does not prove that the table was completely written. The
 "started" mark does, since it is only written afterwards.
@@ -171,20 +224,21 @@ write to the upgrade slot. See [security.md](security.md).
 The application writes the new image and then the "requested" mark, and
 nothing else. When the bootloader finds that mark without "started", it:
 
-1. authenticates the new image, and finds how many pages each image has
-2. makes the first copy, `U[k] = P[k-1]`
+1. authenticates the new image, and finds the size of each image
+2. makes the copies that overwrite nothing (see [Sequence](#sequence))
 3. hashes every page of both images, and writes the table
 4. writes "started", and begins the swap
 
-Both images are still as they were until the end of this, so if power is
-lost it can be done again, with exactly the same data. If the new image is
-refused, nothing has been written yet. What happens then is the same as for
-any other image that is refused (see
+The second step can write to the primary slot, but only past the end of the
+image there. Both images are still as they were until the end of this, so
+if power is lost it can be done again, with exactly the same data. If the
+new image is refused, nothing has been written yet. What happens then is
+the same as for any other image that is refused (see
 [security.md](security.md#limiting-the-damage)).
 
 **Doing it again** depends on the flash. On paged flash, and on memory that
-needs no erase, each page is simply replaced. On sectored flash the copy
-and the table can share a sector with "requested", so they cannot be
+needs no erase, each page is simply replaced. On sectored flash the last
+copy and the table can share a sector with "requested", so they cannot be
 erased. There, everything is written in order, to space that was blank:
 
 - What was written last may have been interrupted, so it is written again,
@@ -198,9 +252,13 @@ erased. There, everything is written in order, to space that was blank:
   Both images are still whole, so the old one is started, "finished" is
   written, and the application can clean up and try again.
 
-**The number of pages** is that of the larger image, and each image's own
-metadata says how large it is. If the old one is not accepted, there is no
-swap (see [No old image to keep](#no-old-image-to-keep)).
+  This includes the copies that are not in that sector. They are complete
+  if there is anything in it that is written after them. If not, they are
+  made again, whatever they hold.
+
+**The sizes** come from each image's own metadata. If the old one is not
+accepted, there is no swap (see [No old image to
+keep](#no-old-image-to-keep)).
 
 **Several interruptions can use up the rewrites that the device allows.**
 If power is lost during a write, and there is another reset after it was
@@ -216,17 +274,24 @@ upgrade never ends. That takes two interruptions of the same small write,
 with no progress between them, which [power-loss.md](power-loss.md) assumes
 does not happen.
 
-This only counts for space that cleaning up has erased. On paged flash
-`U[k]` has a page of its own, which can have old data in it. That says
+Something that is not blank only counts in space that cleaning up has
+erased. A copy with pages of its own can have old data there. That says
 nothing about the steps before it.
 
 **"Started" may only have been lost.** On paged flash, "testing" replaces
 it on the same page. If that is interrupted, "requested" is all that is
 left, although the pages have been swapped. Making the table again would
 then describe the wrong images. So if the table is valid, the bootloader
-first looks at the destination of the first operation. If that no longer
+first looks at the destination of every operation. If any of them no longer
 has its old contents, the install had started. The table is left alone, and
 the install continues.
+
+If they all do, everything that either image needs is still where it was.
+It is then safe to make the copies and the table again, and they come out
+the same, whether or not the install had started. It is not enough to look
+at the first operation. If the last page of the old image is shorter, and
+the new one has the same data that far, that page still holds the old
+contents after it was copied.
 
 **The cost at boot** is to hash every page of both images twice. The hash
 of the table comes before its entries, and there may be no room in memory
@@ -242,7 +307,7 @@ can also be empty. The bootloader then replaces it instead:
 
 1. authenticate the new image, at the start of the upgrade slot
 2. write "replacing"
-3. copy each page of it to the primary slot, `P[i] = U[i]`
+3. copy each page of it to the primary slot, `P[i] = U[i]`, up to its end
 4. compare the two, and write "finished"
 
 There is no table, no "started" and no test boot. The new image stays whole
@@ -290,11 +355,20 @@ started.
 ## Operation list
 
 The code calculates the list of flash operations from the table. Each one
-copies a page to another, as an erase followed by one or more writes.
+copies a page to another, as an erase followed by one or more writes. If
+the image ends within the page, only that much is copied, and the rest of
+the page is left erased. On memory that needs no erase, the rest is
+overwritten with a fixed value, so that nothing is left of a write that was
+interrupted.
 
 An operation that would not change the destination is removed from the
-list, so that page is not touched at all during the upgrade. Otherwise
-there is no way to tell whether the operation has happened.
+list, so that page is not touched at all during the upgrade. **The lengths
+have to be the same as well as the data.** If the old page is shorter, the
+flash after it may be anything. The new page can be the same as the old one
+with only erased values after it, and would then be missing its end. As a
+hash covers only what is there, comparing the hashes is enough.
+
+Recovery does not need this rule any more. It only saves wear and time.
 
 The list has to come out the same on every boot, so it is calculated from
 the table alone and not from what flash currently holds. The table has what
@@ -312,8 +386,46 @@ page is written, whatever it contains. Leaving out the write would leave
 the old contents in place.
 
 This does not change recovery. An erase that was interrupted may read as
-blank, and so look like a finished blank page, but it is then the last
-correct destination and is redone like any other.
+blank, and so look like a finished blank page. But the page has then lost
+its old contents, so it is written again like any other.
+
+### Flash that cannot be read once erased
+
+On some parts with ECC, reading erased flash is an error, and there is
+another way to ask whether it is erased. Others hide this, and return the
+erased value. The proposal, which is [still open](design.md#erased-flash),
+is that a device says whether erased flash can be read, and has a check for
+whether a range looks erased. The check works on every device that has an
+erased value. It shows nothing about whether the flash is stable, just as
+reading the erased value does not.
+
+A swap has no need of it, as it only reads what was written. These are the
+other places that can meet erased flash:
+
+| Where | What to do |
+|---|---|
+| Finding the marks, and "closed" | An error means that the mark is not there. |
+| Opening the table | An error means that there is no table. |
+| Whether "started" or "finished" had begun to be written | Use the check. |
+| How far the copy and the table got, next to the marks | Use the check. What was written before the last piece can be read. |
+| Whether cleaning up was done, when requesting an upgrade | Use the check. |
+| The primary slot is empty, or was only partly copied | An error means that there is no image. The new one replaces it. |
+| Comparing the primary slot with the new image, after replacing | An error means that they differ. |
+| A destination whose erase was interrupted | An error means that it lost its old contents. |
+| Something after the end of an image | It is never read. |
+
+An error only means this if it is about the contents. Any other error of
+the device is passed up, as now.
+
+**A blank page or piece has to be written** if erased flash cannot be read,
+as it is part of the image. For a whole page, that is already the rule on
+parts with ECC. The copy next to the table leaves out blank pieces on every
+part, as nothing would show whether they had been written. Where erased
+flash cannot be read, the check shows exactly that, so nothing is left out.
+
+The same applies to whoever writes the new image. A tool that skips blank
+pieces leaves an image that cannot be read, and is refused. That includes
+the padding after a header.
 
 ### Buffer
 
@@ -353,29 +465,53 @@ not only its hash.
 ## Recovery
 
 1. Calculate the operation list.
-2. Check each operation's destination against its expected hash, in order,
-   to find the last one that is correct before the first that is not. If
-   there is none, start from the first operation.
-3. Check the destination of the next operation:
-   - **It still holds its old contents**, or there is no next operation.
-     The last correct operation may have been only partly complete. Redo
-     it, then continue.
-   - **It holds anything else.** The next operation had started, which
-     proves that the last correct one completed. Continue with the next.
+2. Compare each operation's destination with its **old contents**, which
+   the table has, and find the last one that no longer holds them.
+3. That operation had started, so every one before it is complete. It may
+   not be complete itself, even if it looks correct. Do it again, and then
+   everything after it.
 
-The test in step 3 is on the next operation's destination, not on whether
-the last operation's source is valid. These are often the same page, but
-not always. When an operation has been dropped because its page does not
-change, the operations on either side of it no longer share a page. The
-source is then valid whether or not the next operation had started, and
-testing it would redo a page that is known to be good.
+If every destination still holds its old contents, start from the first
+operation.
 
-A write that nearly finished, and now reads correctly, is always the last
-correct destination, so it is always redone.
+Each destination is read only as far as its old contents went. The swap
+only writes pages that both images have, so that is always known, and was
+readable.
+
+**A page that looks correct proves nothing.** An earlier design looked for
+the first destination that did not match its new contents, and decided from
+that one whether to redo the operation before it. That is wrong if an image
+ends within a page:
+
+- Say that the old image ends in the middle of `P[0]`, and that the first
+  half of the new page is the same. What is in the second half is unknown.
+  It could be left from an earlier copy of the same new image, and already
+  match.
+- `U[1] = P[0]` is interrupted, and `U[1]` looks correct, but is unstable.
+- `P[0]` looks as if it had been copied already. So `U[1]` counts as
+  complete, and is never written again.
+
+The model finds this after a single loss. The same could happen with whole
+pages past the end of the old image, if the swap copied them.
+
+**A page that still has its old contents proves nothing either.** It can
+have been copied, if the old image ends within it and the new one has the
+same data that far. Recovery may then start one operation earlier than it
+has to. That is safe, as the source of that operation is this page, and all
+that it needs is still there.
+
+A write that nearly finished, and now reads correctly, belongs to the last
+operation that had started, so it is always redone.
 
 An erase that had barely started leaves a page that still reads correctly.
 It is used as a source, and then rewritten by its own operation. The hash
 is verified again as the data is used (see [Buffer](#buffer)).
+
+A page that is damaged for some other reason looks like an operation that
+had started. The pages before it are then not where they should be. The
+bootloader compares every page of both images with the table before it
+resumes, and refuses to go on. See
+[security.md](security.md#limiting-the-damage).
 
 ## Why A, B, A is acceptable here
 
@@ -386,7 +522,7 @@ then overwrite A. The argument is:
 - If A no longer holds its old contents, the overwrite had started, so the
   copy in B is complete.
 - If A still holds its old contents, it is a valid source for redoing the
-  copy.
+  copy. This is so even if the overwrite did complete.
 
 Either way there is a good copy, and every page that may be suspect is
 written again.
@@ -412,7 +548,7 @@ The marks are:
 | Mark | Written by | When | Needed because |
 |---|---|---|---|
 | requested | application | after the new image | shows that the image is complete |
-| started | bootloader | after the first copy and the table | shows that those are complete, and that the images may be split |
+| started | bootloader | after the copies in advance and the table | shows that those are complete, and that the images may be split |
 | testing | bootloader | after the last install step, before booting | shows that the install completed, and that the test was attempted |
 | confirmed | application | once it is satisfied | decides against a revert |
 | revert | bootloader | before the first revert step | makes the decision firm |
@@ -584,33 +720,20 @@ table is large. The primary slot has no trailer.
 The marks are at the very end, and the space for the table is just before
 them. It has room for the table of the largest image that fits, since the
 table grows with the image. The table is at the start of that space, so
-that it can be found before the number of pages is known. The copy in
-`U[k]` can use the rest of the sector, up to the last write unit before the
-space. That limits the size of an image.
+that it can be found before the size of the images is known. The copy in
+the page after the largest image can use the rest of the sector, up to the
+last write unit before the space. That limits the size of an image, so an
+image that has as many pages as fit always ends before that point in its
+last page.
 
-In the page that shares the sector, and the one it is swapped with in the
-primary slot, only the part up to this limit is read or copied. A hash
-still covers a whole page: the part past the limit counts as erased, with
-the erased value of the upgrade slot. Hashing only the part that is used
-would be wrong. The last page of the new image is limited, and an install
-copies a whole page of the old one over it. If only the start of that page
-were compared, and it happened to be the same in both, the copy would look
-complete before it had started, or be left out. The model does not cover
-limited pages.
+Nothing else has to be done for this limit, as only what an image has in a
+page is read, hashed or copied. The end of the new image's last page can
+hold anything. The model does not have this limit, but it does have pages
+that an image only uses part of.
 
 The limit is a multiple of the write size of the upgrade device. If the
 primary slot is on a device with a larger one, the end of that copy is
 padded to a whole write unit.
-
-**The new image's last page has to be blank past the limit**, if it has as
-many pages as fit. That page is `U[k-1]`, which is used in full and hashed
-in full, but only the part up to the limit is copied to `P[k-1]`. If the
-new image is shorter than the old one, the page may not be part of it at
-all, and could still hold data from an earlier upgrade. The application has
-to erase it anyway. The request checks this before it writes anything, and
-fails if it is not blank. The simulator found this without any power loss:
-the request succeeded, and the install then failed. The bootloader has to
-check it as well, when it prepares the swap.
 
 Marks are written to blank units, without an erase:
 
@@ -643,16 +766,15 @@ is the same, with these rules:
   it with the table, using the key of the image that should be there.
 - The operation `P[i] = U[i]` is left out if the page is the same in both
   images, as before.
-- The operation `U[i+1] = P[i]` is never left out, as the same contents are
+- The operation `U[i+1] = P[i]` is not left out, as the same contents are
   encrypted differently for each image.
 - An encrypted page always has to be written, even if its contents are
   blank.
 
-Only the bootloader can apply the second rule. An application without the
-keys could not see that two pages are the same. The operation would then
-seem complete before it had been done, and the one before it, which was
-really interrupted, would not be done again. The model shows that this
-fails after a single loss.
+Only the bootloader can apply the second rule, as an application without
+the keys could not see that two pages are the same. With the recovery
+above, it is not needed for safety. The model gives the same results
+without it. With the earlier recovery, it failed after a single loss.
 
 ## Several images
 
@@ -662,13 +784,13 @@ marks for all of them**, in the first upgrade slot. Each upgrade slot has a
 table for its own pair. There is then only one decision to record, and it
 cannot be different for two images.
 
-- Preparing makes the first copy for every image, then writes every table,
-  and then "started".
+- Preparing makes the copies in advance for every image, then writes every
+  table, and then "started".
 - An install or a revert swaps one pair after the other. Each finds its own
   progress from its hashes. A pair that was already done only repeats its
   last operation.
 - Whether an install had started, if that mark was lost, is seen from the
-  first operation of any pair.
+  operations of every pair.
 - Cleaning up after a request that was not completed erases the marks
   before any table.
 
@@ -680,15 +802,31 @@ dependencies are checked.
 
 [../model](../model/README.md) explores every state that small images can
 reach, with power lost during any erase or write, and finds the fewest
-losses that cause a failure. The images have one to three pages for the
-swap alone, and one or two for the whole upgrade, including repeated and
-blank contents. It does not replace the simulator or a proof.
+losses that cause a failure. It does not replace the simulator or a proof.
+
+The two images have separate sizes, and every pair of sizes is tried:
+
+- **For the swap alone**, from one to three pages, with every pattern of
+  repeated and blank pages. Either image, or both, can end halfway through
+  its last page.
+- **For the whole upgrade**, one or two pages with every pattern of whole
+  pages. There are also a few patterns with one to three pages, where
+  either image can end halfway through its last page.
+
+What is past the end of an image is marked as unknown at the start, and the
+model fails if anything reads it. It fails at once on the design that the
+code has now, where both images count as having the pages of the larger
+one. In a second set of checks, what is past the end reads as exactly what
+a copy would put there, but is unstable.
 
 The swap alone, with the table and direction taken as given, survives:
 
 | Without the assumption | With the assumption |
 |---|---|
 | 1 loss | any number |
+
+This is the same if erased flash cannot be read, and if what is past the
+end happens to look right.
 
 The whole upgrade includes the request, preparing the swap, the marks, a
 confirm or a revert, cleaning up, and a second upgrade. A wrong result
@@ -703,6 +841,12 @@ losses survived is:
 | No erase, grouped | 1 | 2 |
 | Sectored, 2 units per mark | at least 1 | 2 |
 
+Images of up to three pages that can end within a page survive one loss
+with each encoding, and any number on paged flash with the assumption. They
+were not tried with more losses otherwise. One loss is also survived if
+erased flash cannot be read, on paged and on sectored flash, and with
+"replacing".
+
 These give the same results as far as they were tried. All were tried with
 one loss without the assumption, and none failed. With it, on paged flash:
 
@@ -712,14 +856,46 @@ one loss without the assumption, and none failed. With it, on paged flash:
 | Two images upgraded together | 1 page each | any number |
 | Permanent upgrade | 1 or 2 pages | any number |
 
+Two pairs of images, where one gets longer and the other shorter, were only
+tried with one loss, on paged and on sectored flash.
+
 Replacing an old image that cannot be started also survives any number,
 with images of one or two pages. It was tried with the first page damaged,
 with the last one, and with a primary slot that starts out unstable. There,
 a reset between the erase and the write of a page of the primary slot does
 not count as a loss. On sectored flash, only one loss was tried.
 
-More losses on sectored flash were not tried for any of these. The copy and
-the table are each a single write in the model, so it does not cover how a
+Each rule for images of different sizes was left out in turn, to see that
+something fails without it:
+
+| Rule left out | Fails after |
+|---|---|
+| Take each image to be as long as it is | no loss: reads past the end |
+| Do not copy the old image's last page in advance if the new one is longer | no loss: the new image is damaged |
+| Look for old contents that are gone, not for the first wrong page | 1 loss |
+| Only leave out a copy if both pages have the same length | no loss |
+| Look at every operation if "started" may have been lost | 1 loss |
+| On sectored flash, do not take what is in a page of its own as evidence | no loss |
+| Use the check for erased flash, if that cannot be read | no loss |
+| Write blank pieces, if erased flash cannot be read | no loss |
+
+The copies that overwrite nothing could also be the first ones of the swap,
+instead of being made in advance. That survives just as much, but only if
+recovery knows that their old contents are unknown, and never takes their
+destination as a sign of anything:
+
+- If unknown contents show that a copy had started, the copies before it
+  are left out, and the image is incomplete without any loss.
+- If the last copy that looks correct is redone, as the earlier recovery
+  did, then the ones before it are not. With one page in the old image and
+  three in the new one, `P[1]` and `P[2]` can both look correct from an
+  earlier upgrade that was interrupted. `P[2]` then stays unstable, and the
+  image is started. This also needs no loss.
+
+Making them in advance needs no such exception, so that was chosen.
+
+More losses on sectored flash were not tried for any of these. Each copy
+and the table are a single write in the model, so it does not cover how a
 longer one is resumed. That is left to the simulator.
 
 For sectored flash, the last figure is from one-page images. With two
@@ -750,8 +926,8 @@ which of the two pages was the good one. With an erase, "started" is gone
 before anything is written over it.
 
 The argument for recovery still holds, since it only needs to know whether
-the next operation had started, and not whether that was an erase or a
-write. Two differences matter:
+an operation had started, and not whether that was an erase or a write. Two
+differences matter:
 
 - A page that looks blank has to be written. Leaving it out fails without
   any power loss.
@@ -779,16 +955,41 @@ slot, and two for the upgrade slot. The image is then limited to a little
 less than one sector. An image larger than one sector needs at least five,
 two and three.
 
+## What the code does now
+
+The Rust and the C still treat both images as if they had the size of the
+larger one:
+
+- Both images count as having `k` pages, the number of the larger one.
+  Every one of those is read, hashed and copied, up to its end. If one
+  cannot be read, the upgrade is refused. The old image still starts, but
+  may never be replaced by a longer one.
+- Only one copy is made in advance, `U[k] = P[k-1]`.
+- The table has `k`, and not the two sizes.
+- Recovery looks for the first page that is not correct, and decides from
+  its old contents whether to redo the operation before it. That is right
+  as long as every page is compared in full.
+- If "started" may have been lost, only the first operation is looked at.
+- In a page that is limited, what is past the limit counts as erased. The
+  new image's last page has to be blank there. A request checks this, and
+  so does the bootloader.
+- When there is no old image to keep, whole pages of the new one are
+  copied.
+- Whether flash is blank is found by reading it. A device where that is an
+  error does not work.
+
 ## Open questions
 
 ### Sequencing and recovery
 
-- Whether to do something about pages that cannot be read past the end of a
-  good old image. The upgrade is then refused, if the new image is larger
-  or they are in the same page as the end of the old one. The old image
-  still starts, but cannot be replaced.
-- When the two images differ in size, can the operations on pages beyond
-  the smaller one be dropped?
+- Whether a revert should repair the end of a longer old image. The swap
+  leaves those pages in the primary slot, past the end of the new image. If
+  the new image writes there during its test boot, the old one is damaged,
+  and the revert is refused. The upgrade slot has a copy of each of them,
+  which a revert never overwrites. So the bootloader could compare them,
+  and copy those that differ again, before it starts. Otherwise, an
+  application must not write past its own end until it is confirmed. The
+  model does not have an application that does this.
 - What to do when flash matches no valid point in the sequence. The primary
   slot is still started if it authenticates, but nothing else is tried.
 
