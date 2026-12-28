@@ -384,6 +384,34 @@ digests of the images to accept. It must not be possible to select it for a
 bootloader, so it does not compile for a bare metal target. If no front end
 is selected, no image is accepted.
 
+## What it costs
+
+This is for a Cortex-M4, with GCC 13.2 and `-Os` in C, and Rust 1.100 with
+`opt-level = "s"` and link-time optimization. It is all that `boot` needs,
+without the flash driver. The C is without PSA and its driver for the
+signature, and the Rust has the `sha2` and `p256` crates in it.
+
+| Image format | C, bytes of code | Rust, bytes of code |
+|---|---|---|
+| None | 14112 | not comparable |
+| MCUboot | 15918 | 49393 |
+| SUIT | 18033 | 50935 |
+
+- **SUIT takes 1.5 to 2 KB more than the MCUboot format**: 2115 bytes in
+  C, and 1542 in Rust. In C, the decoder is 2852 bytes, and the rest of the
+  front end 717. Without SUIT, the C needs 972 bytes for the MCUboot front
+  end, and 366 more to synthesize its commands.
+- **The deepest stack in C is 2200 bytes with either format**, without what
+  PSA and the flash driver use. It is in the recovery of a swap, which
+  hashes the pages for the table, and not in a front end. Above the check
+  of a signature it is 1256 bytes for the MCUboot format and 1344 for SUIT.
+- **The unions in C cost the MCUboot format 72 bytes of stack**, as they
+  have room for SUIT too.
+- The stack of the Rust was not measured, nor anything on a device.
+
+Without a format, the Rust compiler can tell that no image is ever
+accepted, and leaves out most of the code.
+
 ## Open questions
 
 - Whether to find a mistake in the install sequence before the swap starts,

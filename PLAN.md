@@ -308,7 +308,7 @@ works, so that the rest can be built for both image formats together.
   - [x] The front end in Rust, with images that suitsign signed as tests.
   - [x] The same in C.
   - [x] Whole upgrades with signed SUIT images, and power loss.
-  - [ ] Compare the code size and stack with the MCUboot format.
+  - [x] Compare the code size and stack with the MCUboot format.
 - [ ] Rollback protection, as in `docs/security.md`. The level is chosen at
       compile time: none, a comparison with the current image, or a device
       counter. The last includes counters with a limited number of updates,
